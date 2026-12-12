@@ -1,0 +1,1198 @@
+// asm.js - FASM-flavoured assembler for 16-bit real mode x86 (8086 .. 386 register set)
+//
+// Supported: org, use16, db/dw/dd/rb/rw/rd/dup, align, label, equ, "=", macro/local,
+// local (.name) and anonymous (@@, @b, @f) labels, 16- and 32-bit addressing modes,
+// the 8086/186 instruction set and the commonly used 386 additions.
+// Not supported: FPU/MMX/SSE, protected-mode instructions, use32, include, if/repeat.
+
+import { translateNasm } from './nasm.js';
+import { UNI_TO_CP437 } from './cp437.js';
+
+export class AsmError extends Error {}
+const err = (m) => { throw new AsmError(m); };
+
+/* ------------------------------------------------------------------ registers */
+
+const REG8 = ['al', 'cl', 'dl', 'bl', 'ah', 'ch', 'dh', 'bh'];
+const REG16 = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'];
+const REG32 = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
+const SEGS = ['es', 'cs', 'ss', 'ds', 'fs', 'gs'];
+const SEG_PREFIX = [0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65];
+const REGS = new Map();
+REG8.forEach((name, n) => REGS.set(name, { k: 'r', size: 1, n, name }));
+REG16.forEach((name, n) => REGS.set(name, { k: 'r', size: 2, n, name }));
+REG32.forEach((name, n) => REGS.set(name, { k: 'r', size: 4, n, name }));
+SEGS.forEach((name, n) => REGS.set(name, { k: 's', size: 2, n, name }));
+
+const CC = {
+  o: 0, no: 1, b: 2, c: 2, nae: 2, nb: 3, nc: 3, ae: 3, e: 4, z: 4, ne: 5, nz: 5,
+  be: 6, na: 6, nbe: 7, a: 7, s: 8, ns: 9, p: 10, pe: 10, np: 11, po: 11,
+  l: 12, nge: 12, nl: 13, ge: 13, le: 14, ng: 14, nle: 15, g: 15,
+};
+
+/* ------------------------------------------------------------------ small helpers */
+
+export function splitTop(s, sep = ',') {
+  const out = [];
+  let depth = 0, q = null, cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      cur += c;
+      if (c === q) { if (s[i + 1] === q) cur += s[++i]; else q = null; }
+      continue;
+    }
+    if (c === "'" || c === '"') { q = c; cur += c; continue; }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth--;
+    if (c === sep && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+function stripComment(s) {
+  let q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === q) { if (s[i + 1] === q) i++; else q = null; } }
+    else if (c === "'" || c === '"') q = c;
+    else if (c === ';') return s.slice(0, i);
+  }
+  return s;
+}
+
+const le = (v, size) => {
+  const out = [];
+  for (let i = 0; i < size; i++) out.push(Math.floor(v / 256 ** i) & 0xff);
+  return out;
+};
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const IDENT = '[A-Za-z_.@][\\w.@$]*';
+
+function parseNum(w) {
+  let m;
+  if ((m = /^0x([0-9a-f]+)$/i.exec(w))) return parseInt(m[1], 16);
+  if ((m = /^([0-9][0-9a-f]*)h$/i.exec(w))) return parseInt(m[1], 16);
+  if ((m = /^([01]+)b$/i.exec(w))) return parseInt(m[1], 2);
+  if ((m = /^0[by]([01]+)$/i.exec(w))) return parseInt(m[1], 2);
+  if ((m = /^0[do]([0-9]+)$/i.exec(w))) return parseInt(m[1], w[1].toLowerCase() === 'o' ? 8 : 10);
+  if ((m = /^([0-7]+)[oq]$/i.exec(w))) return parseInt(m[1], 8);
+  if ((m = /^([0-9]+)d?$/i.exec(w))) return parseInt(m[1], 10);
+  return err(`invalid number '${w}'`);
+}
+
+/* ------------------------------------------------------------------ expression evaluator */
+
+function lex(s) {
+  const t = [];
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const c = s[i];
+    if (c === ' ' || c === '\t') { i++; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1, str = '';
+      for (;;) {
+        if (j >= n) err('unterminated string');
+        if (s[j] === c) { if (s[j + 1] === c) { str += c; j += 2; continue; } break; }
+        str += s[j++];
+      }
+      t.push({ t: 's', v: str });
+      i = j + 1;
+      continue;
+    }
+    const rest = s.slice(i);
+    let m;
+    if ((m = /^\$\$/.exec(rest))) { t.push({ t: 'i', v: '$$' }); i += 2; continue; }
+    if ((m = /^\$[0-9a-fA-F]+/.exec(rest))) { t.push({ t: 'n', v: parseInt(m[0].slice(1), 16) }); i += m[0].length; continue; }
+    if (c === '$') { t.push({ t: 'i', v: '$' }); i++; continue; }
+    if ((m = /^[0-9][0-9A-Za-z_]*/.exec(rest))) { t.push({ t: 'n', v: parseNum(m[0].replace(/_/g, '')) }); i += m[0].length; continue; }
+    if ((m = /^[A-Za-z_.@][\w.@$]*/.exec(rest))) { t.push({ t: 'i', v: m[0] }); i += m[0].length; continue; }
+    if ((m = /^(<<|>>|\/\/)/.exec(rest))) { t.push({ t: 'o', v: m[1] }); i += 2; continue; }
+    if ('+-*/()&|^~%'.includes(c)) { t.push({ t: 'o', v: c }); i++; continue; }
+    err(`unexpected character '${c}'`);
+  }
+  return t;
+}
+
+// NASM operator priorities (C-like), lowest first
+const LEVELS_NASM = [['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '//', '%']];
+// FASM operator priorities, lowest first
+const LEVELS_FASM = [['+', '-'], ['*', '/'], ['mod'], ['and', '&'], ['or', 'xor', '|', '^'], ['shl', 'shr', '<<', '>>']];
+const WORD_OPS = new Set(['mod', 'and', 'or', 'xor', 'shl', 'shr', 'not']);
+
+function evalExpr(text, ctx) {
+  const LEVELS = ctx.nasm ? LEVELS_NASM : LEVELS_FASM;
+  const toks = lex(text);
+  if (!toks.length) err('missing expression');
+  let pos = 0;
+  const opName = (t) => (!t ? null : t.t === 'o' ? t.v : t.t === 'i' && !ctx.nasm && WORD_OPS.has(t.v.toLowerCase()) ? t.v.toLowerCase() : null);
+
+  const apply = (op, l, r) => {
+    const undef = l.undef || r.undef;
+    const a = l.v, b = r.v;
+    let v;
+    switch (op) {
+      case '+': v = a + b; break;
+      case '-': v = a - b; break;
+      case '*': v = a * b; break;
+      case '/': case '//': if (b === 0) { if (!undef) err('division by zero'); v = 0; } else v = Math.trunc(a / b); break;
+      case 'mod': case '%': if (b === 0) { if (!undef) err('division by zero'); v = 0; } else v = a % b; break;
+      case 'and': case '&': v = (a & b) >>> 0; if (a < 0 || b < 0) v = a & b; break;
+      case 'or': case '|': v = (a | b) >>> 0; if (a < 0 || b < 0) v = a | b; break;
+      case 'xor': case '^': v = (a ^ b) >>> 0; if (a < 0 || b < 0) v = a ^ b; break;
+      case 'shl': case '<<': v = a * 2 ** b; break;
+      case 'shr': case '>>': v = Math.floor(a / 2 ** b); break;
+      default: err('bad operator ' + op);
+    }
+    return { v, undef };
+  };
+
+  const unary = () => {
+    const t = toks[pos];
+    if (!t) err('unexpected end of expression');
+    const op = opName(t);
+    if (op === '-') { pos++; const r = unary(); return { v: -r.v, undef: r.undef }; }
+    if (op === '+') { pos++; return unary(); }
+    if (op === 'not' || op === '~') { pos++; const r = unary(); return { v: -r.v - 1, undef: r.undef }; }
+    if (t.t === 'o' && t.v === '(') {
+      pos++;
+      const r = bin(0);
+      if (!toks[pos] || toks[pos].v !== ')') err("missing ')'");
+      pos++;
+      return r;
+    }
+    pos++;
+    if (t.t === 'n') return { v: t.v, undef: false };
+    if (t.t === 's') {
+      if (!t.v.length) err('empty string in expression');
+      if (t.v.length > 4) err('string too long for a number');
+      let v = 0;
+      [...t.v].forEach((ch, i) => { v += (UNI_TO_CP437.get(ch) ?? 63) * 256 ** i; });
+      return { v, undef: false };
+    }
+    if (t.t === 'i') {
+      const lower = t.v.toLowerCase();
+      if (REGS.has(lower)) err(`register '${t.v}' not allowed in this expression`);
+      return ctx.sym(t.v);
+    }
+    return err(`unexpected '${t.v}'`);
+  };
+
+  const bin = (level) => {
+    if (level >= LEVELS.length) return unary();
+    let l = bin(level + 1);
+    for (;;) {
+      const op = opName(toks[pos]);
+      if (!op || !LEVELS[level].includes(op)) break;
+      pos++;
+      l = apply(op, l, bin(level + 1));
+    }
+    return l;
+  };
+
+  const r = bin(0);
+  if (pos < toks.length) err(`unexpected '${toks[pos].v}' in expression`);
+  return r;
+}
+
+/* ------------------------------------------------------------------ encoder helpers */
+
+let fasmPrefixOrder = false;
+
+class Enc {
+  constructor() { this.seg = -1; this.a32 = false; this.o32 = false; this.body = []; }
+  bytes() {
+    const out = [];
+    if (this.seg >= 0) out.push(SEG_PREFIX[this.seg]);
+    if (fasmPrefixOrder) { if (this.a32) out.push(0x67); if (this.o32) out.push(0x66); } // FASM: 67 66
+    else { if (this.o32) out.push(0x66); if (this.a32) out.push(0x67); } // NASM: 66 67
+    return out.concat(this.body);
+  }
+}
+
+const fits8 = (v, size) => {
+  if (size === 2) return (v >= -128 && v <= 127) || (v >= 0xff80 && v <= 0xffff);
+  if (size === 4) return (v >= -128 && v <= 127) || (v >= 0xffffff80 && v <= 0xffffffff);
+  return v >= -128 && v <= 127;
+};
+
+const ALU = { add: 0, or: 1, adc: 2, sbb: 3, and: 4, sub: 5, xor: 6, cmp: 7 };
+const SHIFT = { rol: 0, ror: 1, rcl: 2, rcr: 3, shl: 4, sal: 4, shr: 5, sar: 7 };
+const UNARY = { not: 2, neg: 3, mul: 4, div: 6, idiv: 7 };
+
+const SIMPLE = {
+  nop: [0x90], hlt: [0xf4], cmc: [0xf5], clc: [0xf8], stc: [0xf9], cli: [0xfa], sti: [0xfb], cld: [0xfc], std: [0xfd],
+  cbw: [0x98], cwde: [0x66, 0x98], cwd: [0x99], cdq: [0x66, 0x99], sahf: [0x9e], lahf: [0x9f],
+  pushf: [0x9c], popf: [0x9d], pushfd: [0x66, 0x9c], popfd: [0x66, 0x9d], pushw: null,
+  pusha: [0x60], popa: [0x61], pushad: [0x66, 0x60], popad: [0x66, 0x61], leave: [0xc9],
+  xlat: [0xd7], xlatb: [0xd7], wait: [0x9b], aaa: [0x37], aas: [0x3f], daa: [0x27], das: [0x2f],
+  int3: [0xcc], into: [0xce], iret: [0xcf], iretw: [0xcf], iretd: [0x66, 0xcf], salc: [0xd6],
+  rdtsc: [0x0f, 0x31], ud2: [0x0f, 0x0b],
+  movsb: [0xa4], movsw: [0xa5], movsd: [0x66, 0xa5], cmpsb: [0xa6], cmpsw: [0xa7], cmpsd: [0x66, 0xa7],
+  stosb: [0xaa], stosw: [0xab], stosd: [0x66, 0xab], lodsb: [0xac], lodsw: [0xad], lodsd: [0x66, 0xad],
+  scasb: [0xae], scasw: [0xaf], scasd: [0x66, 0xaf],
+  insb: [0x6c], insw: [0x6d], insd: [0x66, 0x6d], outsb: [0x6e], outsw: [0x6f], outsd: [0x66, 0x6f],
+};
+delete SIMPLE.pushw;
+
+const STRING_OPS = { movs: [0xa4, 0xa5], cmps: [0xa6, 0xa7], stos: [0xaa, 0xab], lods: [0xac, 0xad], scas: [0xae, 0xaf], ins: [0x6c, 0x6d], outs: [0x6e, 0x6f] };
+
+const OTHER_MNEMONICS = [
+  'mov', 'push', 'pop', 'xchg', 'lea', 'les', 'lds', 'lss', 'lfs', 'lgs', 'inc', 'dec', 'test', 'imul', 'jmp', 'call',
+  'ret', 'retn', 'retf', 'int', 'in', 'out', 'loop', 'loope', 'loopz', 'loopne', 'loopnz', 'jcxz', 'jecxz', 'enter',
+  'movzx', 'movsx', 'shld', 'shrd', 'bt', 'bts', 'btr', 'btc', 'bsf', 'bsr', 'bswap', 'aam', 'aad', 'rep', 'repe',
+  'repz', 'repne', 'repnz', 'lock',
+];
+const CC_NAMES = Object.keys(CC);
+export const MNEMONICS = new Set([
+  ...Object.keys(SIMPLE), ...Object.keys(STRING_OPS), ...Object.keys(ALU), ...Object.keys(SHIFT), ...Object.keys(UNARY),
+  ...OTHER_MNEMONICS, ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
+]);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'rb', 'rw', 'rd', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
+export const REGISTER_NAMES = new Set(REGS.keys());
+
+/* ------------------------------------------------------------------ assembler */
+
+class Assembler {
+  run(src, opts = {}) {
+    this.nasm = opts.syntax === 'nasm';
+    fasmPrefixOrder = !this.nasm;
+    this.rawLines = src.split(/\r?\n/);
+    try {
+      this.lines = this.preprocess(src);
+    } catch (e) {
+      if (e.nasmLine) return this.fail(e.nasmLine, e.message);
+      throw e;
+    }
+    this.sizeMemo = new Map();
+    let prev = new Map(), prevAnon = [];
+    let pass;
+    for (pass = 1; pass <= 40; pass++) {
+      this.pass = pass;
+      this.sticky = pass > 12;
+      this.syms = new Map();
+      this.prev = prev;
+      this.anon = [];
+      this.prevAnon = prevAnon;
+      this.stmts = [];
+      this.errors = [];
+      this.pending = new Map();
+      this.pc = 0;
+      this.org = null;
+      this.lastGlobal = '';
+      this.seq = 0;
+      this.curLine = 0;
+      for (const ln of this.lines) this.doLine(ln);
+      const same = pass > 1 && symsEqual(this.syms, prev) && this.anon.length === prevAnon.length && this.anon.every((v, i) => v === prevAnon[i]);
+      prev = this.syms;
+      prevAnon = this.anon;
+      if (same) break;
+    }
+    for (const [name, line] of this.pending) this.errors.push({ line, msg: `undefined symbol '${name}'` });
+    this.errors.sort((a, b) => a.line - b.line);
+
+    const org = this.org ?? 0;
+    const bytes = [];
+    for (const s of this.stmts) for (const b of s.bytes) bytes.push(b);
+    const addrLine = new Map();
+    for (const s of this.stmts) if (s.bytes.length && !addrLine.has(s.addr)) addrLine.set(s.addr, s.line);
+    return {
+      ok: this.errors.length === 0,
+      errors: this.errors,
+      org,
+      bytes: Uint8Array.from(bytes),
+      stmts: this.stmts,
+      symbols: this.syms,
+      addrLine,
+      passes: pass,
+      listing: this.makeListing(),
+    };
+  }
+
+  fail(line, msg) {
+    return { ok: false, errors: [{ line, msg }], org: 0, bytes: new Uint8Array(0), stmts: [], symbols: new Map(), addrLine: new Map(), passes: 0, listing: '' };
+  }
+
+  makeListing() {
+    const byLine = new Map();
+    for (const s of this.stmts) {
+      if (!byLine.has(s.line)) byLine.set(s.line, []);
+      byLine.get(s.line).push(s);
+    }
+    const rows = [];
+    const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
+    this.rawLines.forEach((text, i) => {
+      const list = byLine.get(i + 1) || [];
+      const withBytes = list.filter((s) => s.bytes.length);
+      if (!withBytes.length) { rows.push(`${' '.repeat(26)}${text}`); return; }
+      withBytes.forEach((s, j) => {
+        const shown = s.bytes.slice(0, 8).map((b) => hex(b, 2)).join('');
+        const more = s.bytes.length > 8 ? '+' : ' ';
+        rows.push(`${hex(s.addr, 4)}  ${shown.padEnd(16)}${more}   ${j === 0 ? text : ''}`.trimEnd());
+      });
+    });
+    return rows.join('\n');
+  }
+
+  /* -------------------------------------------------------------- preprocessing */
+
+  preprocess() {
+    const raw = this.nasm ? translateNasm(this.rawLines) : this.rawLines;
+    const macros = new Map();
+    const equs = [];
+    const out = [];
+    let uid = 0;
+
+    const expandLine = (text, no, depth) => {
+      if (depth > 30) err('macro nesting too deep');
+      let s = stripComment(text);
+      let m;
+      if ((m = new RegExp(`^\\s*(${IDENT})\\s+equ\\s+(.*)$`, 'i').exec(s))) { equs.push([m[1], m[2].trim()]); return; }
+      for (const [k, v] of equs) s = s.replace(new RegExp(`(?<![\\w.@$])${escRe(k)}(?![\\w.@$])`, 'g'), v);
+      const mm = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`).exec(s);
+      if (mm && macros.has(mm[2].toLowerCase())) {
+        const def = macros.get(mm[2].toLowerCase());
+        if (mm[1]) out.push({ text: mm[1] + ':', no });
+        const args = mm[3].trim() ? splitTop(mm[3]).map((a) => a.trim()) : [];
+        const map = new Map();
+        def.params.forEach((p, i) => map.set(p.name, args[i] !== undefined && args[i] !== '' ? args[i] : p.def));
+        const body = [];
+        for (const l of def.body) {
+          const lm = /^\s*local\s+(.*)$/i.exec(l);
+          if (lm) { for (const nm of lm[1].split(',')) map.set(nm.trim(), `${nm.trim()}__${++uid}`); continue; }
+          body.push(l);
+        }
+        for (const l of body) {
+          const sub = l.replace(new RegExp(IDENT, 'g'), (w) => (map.has(w) ? map.get(w) : w));
+          expandLine(sub, no, depth + 1);
+        }
+        return;
+      }
+      out.push({ text: s, no });
+    };
+
+    const hdr = new RegExp(`^\\s*macro\\s+(${IDENT})\\s*([^{]*)(\\{.*)?$`, 'i');
+    let i = 0;
+    while (i < raw.length) {
+      const line = stripComment(raw[i]);
+      const m = hdr.exec(line);
+      if (!m) { expandLine(raw[i], i + 1, 0); i++; continue; }
+      const params = m[2].split(',').map((p) => p.trim().replace(/\*$/, '')).filter(Boolean).map((p) => {
+        const [name, ...d] = p.split('=');
+        return { name: name.trim(), def: d.join('=').trim() };
+      });
+      let rest = m[3];
+      let j = i;
+      if (rest === undefined) {
+        j++;
+        while (j < raw.length && !stripComment(raw[j]).trim()) j++;
+        rest = stripComment(raw[j] ?? '').trim();
+        if (!rest.startsWith('{')) err(`macro '${m[1]}' is missing '{'`);
+      }
+      // collect body until the matching brace
+      let depth = 0;
+      let text = '';
+      let cur = rest;
+      for (;;) {
+        let done = false;
+        for (let k = 0; k < cur.length; k++) {
+          if (cur[k] === '{') { depth++; if (depth === 1) continue; }
+          if (cur[k] === '}') { depth--; if (depth === 0) { cur = cur.slice(0, k); done = true; break; } }
+        }
+        text += (depth === 0 && done ? cur : cur) + '\n';
+        if (done) break;
+        j++;
+        if (j >= raw.length) err(`macro '${m[1]}' is missing '}'`);
+        cur = stripComment(raw[j]);
+      }
+      const bodyLines = text.replace(/^\s*\{/, '').split('\n').map((l) => l.replace(/^\s*\{/, '')).filter((l) => l.trim());
+      macros.set(m[1].toLowerCase(), { params, body: bodyLines });
+      i = j + 1;
+    }
+    return out;
+  }
+
+  /* -------------------------------------------------------------- symbols and expressions */
+
+  sym(name) {
+    if (name === '$') return { v: this.pc, undef: false };
+    if (name === '$$') return { v: this.org ?? 0, undef: false };
+    const low = name.toLowerCase();
+    if (low === '@b' || low === '@r') {
+      if (!this.anon.length) err("no previous '@@' label");
+      return { v: this.anon[this.anon.length - 1], undef: false };
+    }
+    if (low === '@f') {
+      const v = this.prevAnon[this.anon.length];
+      return v === undefined ? { v: 0, undef: true } : { v, undef: false };
+    }
+    if (name[0] === '.') name = this.lastGlobal + name;
+    let s = this.syms.get(name);
+    if (s) return { v: s.v, undef: false, size: s.size };
+    s = this.prev.get(name);
+    if (s) return { v: s.v, undef: false, size: s.size };
+    if (!this.pending.has(name)) this.pending.set(name, this.curLine);
+    return { v: 0, undef: true, size: 0 };
+  }
+
+  define(name, v, size = 0) {
+    if (this.nasm) size = 0; // NASM labels carry no operand size
+    if (name[0] === '.') name = this.lastGlobal + name;
+    else this.lastGlobal = name;
+    if (this.syms.has(name) && !this.syms.get(name).isConst) err(`symbol '${name}' is already defined`);
+    this.syms.set(name, { v, size });
+  }
+
+  value(text) { return evalExpr(text, this); }
+
+  /* -------------------------------------------------------------- statements */
+
+  doLine(ln) {
+    this.curLine = ln.no;
+    try { this.statement(ln); } catch (e) {
+      if (!(e instanceof AsmError)) throw e;
+      this.errors.push({ line: ln.no, msg: e.message });
+    }
+  }
+
+  emit(ln, bytes) {
+    const key = this.seq++;
+    if (this.sticky) {
+      const old = this.sizeMemo.get(key) ?? 0;
+      while (bytes.length < old) bytes.push(0x90);
+    }
+    this.sizeMemo.set(key, Math.max(bytes.length, this.sizeMemo.get(key) ?? 0));
+    this.stmts.push({ line: ln.no, addr: this.pc, bytes });
+    this.pc += bytes.length;
+  }
+
+  statement(ln) {
+    let s = ln.text.trim();
+    for (;;) {
+      if (!s) return;
+      let m;
+      if ((m = /^@@\s*:/.exec(s))) { this.anon.push(this.pc); s = s.slice(m[0].length).trim(); continue; }
+      if ((m = new RegExp(`^(${IDENT})\\s*:(?!:)`).exec(s)) && !REGS.has(m[1].toLowerCase())) {
+        this.define(m[1], this.pc);
+        s = s.slice(m[0].length).trim();
+        continue;
+      }
+      break;
+    }
+    let m;
+    if ((m = new RegExp(`^(${IDENT})\\s*=\\s*(.+)$`).exec(s))) {
+      const r = this.value(m[2]);
+      let name = m[1];
+      if (name[0] === '.') name = this.lastGlobal + name;
+      this.syms.set(name, { v: r.v, size: 0, isConst: true });
+      return;
+    }
+    if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|rb|rw|rd)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !DIRECTIVES.has(m[1].toLowerCase())) {
+      const size = { db: 1, rb: 1, dw: 2, rw: 2, dd: 4, rd: 4 }[m[2].toLowerCase()];
+      this.define(m[1], this.pc, size);
+      s = m[2] + m[3];
+    }
+    if (!s) return;
+
+    m = /^([A-Za-z_][\w]*)\b\s*(.*)$/.exec(s);
+    if (!m) err('syntax error');
+    let word = m[1].toLowerCase();
+    let rest = m[2];
+    const prefix = [];
+    while (['rep', 'repe', 'repz', 'repne', 'repnz', 'lock'].includes(word)) {
+      prefix.push(word === 'lock' ? 0xf0 : word === 'repne' || word === 'repnz' ? 0xf2 : 0xf3);
+      m = /^([A-Za-z_]\w*)\b\s*(.*)$/.exec(rest);
+      if (!m) err(`'${word}' needs an instruction`);
+      word = m[1].toLowerCase();
+      rest = m[2];
+    }
+
+    if (this.directive(ln, word, rest)) return;
+    const bytes = this.instruction(word, rest);
+    this.emit(ln, prefix.concat(bytes));
+  }
+
+  directive(ln, word, rest) {
+    switch (word) {
+      case 'org': {
+        const v = this.value(rest);
+        if (this.org !== null && this.stmts.some((s) => s.bytes.length)) err('org must come before any code or data');
+        this.org = v.v; this.pc = v.v;
+        return true;
+      }
+      case 'use16': case 'bits': case 'cpu': case 'format': case 'public': case 'align_ignored': return true;
+      case 'use32': return err('32-bit code segments are not supported (use16 only)');
+      case 'include': return err('include is not supported');
+      case 'label': {
+        const name = rest.trim().split(/\s+/)[0];
+        if (!name) err('label name expected');
+        this.define(name, this.pc);
+        return true;
+      }
+      case 'align': {
+        const parts = splitTop(rest);
+        const n = this.value(parts[0]).v;
+        if (n <= 0 || (n & (n - 1)) !== 0) err('alignment must be a power of two');
+        const pad = (n - (this.pc % n)) % n;
+        const fill = parts[1] ? this.value(parts[1]).v & 0xff : 0x90;
+        this.emit(ln, new Array(pad).fill(fill));
+        return true;
+      }
+      case 'db': case 'dw': case 'dd': {
+        const size = { db: 1, dw: 2, dd: 4 }[word];
+        this.emit(ln, this.dataItems(size, rest));
+        return true;
+      }
+      case 'rb': case 'rw': case 'rd': {
+        const size = { rb: 1, rw: 2, rd: 4 }[word];
+        const n = this.value(rest).v;
+        if (n < 0 || n > 0x100000) err('invalid reservation size');
+        this.emit(ln, new Array(n * size).fill(0));
+        return true;
+      }
+      default: return false;
+    }
+  }
+
+  dataItems(size, text) {
+    const out = [];
+    for (const raw of splitTop(text)) {
+      const it = raw.trim();
+      if (!it) { if (text.trim()) err('missing data value'); continue; }
+      if (it === '?') { out.push(...new Array(size).fill(0)); continue; }
+      let m;
+      if ((m = /^(.*?)\s+dup\s*(.*)$/is.exec(it))) {
+        const n = this.value(m[1]).v;
+        let body = m[2].trim();
+        if (body.startsWith('(') && body.endsWith(')')) body = body.slice(1, -1);
+        const sub = this.dataItems(size, body);
+        if (n < 0 || n * sub.length > 0x100000) err('invalid dup count');
+        for (let i = 0; i < n; i++) out.push(...sub);
+        continue;
+      }
+      const q = it[0];
+      if ((q === "'" || q === '"') && it.length >= 2 && this.isWholeString(it)) {
+        const str = lex(it)[0].v;
+        if (size === 1) {
+          for (const ch of str) out.push(UNI_TO_CP437.get(ch) ?? 63);
+          continue;
+        }
+        if ([...str].length > size) err('string too long for this data size');
+      }
+      if (size === 4) {
+        const parts = splitTop(it, ':');
+        if (parts.length === 2) {
+          const off = this.value(parts[1]).v, seg = this.value(parts[0]).v;
+          out.push(...le(off, 2), ...le(seg, 2));
+          continue;
+        }
+      }
+      const r = this.value(it);
+      if (!r.undef) this.checkRange(r.v, size);
+      out.push(...le(r.v, size));
+    }
+    return out;
+  }
+
+  isWholeString(it) {
+    const q = it[0];
+    let i = 1;
+    for (;;) {
+      if (i >= it.length) return false;
+      if (it[i] === q) { if (it[i + 1] === q) { i += 2; continue; } return i === it.length - 1; }
+      i++;
+    }
+  }
+
+  checkRange(v, size) {
+    const lo = -(2 ** (size * 8)) + 1, hi = 2 ** (size * 8) - 1; // FASM accepts -255..255 for a byte
+    if (v < lo || v > hi) err(`value ${v} is out of range for ${size === 1 ? 'byte' : size === 2 ? 'word' : 'dword'}`);
+  }
+
+  /* -------------------------------------------------------------- operands */
+
+  parseOperands(text) {
+    const t = text.trim();
+    if (!t) return [];
+    return splitTop(t).map((x) => this.parseOperand(x));
+  }
+
+  parseOperand(text) {
+    let t = text.trim();
+    if (!t) err('missing operand');
+    const o = { size: 0, near: false, short: false, far: false };
+    for (;;) {
+      const m = /^(byte|word|dword|qword|ptr|near|short|far)\b\s*/i.exec(t);
+      if (!m) break;
+      const w = m[1].toLowerCase();
+      t = t.slice(m[0].length);
+      if (w === 'byte') o.size = 1; else if (w === 'word') o.size = 2; else if (w === 'dword') o.size = 4;
+      else if (w === 'qword') err('qword operands are not supported');
+      else if (w === 'near') o.near = true; else if (w === 'short') o.short = true; else if (w === 'far') o.far = true;
+    }
+    let segPre = -1;
+    let m;
+    if ((m = /^([a-z]s)\s*:\s*(?=\[)/i.exec(t)) && SEGS.includes(m[1].toLowerCase())) {
+      segPre = SEGS.indexOf(m[1].toLowerCase());
+      t = t.slice(m[0].length);
+    }
+    if (t[0] === '[') {
+      if (t[t.length - 1] !== ']') err('syntax error in memory operand');
+      return this.parseMem(t.slice(1, -1), segPre, o);
+    }
+    const reg = REGS.get(t.toLowerCase());
+    if (reg) return { ...o, ...reg };
+    const far = splitTop(t, ':');
+    if (far.length === 2 && far[0].trim() && far[1].trim()) {
+      return { ...o, k: 'f', seg: this.value(far[0]), off: this.value(far[1]) };
+    }
+    const r = this.value(t);
+    return { ...o, k: 'i', val: r.v, undef: r.undef, text: t };
+  }
+
+  parseMem(inner, segPre, base) {
+    let seg = segPre;
+    let m = /^\s*([a-z]s)\s*:/i.exec(inner);
+    if (m && SEGS.includes(m[1].toLowerCase())) { seg = SEGS.indexOf(m[1].toLowerCase()); inner = inner.slice(m[0].length); }
+    // split into signed terms
+    const terms = [];
+    let depth = 0, cur = '', sign = 1, q = null;
+    const flush = () => { if (cur.trim()) terms.push({ sign, text: cur.trim() }); else if (cur.length) err('syntax error in memory operand'); cur = ''; };
+    for (let i = 0; i < inner.length; i++) {
+      const c = inner[i];
+      if (q) { cur += c; if (c === q) q = null; continue; }
+      if (c === "'" || c === '"') { q = c; cur += c; continue; }
+      if (c === '(') depth++;
+      if (c === ')') depth--;
+      if (depth === 0 && (c === '+' || c === '-') && cur.trim()) { flush(); sign = c === '-' ? -1 : 1; continue; }
+      if (depth === 0 && (c === '+' || c === '-') && !cur.trim()) { if (c === '-') sign = -sign; continue; }
+      cur += c;
+    }
+    flush();
+    const regs = [];
+    const dispParts = [];
+    for (const t of terms) {
+      let mm;
+      if ((mm = /^([A-Za-z]\w*)\s*\*\s*(\d+)$/.exec(t.text)) && REGS.has(mm[1].toLowerCase())) regs.push({ reg: REGS.get(mm[1].toLowerCase()), scale: +mm[2], sign: t.sign });
+      else if ((mm = /^(\d+)\s*\*\s*([A-Za-z]\w*)$/.exec(t.text)) && REGS.has(mm[2].toLowerCase())) regs.push({ reg: REGS.get(mm[2].toLowerCase()), scale: +mm[1], sign: t.sign });
+      else if (REGS.has(t.text.toLowerCase())) regs.push({ reg: REGS.get(t.text.toLowerCase()), scale: 1, sign: t.sign });
+      else dispParts.push(`${t.sign < 0 ? '-' : '+'}(${t.text})`);
+    }
+    for (const r of regs) {
+      if (r.reg.k !== 'r' || r.reg.size === 1) err(`invalid address register '${r.reg.name}'`);
+      if (r.sign < 0) err('a register cannot be subtracted in an address');
+    }
+    const disp = dispParts.length ? this.value('0' + dispParts.join('')) : { v: 0, undef: false };
+    let size = base.size;
+    if (!size && dispParts.length) {
+      for (const tok of lex(dispParts.join(' '))) {
+        if (tok.t !== 'i' || REGS.has(tok.v.toLowerCase()) || WORD_OPS.has(tok.v.toLowerCase())) continue;
+        const s = this.sym(tok.v);
+        if (s.size) { size = s.size; break; }
+      }
+    }
+    const mem = { ...base, k: 'm', size, seg, disp, a32: false, base: null, index: null, scale: 1 };
+    if (!regs.length) {
+      // FASM: an absolute address that does not fit into 16 bits selects 32-bit addressing
+      if (!this.nasm && !disp.undef && (disp.v > 0xffff || disp.v < -0x8000)) mem.a32 = true;
+      return mem;
+    }
+    const is32 = regs.some((r) => r.reg.size === 4);
+    if (is32) {
+      if (regs.some((r) => r.reg.size === 2)) err('cannot mix 16-bit and 32-bit address registers');
+      mem.a32 = true;
+      const scaled = regs.filter((r) => r.scale !== 1);
+      if (scaled.length > 1) err('invalid address: more than one scaled register');
+      let idx = scaled[0], bs;
+      const plain = regs.filter((r) => r.scale === 1);
+      if (idx) {
+        if (plain.length > 1) err('invalid address: too many registers');
+        bs = plain[0];
+      } else {
+        if (plain.length > 2) err('invalid address: too many registers');
+        bs = plain[0];
+        idx = plain[1];
+        if (bs && idx && bs.reg.n === 4) [bs, idx] = [idx, bs];
+      }
+      if (idx && ![1, 2, 4, 8].includes(idx.scale)) err('invalid scale factor');
+      if (idx && idx.reg.n === 4) err('esp cannot be used as an index register');
+      if (idx && !bs && idx.scale === 2) { bs = idx; idx = { reg: idx.reg, scale: 1 }; } // [eax*2] -> [eax+eax]
+      mem.base = bs ? bs.reg.n : null;
+      mem.index = idx ? idx.reg.n : null;
+      mem.scale = idx ? idx.scale : 1;
+    } else {
+      if (regs.some((r) => r.scale !== 1)) err('scaled registers need 32-bit addressing');
+      const names = regs.map((r) => r.reg.name).sort();
+      const key = names.join('+');
+      const table = { 'bx+si': 0, 'bx+di': 1, 'bp+si': 2, 'bp+di': 3, si: 4, di: 5, bp: 6, bx: 7 };
+      const rm = table[key];
+      if (rm === undefined) err(`invalid 16-bit address '${names.join('+')}'`);
+      mem.rm16 = rm;
+    }
+    return mem;
+  }
+
+  /* -------------------------------------------------------------- ModRM */
+
+  modrmMem(regf, o) {
+    const d = o.disp;
+    const bytes = [];
+    let defSeg = 3;
+    if (!o.a32) {
+      if (o.rm16 === undefined) {
+        bytes.push((regf << 3) | 6, ...le(d.v, 2));
+        return { bytes, a32: false, defSeg };
+      }
+      const rm = o.rm16;
+      if (rm === 2 || rm === 3 || rm === 6) defSeg = 2;
+      const v16 = d.v & 0xffff;
+      const s8 = fits8(v16, 2);
+      if (d.v === 0 && !d.undef && rm !== 6) bytes.push((regf << 3) | rm);
+      else if (!d.undef && s8) bytes.push(0x40 | (regf << 3) | rm, v16 & 0xff);
+      else bytes.push(0x80 | (regf << 3) | rm, ...le(d.v, 2));
+      return { bytes, a32: false, defSeg };
+    }
+    // 32-bit addressing
+    const { base, index, scale } = o;
+    if (base === 4 || base === 5) defSeg = 2;
+    const ss = { 1: 0, 2: 1, 4: 2, 8: 3 }[scale];
+    if (base === null && index === null) { bytes.push((regf << 3) | 5, ...le(d.v, 4)); return { bytes, a32: true, defSeg }; }
+    if (base === null) { bytes.push((regf << 3) | 4, (ss << 6) | (index << 3) | 5, ...le(d.v, 4)); return { bytes, a32: true, defSeg }; }
+    const needSib = index !== null || base === 4;
+    const mod = d.v === 0 && !d.undef && base !== 5 ? 0 : !d.undef && fits8(d.v & 0xffffffff, 4) ? 1 : 2;
+    bytes.push((mod << 6) | (regf << 3) | (needSib ? 4 : base));
+    if (needSib) bytes.push((ss << 6) | ((index ?? 4) << 3) | base);
+    if (mod === 1) bytes.push(d.v & 0xff);
+    else if (mod === 2) bytes.push(...le(d.v, 4));
+    return { bytes, a32: true, defSeg };
+  }
+
+  rm(e, regf, o) {
+    if (o.k === 'r') { e.body.push(0xc0 | (regf << 3) | o.n); return; }
+    if (o.k !== 'm') err('invalid operand');
+    const r = this.modrmMem(regf, o);
+    e.body.push(...r.bytes);
+    if (r.a32) e.a32 = true;
+    if (o.seg >= 0 && o.seg !== r.defSeg) e.seg = o.seg;
+  }
+
+  imm(o, size) {
+    if (o.k !== 'i') err('immediate value expected');
+    if (!o.undef) this.checkRange(o.val, size);
+    return le(o.val, size);
+  }
+
+  /** operand size of a two-operand instruction (1, 2 or 4) */
+  size2(a, b) {
+    let s = 0;
+    if (a.k === 'r') s = a.size; else if (b && b.k === 'r') s = b.size; else s = a.size || (b && b.size) || 0;
+    if (a.k === 'r' && b && b.k === 'r' && a.size !== b.size) err('operand sizes do not match');
+    if (a.k === 'r' && b && b.k === 'm' && b.size && b.size !== a.size) err('operand sizes do not match');
+    if (b && b.k === 'r' && a.k === 'm' && a.size && a.size !== b.size) err('operand sizes do not match');
+    if (!s) err('operand size not specified');
+    return s;
+  }
+
+  want(ops, n, mn) { if (ops.length !== n) err(`'${mn}' needs ${n} operand${n === 1 ? '' : 's'}`); }
+  isMR(o) { return o.k === 'r' || o.k === 'm'; }
+
+  /* -------------------------------------------------------------- instructions */
+
+  instruction(mn, rest) {
+    if (SIMPLE[mn]) { if (rest.trim()) err(`'${mn}' takes no operands`); return SIMPLE[mn].slice(); }
+    const ops = this.parseOperands(rest);
+    const pc = this.pc;
+
+    if (mn in ALU) return this.encAlu(ALU[mn], ops, mn);
+    if (mn in SHIFT) return this.encShift(SHIFT[mn], ops, mn);
+    if (mn in UNARY) return this.encUnary(UNARY[mn], ops, mn);
+    if (mn in STRING_OPS) return this.encString(mn, ops);
+
+    if (mn[0] === 'j' && mn !== 'jmp' && mn !== 'jcxz' && mn !== 'jecxz' && CC[mn.slice(1)] !== undefined) {
+      this.want(ops, 1, mn);
+      return this.branch(ops[0], 0x70 + CC[mn.slice(1)], [0x0f, 0x80 + CC[mn.slice(1)]], true);
+    }
+    if (mn.startsWith('set') && CC[mn.slice(3)] !== undefined) {
+      this.want(ops, 1, mn);
+      const e = new Enc(); e.body.push(0x0f, 0x90 + CC[mn.slice(3)]); this.rm(e, 0, ops[0]); return e.bytes();
+    }
+    if (mn.startsWith('cmov') && CC[mn.slice(4)] !== undefined) {
+      this.want(ops, 2, mn);
+      const e = new Enc(); const s = this.size2(ops[0], ops[1]); if (s === 1) err('invalid operand size');
+      if (s === 4) e.o32 = true;
+      e.body.push(0x0f, 0x40 + CC[mn.slice(4)]); this.rm(e, ops[0].n, ops[1]); return e.bytes();
+    }
+
+    switch (mn) {
+      case 'mov': return this.encMov(ops);
+      case 'push': return this.encPushPop(ops, true);
+      case 'pop': return this.encPushPop(ops, false);
+      case 'xchg': {
+        this.want(ops, 2, mn);
+        let [a, b] = ops;
+        const s = this.size2(a, b);
+        if (s !== 1 && b.k === 'r' && b.n === 0 && a.k === 'r') [a, b] = [b, a];
+        const e = new Enc(); if (s === 4) e.o32 = true;
+        if (s !== 1 && a.k === 'r' && a.n === 0 && b.k === 'r') { e.body.push(0x90 + b.n); return e.bytes(); }
+        if (a.k === 'm' && b.k === 'r') e.body.push(s === 1 ? 0x86 : 0x87), this.rm(e, b.n, a);
+        else if (b.k === 'm' && a.k === 'r') e.body.push(s === 1 ? 0x86 : 0x87), this.rm(e, a.n, b);
+        else if (a.k === 'r' && b.k === 'r') e.body.push(s === 1 ? 0x86 : 0x87), this.rm(e, a.n, b);
+        else err('invalid operands for xchg');
+        return e.bytes();
+      }
+      case 'lea': {
+        this.want(ops, 2, mn);
+        if (ops[0].k !== 'r' || ops[0].size === 1 || ops[1].k !== 'm') err('invalid operands for lea');
+        const e = new Enc(); if (ops[0].size === 4) e.o32 = true;
+        e.body.push(0x8d); this.rm(e, ops[0].n, ops[1]); return e.bytes();
+      }
+      case 'les': case 'lds': case 'lss': case 'lfs': case 'lgs': {
+        this.want(ops, 2, mn);
+        if (ops[0].k !== 'r' || ops[0].size === 1 || ops[1].k !== 'm') err(`invalid operands for ${mn}`);
+        const e = new Enc(); if (ops[0].size === 4) e.o32 = true;
+        e.body.push(...{ les: [0xc4], lds: [0xc5], lss: [0x0f, 0xb2], lfs: [0x0f, 0xb4], lgs: [0x0f, 0xb5] }[mn]);
+        this.rm(e, ops[0].n, ops[1]); return e.bytes();
+      }
+      case 'inc': case 'dec': {
+        this.want(ops, 1, mn);
+        const o = ops[0];
+        if (!this.isMR(o)) err(`invalid operand for ${mn}`);
+        const s = o.size; if (!s) err('operand size not specified');
+        const e = new Enc(); if (s === 4) e.o32 = true;
+        const ext = mn === 'inc' ? 0 : 1;
+        if (o.k === 'r' && s !== 1) e.body.push((mn === 'inc' ? 0x40 : 0x48) + o.n);
+        else { e.body.push(s === 1 ? 0xfe : 0xff); this.rm(e, ext, o); }
+        return e.bytes();
+      }
+      case 'test': return this.encTest(ops);
+      case 'imul': return this.encImul(ops);
+      case 'jmp': return this.encJmpCall(ops, true);
+      case 'call': return this.encJmpCall(ops, false);
+      case 'ret': case 'retn': case 'retf': {
+        const far = mn === 'retf';
+        if (!ops.length) return [far ? 0xcb : 0xc3];
+        this.want(ops, 1, mn);
+        return [far ? 0xca : 0xc2, ...this.imm(ops[0], 2)];
+      }
+      case 'int': {
+        this.want(ops, 1, mn);
+        return [0xcd, ...this.imm(ops[0], 1)];
+      }
+      case 'in': {
+        this.want(ops, 2, mn);
+        const [a, p] = ops;
+        if (a.k !== 'r' || a.n !== 0) err('in needs al, ax or eax as destination');
+        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        if (p.k === 'r') { if (p.name !== 'dx') err('port must be dx or an immediate'); e.body.push(a.size === 1 ? 0xec : 0xed); }
+        else e.body.push(a.size === 1 ? 0xe4 : 0xe5, ...this.imm(p, 1));
+        return e.bytes();
+      }
+      case 'out': {
+        this.want(ops, 2, mn);
+        const [p, a] = ops;
+        if (a.k !== 'r' || a.n !== 0) err('out needs al, ax or eax as source');
+        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        if (p.k === 'r') { if (p.name !== 'dx') err('port must be dx or an immediate'); e.body.push(a.size === 1 ? 0xee : 0xef); }
+        else e.body.push(a.size === 1 ? 0xe6 : 0xe7, ...this.imm(p, 1));
+        return e.bytes();
+      }
+      case 'loop': case 'loope': case 'loopz': case 'loopne': case 'loopnz': case 'jcxz': case 'jecxz': {
+        this.want(ops, 1, mn);
+        const opc = { loop: 0xe2, loope: 0xe1, loopz: 0xe1, loopne: 0xe0, loopnz: 0xe0, jcxz: 0xe3, jecxz: 0xe3 }[mn];
+        const t = ops[0];
+        if (t.k !== 'i') err('branch target expected');
+        const rel = t.val - (pc + 2);
+        if (!t.undef && (rel < -128 || rel > 127)) err('relative jump out of range');
+        return (mn === 'jecxz' ? [0x67] : []).concat([opc, (mn === 'jecxz' ? t.val - (pc + 3) : rel) & 0xff]);
+      }
+      case 'enter': {
+        this.want(ops, 2, mn);
+        return [0xc8, ...this.imm(ops[0], 2), ...this.imm(ops[1], 1)];
+      }
+      case 'aam': case 'aad': {
+        const base = ops.length ? this.imm(this.parseOperand(rest), 1) : [10];
+        return [mn === 'aam' ? 0xd4 : 0xd5, ...base];
+      }
+      case 'movzx': case 'movsx': {
+        this.want(ops, 2, mn);
+        const [a, b] = ops;
+        if (a.k !== 'r' || a.size === 1 || !this.isMR(b)) err(`invalid operands for ${mn}`);
+        const s = b.size;
+        if (!s) err('source operand size not specified');
+        if (s >= a.size) err('source must be smaller than destination');
+        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        e.body.push(0x0f, (mn === 'movzx' ? 0xb6 : 0xbe) + (s === 2 ? 1 : 0));
+        this.rm(e, a.n, b); return e.bytes();
+      }
+      case 'shld': case 'shrd': {
+        this.want(ops, 3, mn);
+        const [a, b, c] = ops;
+        if (!this.isMR(a) || b.k !== 'r' || b.size === 1) err(`invalid operands for ${mn}`);
+        const e = new Enc(); if (b.size === 4) e.o32 = true;
+        const base = mn === 'shld' ? 0xa4 : 0xac;
+        if (c.k === 'r') { if (c.name !== 'cl') err('shift count must be cl or an immediate'); e.body.push(0x0f, base + 1); this.rm(e, b.n, a); }
+        else { e.body.push(0x0f, base); this.rm(e, b.n, a); e.body.push(...this.imm(c, 1)); }
+        return e.bytes();
+      }
+      case 'bt': case 'bts': case 'btr': case 'btc': {
+        this.want(ops, 2, mn);
+        const [a, b] = ops;
+        const idx = { bt: 0, bts: 1, btr: 2, btc: 3 }[mn];
+        const e = new Enc();
+        if (b.k === 'r') {
+          if (b.size === 1) err('invalid operand size');
+          if (b.size === 4) e.o32 = true;
+          e.body.push(0x0f, [0xa3, 0xab, 0xb3, 0xbb][idx]); this.rm(e, b.n, a);
+        } else {
+          const s = a.size; if (!s || s === 1) err('operand size not specified');
+          if (s === 4) e.o32 = true;
+          e.body.push(0x0f, 0xba); this.rm(e, 4 + idx, a); e.body.push(...this.imm(b, 1));
+        }
+        return e.bytes();
+      }
+      case 'bsf': case 'bsr': {
+        this.want(ops, 2, mn);
+        const [a, b] = ops;
+        if (a.k !== 'r' || a.size === 1 || !this.isMR(b)) err(`invalid operands for ${mn}`);
+        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        e.body.push(0x0f, mn === 'bsf' ? 0xbc : 0xbd); this.rm(e, a.n, b); return e.bytes();
+      }
+      case 'bswap': {
+        this.want(ops, 1, mn);
+        if (ops[0].k !== 'r' || ops[0].size !== 4) err('bswap needs a 32-bit register');
+        return [0x66, 0x0f, 0xc8 + ops[0].n];
+      }
+      default:
+        return err(`unknown instruction '${mn}'`);
+    }
+  }
+
+  encAlu(idx, ops, mn) {
+    this.want(ops, 2, mn);
+    const [a, b] = ops;
+    if (!this.isMR(a)) err(`invalid destination for ${mn}`);
+    const s = this.size2(a, b);
+    const base = idx * 8;
+    const e = new Enc(); if (s === 4) e.o32 = true;
+    if (b.k === 'i') {
+      this.imm(b, s); // range check
+      if (s === 1) {
+        if (a.k === 'r' && a.n === 0) e.body.push(base + 4, ...le(b.val, 1));
+        else { e.body.push(0x80); this.rm(e, idx, a); e.body.push(...le(b.val, 1)); }
+      } else {
+        const short = !b.undef && fits8(b.val, s);
+        if (a.k === 'r' && a.n === 0 && !short) e.body.push(base + 5, ...le(b.val, s));
+        else if (short) { e.body.push(0x83); this.rm(e, idx, a); e.body.push(b.val & 0xff); }
+        else { e.body.push(0x81); this.rm(e, idx, a); e.body.push(...le(b.val, s)); }
+      }
+    } else if (b.k === 'r') {
+      e.body.push(base + (s === 1 ? 0 : 1)); this.rm(e, b.n, a);
+    } else if (a.k === 'r' && b.k === 'm') {
+      e.body.push(base + (s === 1 ? 2 : 3)); this.rm(e, a.n, b);
+    } else err(`invalid operands for ${mn}`);
+    return e.bytes();
+  }
+
+  encShift(idx, ops, mn) {
+    this.want(ops, 2, mn);
+    const [a, c] = ops;
+    if (!this.isMR(a)) err(`invalid operand for ${mn}`);
+    const s = a.size;
+    if (!s) err('operand size not specified');
+    const e = new Enc(); if (s === 4) e.o32 = true;
+    if (c.k === 'r') {
+      if (c.name !== 'cl') err('shift count must be cl or an immediate');
+      e.body.push(s === 1 ? 0xd2 : 0xd3); this.rm(e, idx, a);
+    } else if (c.k === 'i' && !c.undef && c.val === 1) {
+      e.body.push(s === 1 ? 0xd0 : 0xd1); this.rm(e, idx, a);
+    } else {
+      e.body.push(s === 1 ? 0xc0 : 0xc1); this.rm(e, idx, a); e.body.push(...this.imm(c, 1));
+    }
+    return e.bytes();
+  }
+
+  encUnary(idx, ops, mn) {
+    this.want(ops, 1, mn);
+    const o = ops[0];
+    if (!this.isMR(o)) err(`invalid operand for ${mn}`);
+    if (!o.size) err('operand size not specified');
+    const e = new Enc(); if (o.size === 4) e.o32 = true;
+    e.body.push(o.size === 1 ? 0xf6 : 0xf7); this.rm(e, idx, o);
+    return e.bytes();
+  }
+
+  encImul(ops) {
+    const e = new Enc();
+    if (ops.length === 1) return this.encUnary(5, ops, 'imul');
+    let dst, src, imm;
+    if (ops.length === 2) { dst = ops[0]; if (ops[1].k === 'i') { src = dst; imm = ops[1]; } else src = ops[1]; }
+    else if (ops.length === 3) { [dst, src, imm] = ops; }
+    else err("'imul' needs 1 to 3 operands");
+    if (dst.k !== 'r' || dst.size === 1 || !this.isMR(src)) err('invalid operands for imul');
+    if (src.size && src.size !== dst.size) err('operand sizes do not match');
+    if (dst.size === 4) e.o32 = true;
+    if (!imm) { e.body.push(0x0f, 0xaf); this.rm(e, dst.n, src); return e.bytes(); }
+    this.imm(imm, dst.size);
+    if (!imm.undef && fits8(imm.val, dst.size)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
+    else { e.body.push(0x69); this.rm(e, dst.n, src); e.body.push(...le(imm.val, dst.size)); }
+    return e.bytes();
+  }
+
+  encTest(ops) {
+    this.want(ops, 2, 'test');
+    let [a, b] = ops;
+    if (a.k === 'r' && b.k === 'm') [a, b] = [b, a];
+    if (!this.isMR(a)) err('invalid operands for test');
+    const s = this.size2(a, b);
+    const e = new Enc(); if (s === 4) e.o32 = true;
+    if (b.k === 'i') {
+      this.imm(b, s);
+      if (a.k === 'r' && a.n === 0) e.body.push(s === 1 ? 0xa8 : 0xa9, ...le(b.val, s));
+      else { e.body.push(s === 1 ? 0xf6 : 0xf7); this.rm(e, 0, a); e.body.push(...le(b.val, s)); }
+    } else if (b.k === 'r') { e.body.push(s === 1 ? 0x84 : 0x85); this.rm(e, b.n, a); }
+    else err('invalid operands for test');
+    return e.bytes();
+  }
+
+  encMov(ops) {
+    this.want(ops, 2, 'mov');
+    const [a, b] = ops;
+    const e = new Enc();
+    if (a.k === 's') {
+      if (a.n === 1) err('cannot load cs with mov');
+      if (b.k === 'r' && b.size === 1) err('invalid operand size');
+      if (b.k === 's' || b.k === 'i') err('invalid operands for mov');
+      e.body.push(0x8e); this.rm(e, a.n, b); return e.bytes();
+    }
+    if (b.k === 's') {
+      if (!this.isMR(a)) err('invalid operands for mov');
+      if (a.k === 'r' && a.size === 1) err('invalid operand size');
+      if (a.k === 'r' && a.size === 4) e.o32 = true;
+      e.body.push(0x8c); this.rm(e, b.n, a); return e.bytes();
+    }
+    if (!this.isMR(a)) err('invalid destination for mov');
+    if (b.k === 'i') {
+      const s = a.size;
+      if (!s) err('operand size not specified');
+      this.imm(b, s);
+      if (s === 4) e.o32 = true;
+      if (a.k === 'r') e.body.push((s === 1 ? 0xb0 : 0xb8) + a.n, ...le(b.val, s));
+      else { e.body.push(s === 1 ? 0xc6 : 0xc7); this.rm(e, 0, a); e.body.push(...le(b.val, s)); }
+      return e.bytes();
+    }
+    const s = this.size2(a, b);
+    if (s === 4) e.o32 = true;
+    const direct = (m) => m.k === 'm' && !m.a32 && m.rm16 === undefined;
+    const direct32 = (m) => m.k === 'm' && m.a32 && m.base === null && m.index === null;
+    if (a.k === 'r' && a.n === 0 && (direct(b) || direct32(b))) {
+      if (b.seg >= 0 && b.seg !== 3) e.seg = b.seg;
+      if (b.a32) e.a32 = true;
+      e.body.push(s === 1 ? 0xa0 : 0xa1, ...le(b.disp.v, b.a32 ? 4 : 2)); return e.bytes();
+    }
+    if (b.k === 'r' && b.n === 0 && (direct(a) || direct32(a))) {
+      if (a.seg >= 0 && a.seg !== 3) e.seg = a.seg;
+      if (a.a32) e.a32 = true;
+      e.body.push(s === 1 ? 0xa2 : 0xa3, ...le(a.disp.v, a.a32 ? 4 : 2)); return e.bytes();
+    }
+    if (b.k === 'r') { e.body.push(s === 1 ? 0x88 : 0x89); this.rm(e, b.n, a); }
+    else if (a.k === 'r' && b.k === 'm') { e.body.push(s === 1 ? 0x8a : 0x8b); this.rm(e, a.n, b); }
+    else err('invalid operands for mov');
+    return e.bytes();
+  }
+
+  encPushPop(ops, push) {
+    const mn = push ? 'push' : 'pop';
+    this.want(ops, 1, mn);
+    const o = ops[0];
+    const e = new Enc();
+    if (o.k === 'r') {
+      if (o.size === 1) err('invalid operand size');
+      if (o.size === 4) e.o32 = true;
+      e.body.push((push ? 0x50 : 0x58) + o.n); return e.bytes();
+    }
+    if (o.k === 's') {
+      const codes = push ? [[0x06], [0x0e], [0x16], [0x1e], [0x0f, 0xa0], [0x0f, 0xa8]] : [[0x07], null, [0x17], [0x1f], [0x0f, 0xa1], [0x0f, 0xa9]];
+      if (!codes[o.n]) err('cannot pop cs');
+      e.body.push(...codes[o.n]); return e.bytes();
+    }
+    if (o.k === 'i') {
+      if (!push) err('cannot pop an immediate');
+      const s = o.size === 4 ? 4 : 2;
+      if (s === 4) e.o32 = true;
+      this.imm(o, s);
+      if (!o.undef && fits8(o.val, s) && (this.nasm || !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
+      e.body.push(0x68, ...le(o.val, s)); return e.bytes();
+    }
+    if (o.k === 'm') {
+      if (!o.size) err('operand size not specified');
+      if (o.size === 1) err('invalid operand size');
+      if (o.size === 4) e.o32 = true;
+      e.body.push(push ? 0xff : 0x8f); this.rm(e, push ? 6 : 0, o); return e.bytes();
+    }
+    return err(`invalid operand for ${mn}`);
+  }
+
+  branch(t, shortOp, nearOp, canShort) {
+    if (t.k !== 'i') err('branch target expected');
+    const pc = this.pc;
+    if (canShort && !t.near) {
+      const rel = t.val - (pc + 2);
+      const fits = !t.undef && rel >= -128 && rel <= 127;
+      if (t.short && !t.undef && !fits) err('relative jump out of range');
+      if (fits || t.short) return [shortOp, rel & 0xff];
+    }
+    const rel = (t.val - (pc + nearOp.length + 2)) & 0xffff;
+    return [...nearOp, rel & 0xff, rel >> 8];
+  }
+
+  encJmpCall(ops, isJmp) {
+    const mn = isJmp ? 'jmp' : 'call';
+    this.want(ops, 1, mn);
+    const o = ops[0];
+    if (o.k === 'f') return [isJmp ? 0xea : 0x9a, ...le(o.off.v, 2), ...le(o.seg.v, 2)];
+    if (o.k === 'i') return this.branch(o, 0xeb, [isJmp ? 0xe9 : 0xe8], isJmp);
+    if (o.k === 's') err('invalid operand');
+    const e = new Enc();
+    const far = o.far || (o.k === 'm' && o.size === 4 && !o.near);
+    if (far) {
+      if (o.k !== 'm') err('a far jump or call needs a memory operand');
+      e.body.push(0xff); this.rm(e, isJmp ? 5 : 3, o);
+    } else {
+      if (o.k === 'r' && o.size === 1) err('invalid operand size');
+      if (o.k === 'r' && o.size === 4) e.o32 = true;
+      e.body.push(0xff); this.rm(e, isJmp ? 4 : 2, o);
+    }
+    return e.bytes();
+  }
+
+  encString(mn, ops) {
+    const [byteOp, wordOp] = STRING_OPS[mn];
+    let size = 0;
+    let srcSeg = -1;
+    for (const o of ops) {
+      if (o.k === 'r' && o.n === 0 && (mn === 'stos' || mn === 'lods' || mn === 'scas')) size = size || o.size;
+      if (o.size) size = o.size;
+      if (o.k === 'm' && o.seg >= 0 && o.seg !== 0) srcSeg = o.seg;
+    }
+    if (mn === 'ins' || mn === 'outs') size = size || 0;
+    if (!size) err(`operand size not specified for '${mn}' (use ${mn}b / ${mn}w)`);
+    const e = new Enc();
+    if (size === 4) e.o32 = true;
+    if (srcSeg >= 0 && srcSeg !== 3 && mn !== 'stos' && mn !== 'scas' && mn !== 'ins') e.seg = srcSeg;
+    e.body.push(size === 1 ? byteOp : wordOp);
+    return e.bytes();
+  }
+}
+
+function symsEqual(a, b) {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) { const w = b.get(k); if (!w || w.v !== v.v) return false; }
+  return true;
+}
+
+export function assemble(src, opts = {}) {
+  return new Assembler().run(src, opts);
+}

@@ -1,0 +1,160 @@
+// editor.js - a small code editor: transparent textarea on top of a highlighted, line-numbered <pre> layer
+
+import { MNEMONICS, DIRECTIVES as ASM_DIRECTIVES, REGISTER_NAMES } from './asm.js';
+
+const DIRECTIVES = new Set([...ASM_DIRECTIVES, 'bits', 'times', 'resb', 'resw', 'resd', 'section', 'segment', 'global', 'extern', 'cpu', 'alignb', 'equ', '%macro', '%endmacro', '%define', '%assign']);
+
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const TOKEN = /(;.*$)|("(?:[^"]*)"|'(?:[^']*)')|(\b(?:0x[0-9a-f]+|[0-9][0-9a-f]*h|[0-9]+|[01]+b)\b|\$[0-9a-f]+)|([A-Za-z_.@?$][\w.@?$]*)/gi;
+
+export function highlightLine(line) {
+  let out = '';
+  let last = 0;
+  let first = true;
+  line.replace(TOKEN, (m, comment, str, num, word, idx) => {
+    out += esc(line.slice(last, idx));
+    last = idx + m.length;
+    if (comment) out += `<i class="c">${esc(m)}</i>`;
+    else if (str) out += `<i class="s">${esc(m)}</i>`;
+    else if (num) out += `<i class="n">${esc(m)}</i>`;
+    else {
+      const lw = m.toLowerCase();
+      const rest = line.slice(last);
+      if (/^:/.test(rest) || (first && /^\S/.test(line) && !MNEMONICS.has(lw) && !DIRECTIVES.has(lw) && !REGISTER_NAMES.has(lw) && lw !== 'rep' && lw !== 'repe' && lw !== 'repne' && lw !== 'repz' && lw !== 'repnz' && lw !== 'lock' && lw !== 'macro'))
+        out += `<i class="l">${esc(m)}</i>`;
+      else if (MNEMONICS.has(lw) || ['rep', 'repe', 'repne', 'repz', 'repnz', 'lock'].includes(lw)) out += `<i class="k">${esc(m)}</i>`;
+      else if (DIRECTIVES.has(lw) || ['byte', 'word', 'dword', 'far', 'near', 'short', 'ptr'].includes(lw)) out += `<i class="d">${esc(m)}</i>`;
+      else if (REGISTER_NAMES.has(lw)) out += `<i class="r">${esc(m)}</i>`;
+      else out += esc(m);
+    }
+    first = false;
+    return m;
+  });
+  return out + esc(line.slice(last));
+}
+
+export class Editor {
+  constructor(root, { onChange, onBreakpoint } = {}) {
+    this.onChange = onChange;
+    this.onBreakpoint = onBreakpoint;
+    this.breakpoints = new Set(); // line numbers (1-based)
+    this.errors = new Map(); // line -> message
+    this.current = 0;
+    root.classList.add('editor');
+    root.innerHTML = '<div class="ed-scroll"><div class="ed-gutter"></div><div class="ed-body"><pre class="ed-hl" aria-hidden="true"></pre><textarea class="ed-ta" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Assembly source"></textarea></div></div>';
+    this.scroll = root.querySelector('.ed-scroll');
+    this.gutter = root.querySelector('.ed-gutter');
+    this.hl = root.querySelector('.ed-hl');
+    this.ta = root.querySelector('.ed-ta');
+    this.ta.addEventListener('input', () => { this.render(); this.onChange && this.onChange(this.value); });
+    this.ta.addEventListener('keydown', (e) => this.key(e));
+    this.gutter.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-line]');
+      if (!el) return;
+      const n = +el.dataset.line;
+      if (this.breakpoints.has(n)) this.breakpoints.delete(n); else this.breakpoints.add(n);
+      this.render();
+      this.onBreakpoint && this.onBreakpoint(this.breakpoints);
+    });
+    this.lineH = 0;
+  }
+
+  get value() { return this.ta.value; }
+  set value(v) { this.ta.value = v; this.render(); }
+
+  key(e) {
+    const ta = this.ta;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      this.insert(e.shiftKey ? '' : '        ', e.shiftKey);
+    } else if (e.key === 'Enter') {
+      // keep the indentation of the current line
+      const before = ta.value.slice(0, ta.selectionStart);
+      const ln = before.slice(before.lastIndexOf('\n') + 1);
+      const ind = /^[ \t]*/.exec(ln)[0];
+      if (ind) { e.preventDefault(); this.insert('\n' + ind); }
+    }
+  }
+
+  /** Insert text at the cursor (replacing the selection) and notify listeners. */
+  insert(text, outdent = false) {
+    const ta = this.ta;
+    if (outdent) {
+      const ls = ta.value.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+      const m = /^ {1,8}/.exec(ta.value.slice(ls));
+      if (!m) return;
+      const caret = Math.max(ls, ta.selectionStart - m[0].length);
+      ta.setRangeText('', ls, ls + m[0].length, 'preserve');
+      ta.setSelectionRange(caret, caret);
+    } else {
+      ta.focus();
+      ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
+    }
+    this.render();
+    this.onChange && this.onChange(this.value);
+  }
+
+  /** Insert a multi-line snippet below the cursor line, or in place of the cursor line if that is empty. */
+  insertSnippet(code) {
+    const ta = this.ta;
+    const v = ta.value, s = ta.selectionStart;
+    const ls = v.lastIndexOf('\n', s - 1) + 1;
+    let le = v.indexOf('\n', s); if (le < 0) le = v.length;
+    const empty = /^\s*$/.test(v.slice(ls, le));
+    const text = code.replace(/\n+$/, '') + '\n';
+    let from, to, ins = text;
+    if (empty) { from = ls; to = Math.min(v.length, le + 1); }
+    else { from = to = Math.min(v.length, le + 1); if (le === v.length) ins = '\n' + text; }
+    ta.setRangeText(ins, from, to, 'end');
+    this.render();
+    this.onChange && this.onChange(this.value);
+  }
+
+  setErrors(list) {
+    this.errors = new Map(list.map((e) => [e.line, e.msg]));
+    this.render();
+  }
+
+  setCurrent(line) { this.current = line || 0; this.render(); if (line) this.reveal(line); }
+
+  reveal(line) {
+    const lh = this.lineHeight();
+    const top = (line - 1) * lh;
+    const sc = this.scroll;
+    if (top < sc.scrollTop + lh) sc.scrollTop = Math.max(0, top - lh * 2);
+    else if (top + lh * 2 > sc.scrollTop + sc.clientHeight) sc.scrollTop = top - sc.clientHeight / 2;
+  }
+
+  goto(line, col = 0) {
+    const lines = this.value.split('\n');
+    let pos = 0;
+    for (let i = 0; i < line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
+    this.ta.focus({ preventScroll: true });
+    this.ta.setSelectionRange(pos + col, pos + col);
+    this.reveal(line);
+  }
+
+  lineHeight() {
+    if (!this.lineH) this.lineH = parseFloat(getComputedStyle(this.ta).lineHeight) || 20;
+    return this.lineH;
+  }
+
+  render() {
+    const lines = this.ta.value.split('\n');
+    let g = '', h = '';
+    let longest = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const n = i + 1;
+      const cls = (this.breakpoints.has(n) ? ' bp' : '') + (this.errors.has(n) ? ' err' : '') + (this.current === n ? ' cur' : '');
+      g += `<div class="gl${cls}" data-line="${n}">${n}</div>`;
+      h += `<div class="hl${cls}">${highlightLine(lines[i]) || ' '}</div>`;
+      if (lines[i].length > longest) longest = lines[i].length;
+    }
+    this.gutter.innerHTML = g;
+    this.hl.innerHTML = h;
+    this.ta.style.height = lines.length * this.lineHeight() + 'px';
+    this.ta.style.width = `calc(${longest + 4}ch)`;
+    this.hl.style.minWidth = this.ta.style.width;
+  }
+}

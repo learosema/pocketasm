@@ -1,0 +1,81 @@
+# PocketASM
+
+An x86 assembler, emulator and step debugger that runs entirely in the browser, built for programming on the go.
+No build step, no dependencies: static files, installable as a PWA, works offline after the first visit.
+
+## Features
+
+- **Assembler (NASM or FASM syntax, switchable)** for 16-bit real mode plus the 386 register set (`eax`…, `66h`/`67h` prefixes, `movzx`, `movsx`, `shld`, `bswap`, …).
+- **Emulator** with 1 MiB of memory, text mode 03h and **VGA mode 13h** (320×200×256) including the **VGA DAC** (ports `3C6`–`3C9`, 6-bit palette), retrace status `3DA`, keyboard port `60h` and a 18.2 Hz timer.
+- **BIOS/DOS services:** INT 10h (video, palette), INT 16h (keyboard), INT 21h (basic DOS calls), INT 1Ah, INT 20h, and hookable INT 8/9/1Ch.
+- **Debugger:** breakpoints (tap a line number), step into (F11), step over (F10), `int3`, registers with change highlighting, flags, stack view, memory view (`ds:0`, `a000:0`, `es:di`, …), current-line highlight.
+- **Export:** listing, hex dump, QBasic `DATA` lines (hex or decimal) with a `CALL ABSOLUTE` loader, QBasic base85 string (4 bytes → 5 characters, alphabet `CHR$(35)`…`CHR$(119)`), C array, `db` lines, `.COM` / `.BIN` download.
+- **GitHub gists:** load by URL or id, list your gists, create or update (only the edited file is sent).
+- **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export.
+
+## Running it
+
+The service worker needs `https` (or `localhost`). Any static host works:
+
+```sh
+python3 -m http.server 8000      # then open http://localhost:8000
+```
+
+For a phone: push the folder to GitHub Pages or Netlify (drag and drop the folder), open the URL, and use *Add to Home Screen*.
+Open `…/index.html?gist=<id or URL>` to load a gist directly.
+
+## Language reference
+
+Supported NASM subset:
+
+- `bits 16`, `org`, `db`/`dw`/`dd`, `resb`/`resw`/`resd`, `times N db/dw/dd/nop`, `equ`, `%define`, `%assign`, `align`/`alignb`
+- `%macro name N` … `%endmacro` with `%1`…`%9` and `%%local` labels
+- local `.labels`, `$`, `$$`, numbers as `0x1F`, `1Fh`, `0b101`, `101b`, `'A'`
+- NASM operator precedence (`|` `^` `&` `<<` `>>` `+` `-` `*` `/` `//` `%`)
+- `section`, `global`, `extern`, `cpu` are accepted and ignored
+
+Not supported: FPU, `bits 32`, `%include`, `%if`, anonymous labels (`@@`), 64-bit code.
+`align` pads with `0x90`. NASM labels have no implicit operand size, so write `mov word [x], 5`.
+FASM mode: `org`, `use16`, `db/dw/dd/rb/rw/rd`, `dup`, `equ` (textual), `=` constants, `macro … { }` with `local`, anonymous `@@`/`@b`/`@f`, sized data labels, FASM operator precedence (`shl`/`shr` bind tightest). Not supported: FPU, `use32`, `include`, `if`/`repeat`. Switching to FASM offers to convert the current NASM source; the built-in examples and snippets are inserted in the selected dialect.
+
+## Program loading
+
+| `org` | Where it is loaded |
+|-------|--------------------|
+| `100h` | DOS COM program: PSP at `1000:0`, `CS=DS=ES=SS=1000h`, `SP=FFFEh` |
+| `7C00h` | boot sector style, loaded at segment `0` |
+| other | raw at `1000:org` |
+
+Limitation: in mode 13h, INT 10h teletype output is ignored (there is no font in graphics modes); INT 21h output is shown in a console box under the screen.
+
+## QBasic export
+
+Assemble with `org 0`, make the code position independent and end the routine with `retf`
+(`retf 2*N` if QBasic passes N arguments). The exported loader does `DEF SEG = VARSEG(mc(0))`, POKEs the bytes and uses `CALL ABSOLUTE`.
+The base85 decoder uses `DOUBLE` arithmetic because 85^5 overflows a QBasic `LONG`.
+
+## GitHub token
+
+Loading public gists needs no token. Saving and listing need a personal access token with the `gist` scope (fine-grained: *Gists* read/write).
+The token only lives in the input field unless you tick *Remember*, in which case it is kept **unencrypted in localStorage**.
+Do not tick it on a shared device. The token is only sent to `api.github.com`.
+
+## Tests
+
+```sh
+node test/asm_features.mjs     # assembler features
+node test/machine_test.mjs     # machine, BIOS/DOS, VGA, debugger
+node test/export_test.mjs      # base85 round trip, examples run, snippets assemble
+node test/gist_test.mjs        # gist client with a mocked fetch
+node test/nasm_mode.mjs        # byte-for-byte comparison with real nasm (needs nasm)
+FASM=/path/to/fasm node test/fasm_mode.mjs        # examples/snippets as FASM vs real fasm and nasm
+FASM=/path/to/fasm node test/asm_vs_fasm.mjs      # ~13,400 instruction variants vs real fasm
+node test/asm_vs_nasm.mjs      # ~13,800 instruction variants vs nasm (needs nasm)
+python3 test/uc_run.py         # CPU vs Unicorn (needs pip install unicorn)
+```
+
+## Files
+
+`index.html`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`, and `js/`:
+`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `export.js`, `gist.js`, `snippets.js`, `examples.js`, `cp437.js`.
+Bump `VERSION` in `sw.js` when you change files, so installed copies update.
