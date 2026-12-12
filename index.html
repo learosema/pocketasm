@@ -25,7 +25,6 @@
   <button role="tab" data-tab="run">Run</button>
   <button role="tab" data-tab="snippets">Snippets</button>
   <button role="tab" data-tab="export">Export</button>
-  <button role="tab" data-tab="gist">Gist</button>
 </nav>
 
 <main>
@@ -34,7 +33,7 @@
       <button id="btn-new">New</button>
       <select id="examples" aria-label="Load example"><option value="">Examples…</option></select>
       <select id="syntax" aria-label="Assembler syntax"><option value="nasm">NASM</option><option value="fasm">FASM</option></select>
-      <input id="filename" aria-label="File name" value="program.asm" spellcheck="false">
+      <input id="filename" name="asm-filename" aria-label="File name" value="program.asm" spellcheck="false" autocomplete="off" autocapitalize="off">
       <span class="grow"></span>
       <button id="btn-asm" title="Assemble only">Check</button>
     </div>
@@ -63,7 +62,7 @@
       <div id="regs"></div>
       <div id="flags"></div>
       <div class="memctl">
-        <label>Memory <input id="memaddr" value="ds:0" spellcheck="false" autocapitalize="off"></label>
+        <label>Memory <input id="memaddr" name="mem-address" value="cs:100" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
         <label>Stack</label>
       </div>
       <pre id="mem"></pre>
@@ -73,7 +72,7 @@
 
   <section id="panel-snippets" class="panel" data-panel="snippets">
     <div class="bar">
-      <input id="snipsearch" type="search" placeholder="Search snippets…" aria-label="Search snippets">
+      <input id="snipsearch" name="snippet-search" type="search" autocomplete="off" placeholder="Search snippets…" aria-label="Search snippets">
       <button id="btn-snip-save" title="Save the selected text (or the whole program) as snippet">+ Save</button>
     </div>
     <ul id="sniplist"></ul>
@@ -97,32 +96,6 @@
     <p id="exportinfo" class="hint"></p>
   </section>
 
-  <section id="panel-gist" class="panel" data-panel="gist">
-    <div class="form">
-      <label>GitHub token <small>(only needed to save or to list your gists; scope: <code>gist</code>)</small>
-        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_… or github_pat_…"></label>
-      <label class="check"><input id="remember" type="checkbox"> Remember the token in this browser</label>
-      <p class="warn">⚠ A remembered token is stored unencrypted in this browser's localStorage. Anything running on this origin can read it. Use a fine-grained token that only has the Gists permission, and leave the box unchecked on shared devices.</p>
-
-      <label>Load by gist URL or id
-        <span class="row"><input id="gistid" placeholder="https://gist.github.com/user/… or id" spellcheck="false" autocapitalize="off"><button id="btn-gist-load">Load</button></span></label>
-
-      <div class="row">
-        <button id="btn-gist-list">My gists</button>
-        <span class="grow"></span>
-      </div>
-      <ul id="gistlist"></ul>
-
-      <hr>
-      <label>Description <input id="gistdesc" placeholder="What is this?"></label>
-      <label class="check"><input id="gistpublic" type="checkbox"> Public (otherwise secret: anyone with the link can read it)</label>
-      <div class="row">
-        <button id="btn-gist-save" class="primary">Save to gist</button>
-        <button id="btn-gist-new">Save as new gist</button>
-      </div>
-      <p id="gistinfo" class="hint"></p>
-    </div>
-  </section>
 </main>
 
 <script type="module" src="js/app.js"></script>

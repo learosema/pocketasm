@@ -10,7 +10,6 @@ No build step, no dependencies: static files, installable as a PWA, works offlin
 - **BIOS/DOS services:** INT 10h (video, palette), INT 16h (keyboard), INT 21h (basic DOS calls), INT 1Ah, INT 20h, and hookable INT 8/9/1Ch.
 - **Debugger:** breakpoints (tap a line number), step into (F11), step over (F10), `int3`, registers with change highlighting, flags, stack view, memory view (`ds:0`, `a000:0`, `es:di`, …), current-line highlight.
 - **Export:** listing, hex dump, QBasic `DATA` lines (hex or decimal) with a `CALL ABSOLUTE` loader, QBasic base85 string (4 bytes → 5 characters, alphabet `CHR$(35)`…`CHR$(119)`), C array, `db` lines, `.COM` / `.BIN` download.
-- **GitHub gists:** load by URL or id, list your gists, create or update (only the edited file is sent).
 - **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export.
 
 ## Running it
@@ -22,7 +21,6 @@ python3 -m http.server 8000      # then open http://localhost:8000
 ```
 
 For a phone: push the folder to GitHub Pages or Netlify (drag and drop the folder), open the URL, and use *Add to Home Screen*.
-Open `…/index.html?gist=<id or URL>` to load a gist directly.
 
 ## Language reference
 
@@ -54,12 +52,6 @@ Assemble with `org 0`, make the code position independent and end the routine wi
 (`retf 2*N` if QBasic passes N arguments). The exported loader does `DEF SEG = VARSEG(mc(0))`, POKEs the bytes and uses `CALL ABSOLUTE`.
 The base85 decoder uses `DOUBLE` arithmetic because 85^5 overflows a QBasic `LONG`.
 
-## GitHub token
-
-Loading public gists needs no token. Saving and listing need a personal access token with the `gist` scope (fine-grained: *Gists* read/write).
-The token only lives in the input field unless you tick *Remember*, in which case it is kept **unencrypted in localStorage**.
-Do not tick it on a shared device. The token is only sent to `api.github.com`.
-
 ## Tests
 
 The tests use the built-in `node:test` runner (Node 20+), no dependencies:
@@ -80,5 +72,5 @@ The differential suites compare against real tools and are **skipped** when the 
 ## Files
 
 `index.html`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`, and `js/`:
-`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `export.js`, `gist.js`, `snippets.js`, `examples.js`, `cp437.js`.
+`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `export.js`, `snippets.js`, `examples.js`, `cp437.js`.
 Bump `VERSION` in `sw.js` when you change files, so installed copies update.

@@ -9,7 +9,6 @@ import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
-import { loadGist, listGists, saveGist, parseGistId, isAsmFile } from './gist.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -30,7 +29,6 @@ let loaded = false; // machine holds a program
 let rafId = 0;
 let prevRegs = null;
 let lastDbg = 0;
-let gistState = { id: null, filename: null };
 
 const status = (msg, cls = '') => { const s = $('status'); s.textContent = msg; s.className = cls; };
 
@@ -97,7 +95,6 @@ function setSource(text, name) {
   editor.value = text;
   store.set('src', text);
   if (name) { $('filename').value = name; store.set('name', name); }
-  gistState = { id: null, filename: null };
   stopRun(); loaded = false;
   doAssemble(false);
 }
@@ -490,86 +487,9 @@ $('btn-dl-txt').addEventListener('click', () => {
   download(baseName() + '-' + f.id + '.txt', $('exportout').value, 'text/plain');
 });
 
-/* ------------------------------------------------------------------ gist */
-
-$('token').value = store.get('token');
-$('remember').checked = !!store.get('token');
-const token = () => $('token').value.trim();
-$('token').addEventListener('input', () => { if ($('remember').checked) store.set('token', token()); });
-$('remember').addEventListener('change', () => { if ($('remember').checked) store.set('token', token()); else store.del('token'); });
-
-const gistMsg = (m, cls = '') => { const e = $('gistinfo'); e.textContent = m; e.style.color = cls === 'err' ? 'var(--err)' : cls === 'ok' ? 'var(--ok)' : ''; };
-
-function applyGist(g, file) {
-  setSource(file.content, file.name);
-  gistState = { id: g.id, filename: file.name };
-  $('gistdesc').value = g.description;
-  $('gistpublic').checked = !!g.public;
-  $('gistid').value = g.url || g.id;
-  gistMsg(`Loaded ${file.name} from gist ${g.id.slice(0, 8)}…`, 'ok');
-}
-
-$('btn-gist-load').addEventListener('click', async () => {
-  if (!parseGistId($('gistid').value)) { gistMsg('Enter a gist URL or id', 'err'); return; }
-  gistMsg('Loading…');
-  try {
-    const g = await loadGist($('gistid').value, token());
-    const asm = g.files.filter((f) => isAsmFile(f.name));
-    const files = asm.length ? asm : g.files;
-    if (files.length === 1) { applyGist(g, files[0]); showTab('code'); return; }
-    const ul = $('gistlist'); ul.textContent = '';
-    for (const f of files) {
-      const li = document.createElement('li');
-      li.innerHTML = '<div class="nm"><span></span><small>file in this gist</small></div>';
-      li.querySelector('span').textContent = f.name;
-      li.addEventListener('click', () => { applyGist(g, f); showTab('code'); });
-      ul.append(li);
-    }
-    gistMsg(`This gist has ${files.length} files — pick one.`);
-  } catch (e) { gistMsg(e.message, 'err'); }
-});
-
-$('btn-gist-list').addEventListener('click', async () => {
-  gistMsg('Loading your gists…');
-  try {
-    const list = await listGists(token());
-    const ul = $('gistlist'); ul.textContent = '';
-    for (const g of list) {
-      const li = document.createElement('li');
-      li.innerHTML = '<div class="nm"><span></span><small></small></div>';
-      li.querySelector('span').textContent = g.description || g.files[0];
-      li.querySelector('small').textContent = `${g.files.join(', ')} · ${g.public ? 'public' : 'secret'} · ${g.updated.slice(0, 10)}`;
-      li.addEventListener('click', () => { $('gistid').value = g.id; $('btn-gist-load').click(); });
-      ul.append(li);
-    }
-    gistMsg(`${list.length} gist${list.length === 1 ? '' : 's'}`, 'ok');
-  } catch (e) { gistMsg(e.message, 'err'); }
-});
-
-async function saveToGist(asNew) {
-  const filename = $('filename').value.trim() || 'program.asm';
-  gistMsg('Saving…');
-  try {
-    const update = !asNew && gistState.id;
-    const r = await saveGist({
-      token: token(), id: update ? gistState.id : undefined,
-      description: $('gistdesc').value || 'PocketASM program', filename,
-      content: editor.value, isPublic: $('gistpublic').checked,
-    });
-    gistState = { id: r.id, filename };
-    $('gistid').value = r.url;
-    gistMsg(`${update ? 'Updated' : 'Created'} ${r.url}`, 'ok');
-  } catch (e) { gistMsg(e.message, 'err'); }
-}
-$('btn-gist-save').addEventListener('click', () => saveToGist(false));
-$('btn-gist-new').addEventListener('click', () => saveToGist(true));
-
-// ?gist=<id or url> opens a gist directly
-const qg = new URLSearchParams(location.search).get('gist');
-if (qg) { $('gistid').value = qg; $('btn-gist-load').click(); }
-
 /* ------------------------------------------------------------------ start up */
 
+store.del('token'); // remove a GitHub token remembered by the former gist feature
 doAssemble(false);
 render();
 updateDebug(true);
