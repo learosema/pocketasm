@@ -181,5 +181,55 @@ sub1:
       assert.equal(m.cpu.ip, 0x103);
       assert.equal(m.cpu.r[3] & 0xffff, 2);
     });
+
+    it('continues from a breakpoint with a plain run (no step needed)', () => {
+      const r = ok(`org 100h
+  mov cx, 3
+again:
+  inc ax
+  loop again
+  ret`);
+      const m = new Machine();
+      m.load(r.bytes, r.org);
+      m.breakpoints.add((m.loadSeg << 4) + r.symbols.get('again').v);
+      for (let hit = 1; hit <= 3; hit++) {
+        assert.equal(m.run(1000), 'breakpoint');
+        assert.equal(m.cpu.r[0] & 0xffff, hit - 1);
+      }
+      assert.equal(m.run(1000), 'exit');
+      assert.equal(m.cpu.r[0] & 0xffff, 3);
+    });
+
+    it('continues after stepping over onto a breakpoint line', () => {
+      const r = ok(`org 100h
+  call sub1
+next:
+  mov ax, 1
+  ret
+sub1:
+  ret`);
+      const m = new Machine();
+      m.load(r.bytes, r.org);
+      m.breakpoints.add((m.loadSeg << 4) + r.symbols.get('next').v);
+      assert.equal(m.stepOver(r.symbols.get('next').v), 'running');
+      assert.equal(m.run(1000), 'until');
+      assert.equal(m.run(1000), 'exit');
+    });
+  });
+
+  describe('speed', () => {
+    it('reschedules the pending timer tick when ipf changes', () => {
+      const m = new Machine();
+      m.load(ok('org 100h\n@@: jmp @b').bytes, 0x100);
+      m.ipf = 500000; // Turbo
+      m.run(10); // schedules the next tick ~1.9M instructions ahead
+      const turboGap = m.nextTick - m.cpu.icount;
+      m.ipf = 2000; // Slow
+      const slowGap = m.nextTick - m.cpu.icount;
+      assert.ok(Math.abs(slowGap - turboGap * 2000 / 500000) < 1, `gap ${slowGap}`);
+      const ticks = m.ticks;
+      m.run(2000 * 4); // a tick period at Slow is ~7,700 instructions
+      assert.ok(m.ticks > ticks, 'timer tick did not arrive');
+    });
   });
 });

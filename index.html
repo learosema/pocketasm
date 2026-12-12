@@ -17,7 +17,7 @@
 <header>
   <h1>Pocket<span>ASM</span></h1>
   <div id="status" role="status" aria-live="polite">Ready</div>
-  <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)">▶ Run</button>
+  <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)"><span aria-hidden="true">▶</span> Run</button>
 </header>
 
 <nav id="tabs" role="tablist">
@@ -31,6 +31,8 @@
   <section id="panel-code" class="panel active" data-panel="code">
     <div class="bar">
       <button id="btn-new">New</button>
+      <button id="btn-open" title="Open a file (Ctrl+O)">Open</button>
+      <button id="btn-save" title="Save (Ctrl+S), save as… (Ctrl+Shift+S or Shift+click)">Save</button>
       <select id="examples" aria-label="Load example"><option value="">Examples…</option></select>
       <select id="syntax" aria-label="Assembler syntax"><option value="nasm">NASM</option><option value="fasm">FASM</option></select>
       <input id="filename" name="asm-filename" aria-label="File name" value="program.asm" spellcheck="false" autocomplete="off" autocapitalize="off">
@@ -44,11 +46,12 @@
 
   <section id="panel-run" class="panel" data-panel="run">
     <div class="bar">
-      <button id="btn-pause" title="Pause / continue">⏸</button>
-      <button id="btn-step" title="Step into (F11)">Step</button>
-      <button id="btn-over" title="Step over (F10)">Over</button>
-      <button id="btn-reset" title="Restart program">↺</button>
-      <select id="speed" aria-label="Speed">
+      <button id="btn-pause" title="Run / pause (F9)"><span aria-hidden="true">▶</span><span class="visually-hidden">Continue</span></button>
+      <button id="btn-step" title="Step into (F7 or F11)">Step</button>
+      <button id="btn-over" title="Step over (F8 or F10)">Over</button>
+      <button id="btn-reset" title="Restart program (Ctrl+F2)"><span aria-hidden="true">↺</span><span class="visually-hidden">Restart</span></button>
+      <select id="speed" aria-label="Speed" title="CPU speed. Slow-mo slows down the whole machine, including video and timer.">
+        <option value="slowmo">Slow-mo</option>
         <option value="2000">Slow</option>
         <option value="20000" selected>Normal</option>
         <option value="100000">Fast</option>
@@ -58,6 +61,7 @@
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas></div>
     <div id="pad" aria-label="On-screen keys"></div>
     <pre id="console" hidden></pre>
+    <div id="srcpane" class="srcpane" role="region" aria-label="Source around the current line" hidden></div>
     <div class="dbg">
       <div id="regs"></div>
       <div id="flags"></div>

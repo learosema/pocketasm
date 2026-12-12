@@ -54,11 +54,23 @@ export class Machine {
       portOut: (p, sz, v) => this.portOut(p, sz, v),
       hle: (cpu, n) => this.hle(n),
     });
-    this.ipf = 20000; // instructions per virtual video frame (70 Hz)
+    this._ipf = 20000; // instructions per virtual video frame (70 Hz)
     this.breakpoints = new Set();
     this.onOutput = null;
     this.stopOnInt3 = true;
     this.reset();
+  }
+
+  /** Instructions per virtual video frame. Changing it rescales the pending timer tick, so it applies at once. */
+  get ipf() { return this._ipf; }
+  set ipf(v) {
+    const old = this._ipf;
+    this._ipf = v;
+    const icount = this.cpu.icount;
+    if (old && this.nextTick > icount) {
+      this.nextTick = icount + (this.nextTick - icount) * (v / old);
+      this.nextEvent = Math.min(this.nextEvent, this.nextTick);
+    }
   }
 
   reset() {
@@ -416,7 +428,11 @@ export class Machine {
 
   get running() { return !this.exited && !this.cpu.error; }
 
-  /** Executes up to `budget` instructions. Returns 'ok' | 'breakpoint' | 'exit' | 'error' | 'halt' | 'wait'. */
+  /**
+   * Executes up to `budget` instructions. Returns 'ok' | 'breakpoint' | 'until' | 'exit' | 'error' | 'halt' | 'wait'.
+   * After stopping in front of a breakpoint (or a step-over target), the next run() executes that instruction
+   * instead of stopping at the same address again, so "continue" works directly.
+   */
   run(budget) {
     const cpu = this.cpu;
     cpu.waiting = false;
@@ -435,8 +451,8 @@ export class Machine {
         } else return 'halt';
       }
       if (cpu.error) return 'error';
-      if (this.until && cpu.ip === this.until.ip && cpu.s[CS] === this.until.cs && cpu.sp >= this.until.sp) { this.until = null; return 'until'; }
-      if (bps.size && !first && bps.has(cpu.linIP())) { this.until = null; return 'breakpoint'; }
+      if (this.until && cpu.ip === this.until.ip && cpu.s[CS] === this.until.cs && cpu.sp >= this.until.sp) { this.until = null; this.skipBreakpointOnce = true; return 'until'; }
+      if (bps.size && !first && bps.has(cpu.linIP())) { this.until = null; this.skipBreakpointOnce = true; return 'breakpoint'; }
       first = false;
       cpu.step();
       if (this.exited) return 'exit';

@@ -8,9 +8,12 @@ No build step, no dependencies: static files, installable as a PWA, works offlin
 - **Assembler (NASM or FASM syntax, switchable)** for 16-bit real mode plus the 386 register set (`eax`…, `66h`/`67h` prefixes, `movzx`, `movsx`, `shld`, `bswap`, …).
 - **Emulator** with 1 MiB of memory, text mode 03h and **VGA mode 13h** (320×200×256) including the **VGA DAC** (ports `3C6`–`3C9`, 6-bit palette), retrace status `3DA`, keyboard port `60h` and a 18.2 Hz timer.
 - **BIOS/DOS services:** INT 10h (video, palette), INT 16h (keyboard), INT 21h (basic DOS calls), INT 1Ah, INT 20h, and hookable INT 8/9/1Ch.
-- **Debugger:** breakpoints (tap a line number), step into (F11), step over (F10), `int3`, registers with change highlighting, flags, stack view, memory view (`ds:0`, `a000:0`, `es:di`, …), current-line highlight.
+- **Debugger:** breakpoints (tap a line number), step into, step over, continue, `int3`, registers with change highlighting, flags, stack view, memory view (starts at the entry point, e.g. `cs:0100`; also `ds:0`, `a000:0`, `es:di`, …) with the current instruction's bytes highlighted, current-line highlight. On phones, the Run tab shows the source lines around the current instruction.
+- **Keys (Turbo Debugger style):** F7 step into, F8 step over, F9 run / pause, F2 toggle breakpoint on the cursor line, Ctrl+F2 restart, Ctrl+Enter assemble and run. F11/F10 also step into/over.
+- **Speed:** Slow…Turbo set the CPU speed (instructions per video frame), so programs synced to the retrace or timer run at the same pace, like on a faster PC. *Slow-mo* slows down the whole machine to watch the code execute.
+- **Files:** Open / Save (Ctrl+O, Ctrl+S, Ctrl+Shift+S for save as). In Chromium-based browsers and the installed PWA, Save writes back to the opened file; elsewhere Open uploads and Save downloads. The installed PWA can open `.asm` files from the OS. The current source is also kept in localStorage and restored on the next start.
 - **Export:** listing, hex dump, QBasic `DATA` lines (hex or decimal) with a `CALL ABSOLUTE` loader, QBasic base85 string (4 bytes → 5 characters, alphabet `CHR$(35)`…`CHR$(119)`), C array, `db` lines, `.COM` / `.BIN` download.
-- **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export.
+- **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export. Header lines such as `org 100h` are only inserted into an empty editor.
 
 ## Running it
 
@@ -40,7 +43,7 @@ FASM mode: `org`, `use16`, `db/dw/dd/rb/rw/rd`, `dup`, `equ` (textual), `=` cons
 
 | `org` | Where it is loaded |
 |-------|--------------------|
-| `100h` | DOS COM program: PSP at `1000:0`, `CS=DS=ES=SS=1000h`, `SP=FFFEh` |
+| `100h` | DOS COM program: PSP at `1000:0`, `CS=DS=ES=SS=1000h`, `SP=FFFEh`. A plain `ret` ends the program (`0000` on the stack → `int 20h` in the PSP) |
 | `7C00h` | boot sector style, loaded at segment `0` |
 | other | raw at `1000:org` |
 
@@ -72,5 +75,5 @@ The differential suites compare against real tools and are **skipped** when the 
 ## Files
 
 `index.html`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`, and `js/`:
-`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `export.js`, `snippets.js`, `examples.js`, `cp437.js`.
+`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `files.js`, `export.js`, `snippets.js`, `examples.js`, `cp437.js`.
 Bump `VERSION` in `sw.js` when you change files, so installed copies update.

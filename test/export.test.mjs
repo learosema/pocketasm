@@ -4,7 +4,7 @@ import { base85Encode, base85Decode, qbasicBase85 } from '../js/export.js';
 import { assemble } from '../js/asm.js';
 import { Machine } from '../js/machine.js';
 import { EXAMPLES } from '../js/examples.js';
-import { BUILTIN_SNIPPETS } from '../js/snippets.js';
+import { BUILTIN_SNIPPETS, snippetText } from '../js/snippets.js';
 import { snippetProgram } from './helpers.mjs';
 
 describe('export', () => {
@@ -46,4 +46,29 @@ describe('built-in snippets', () => {
       assert.deepEqual(r.errors, []);
     });
   }
+});
+
+describe('snippet insertion', () => {
+  const skeleton = BUILTIN_SNIPPETS.find((s) => s.id === 'com-skeleton').code;
+
+  it('inserts the whole template into an empty editor', () => {
+    assert.equal(snippetText(skeleton, ''), skeleton);
+    assert.equal(snippetText(skeleton, '  \n\n'), skeleton);
+  });
+
+  it('strips org/bits header lines when the editor already has code', () => {
+    const t = snippetText(skeleton, 'org 100h\nnop\n');
+    assert.doesNotMatch(t, /^\s*(org|bits)\b/m);
+    assert.match(t, /^start:/);
+    assert.match(t, /ret/);
+  });
+
+  it('strips FASM headers too and keeps comments', () => {
+    assert.equal(snippetText('use16\norg 0\n; QBasic routine\n  retf 2\n', 'x'), '; QBasic routine\n  retf 2\n');
+  });
+
+  it('leaves plain code snippets alone', () => {
+    const code = '        mov     ax, 0013h\n        int     10h\n';
+    assert.equal(snippetText(code, 'org 100h'), code);
+  });
 });

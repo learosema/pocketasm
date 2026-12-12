@@ -1,8 +1,8 @@
 // Cache-first app shell. Bump VERSION when files change so that clients pick up the update.
-const VERSION = 'pocketasm-v3';
+const VERSION = 'pocketasm-v4';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/asm.js', 'js/nasm.js', 'js/cpu.js', 'js/machine.js', 'js/cp437.js', 'js/editor.js', 'js/export.js',
-  'js/examples.js', 'js/snippets.js'];
+  'js/examples.js', 'js/snippets.js', 'js/files.js'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
