@@ -1,0 +1,40 @@
+// Shared helpers for the node:test suites (not a test file itself).
+import { spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { assemble } from '../js/asm.js';
+import { Machine } from '../js/machine.js';
+
+/** True if `cmd` can be started (it may still exit with an error code, e.g. fasm without arguments). */
+export function hasCommand(cmd, args = []) {
+  const r = spawnSync(cmd, args, { stdio: 'ignore' });
+  return !r.error;
+}
+
+/** `skip` option for describe/it: a reason string when the tool is missing, false otherwise. */
+export const skipUnless = (cmd, args = []) => (hasCommand(cmd, args) ? false : `${cmd} is not installed`);
+
+export const FASM = process.env.FASM || 'fasm';
+
+export const hex = (r) => [...r.bytes].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+export const hexs = (a) => a.slice(0, 24).map((b) => b.toString(16).padStart(2, '0')).join(' ') + (a.length > 24 ? ' ...' : '');
+
+/** Assemble and assert that there are no errors. */
+export function ok(src, opts) {
+  const r = assemble(src, opts);
+  assert.deepEqual(r.errors, [], JSON.stringify(r.errors) + '\n' + src);
+  return r;
+}
+
+/** Assemble, load into a fresh Machine and run it for `budget` instructions. */
+export function run(src, { budget = 2_000_000, setup } = {}) {
+  const r = ok(src);
+  const m = new Machine();
+  m.load(r.bytes, r.org);
+  setup?.(m);
+  const res = m.run(budget);
+  return { m, res, r };
+}
+
+/** A built-in snippet wrapped into an assemblable program (COM header unless it has its own org). */
+export const snippetProgram = (s) =>
+  (/^\s*org\b/m.test(s.code) ? s.code : 'bits 16\norg 100h\n' + s.code) + (s.needs.length ? '\nold9 dd 0\n' : '');

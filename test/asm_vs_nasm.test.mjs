@@ -1,12 +1,9 @@
-// Differential test: assemble many one-line programs with fasm and with js/asm.js
-import { assemble } from '../js/asm.js';
-import { execFileSync } from 'node:child_process';
-import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+// Differential test: assemble ~13,800 one-line programs with nasm and with js/asm.js and compare the bytes.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { skipUnless } from './helpers.mjs';
+import { makeTool, compareLines, compareJumps, formatDiffs } from './differential.mjs';
 
-const FASM = process.env.FASM || 'fasm';
-const dir = mkdtempSync(join(tmpdir(), 'asmtest-'));
 const r8 = ['al','cl','dl','bl','ah','ch','dh','bh'];
 const r16 = ['ax','cx','dx','bx','sp','bp','si','di'];
 const r32 = ['eax','ecx','edx','ebx','esp','ebp','esi','edi'];
@@ -73,68 +70,36 @@ add('jmp 1234h:5678h'); add('call 1234h:5678h');
 
 const jumpLines = [...lines].filter((l) => /^(jmp|call|j[a-z]+|loop[a-z]*) (short |near )?(target|\$.*)$|^j(mp|z) \$/.test(l));
 const arr = [...lines].filter((l) => !jumpLines.includes(l));
-const nasmText = (s) => s;
-const _unused = (s) => s
-  .replace(/^(jmp|call) far dword (\[.*\])$/, '$1 far $2')
-  .replace(/^(jmp|call) (\d+h):(\d+h)$/, '$1 0x$2:0x$3')
-  .replace(/^dd 1234h:5678h$/, 'dd 0x56781234');
-const hexs = (a) => a.slice(0, 24).map((b) => b.toString(16).padStart(2, '0')).join(' ') + (a.length > 24 ? ' ...' : '');
-let bad = 0, total = 0, nasmRejected = 0;
-const diffs = [];
-const MARK = 'ASMT';
-const chunk = 300;
-function runChunk(part) {
-  const nsrc = ['use16', 'target = 0x234', 'org 0x100'];
-  const msrc = ['target = 0x234', 'org 0x100'];
-  part.forEach((l) => { nsrc.push(nasmText(l), `db '${MARK}'`); msrc.push(l, `db '${MARK}'`); });
-  
-  writeFileSync(join(dir, 'a.asm'), nsrc.join('\n') + '\n');
-  try { execFileSync(FASM, [join(dir, 'a.asm'), join(dir, 'a.bin')], { stdio: 'pipe' }); }
-  catch (e) { return false; }
-  const bin = [...readFileSync(join(dir, 'a.bin'))];
-  const mine = assemble(msrc.join('\n'));
-  const marker = [...MARK].map((c) => c.charCodeAt(0));
-  let pos = 0;
-  part.forEach((l, i) => {
-    let end = pos;
-    while (end < bin.length && !marker.every((m, j) => bin[end + j] === m)) end++;
-    const nb = bin.slice(pos, end);
-    pos = end + 4;
-    const lineNo = 3 + i * 2;
-    const mb = mine.stmts.filter((s) => s.line === lineNo).flatMap((s) => s.bytes);
-    const er = mine.errors.filter((e) => e.line === lineNo);
-    total++;
-    if (er.length) { bad++; diffs.push(`${l}\n    mine: ERROR ${er[0].msg}\n    fasm: ${hexs(nb)}`); return; }
-    if (nb.length !== mb.length || nb.some((b, j) => b !== mb[j])) { bad++; diffs.push(`${l}\n    mine: ${hexs(mb)}\n    fasm: ${hexs(nb)}`); }
-  });
-  return true;
-}
-for (let off = 0; off < arr.length; off += chunk) {
-  const part = arr.slice(off, off + chunk);
-  if (!runChunk(part)) {
-    // some line was rejected by fasm: retry line by line and skip the rejected ones
-    for (const l of part) if (!runChunk([l])) nasmRejected++;
-  }
-}
-console.log(`compared ${total} instructions, ${bad} differ, ${nasmRejected} rejected by fasm`);
-const limit = +(process.argv[2] || 60);
-const filt = process.argv[3];
-console.log(diffs.filter((d) => !filt || d.startsWith(filt)).slice(0, limit).join('\n'));
 
-// jumps: each in its own program with the label right behind it and one with a far label
-{
-  let jb = 0, jt = 0;
-  for (const l of jumpLines) for (const gap of [0, 3, 130, 300]) {
-    const pad = gap ? `times ${gap} db 0x90\n` : '';
-    const ns = `use16\norg 0x100\n${nasmText(l)}\n${pad}target: db 0\n`;
-    const ms = `org 0x100\n${l}\n${pad.replace('times ' + gap + ' db 0x90', 'db ' + gap + ' dup (0x90)')}target: db 0\n`;
-    writeFileSync(join(dir, 'j.asm'), ns);
-    let nb;
-    try { execFileSync(FASM, [join(dir, 'j.asm'), join(dir, 'j.bin')], { stdio: 'pipe' }); nb = [...readFileSync(join(dir, 'j.bin'))]; } catch { continue; }
-    const r = assemble(ms);
-    const mb = [...r.bytes];
-    jt++;
-    if (r.errors.length || nb.length !== mb.length || nb.some((b, j) => b !== mb[j])) { jb++; console.log(`JUMP ${l} gap=${gap}\n   mine: ${r.errors.length ? r.errors[0].msg : hexs(mb)}\n   fasm: ${hexs(nb)}`); }
-  }
-  console.log(`jump tests: ${jt}, differ: ${jb}`);
-}
+// Known, intentional differences:
+const KNOWN = new Set([
+  // PocketASM refuses `mov cs, r16` (it is an invalid opcode on 286+; fasm refuses it too)
+  ...['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'].map((r) => `mov cs, ${r}`),
+  // xchg is symmetric: PocketASM encodes the operands in the other order (same as fasm), nasm swaps them
+  ...['cx', 'dx', 'sp', 'bp', 'si', 'di'].map((r) => `xchg bx, ${r}`),
+  ...['al', 'cl', 'dl', 'ah', 'ch', 'dh', 'bh'].map((r) => `xchg ${r}, bl`),
+]);
+
+const nasm = makeTool({
+  name: 'nasm', cmd: 'nasm', args: (f, o) => ['-f', 'bin', f, '-o', o], syntax: 'nasm',
+  header: ['bits 16', 'target equ 0x234', 'org 0x100'], mineHeader: ['target equ 0x234', 'org 0x100'],
+  toRef: (s) => s
+    .replace(/^(jmp|call) far dword (\[.*\])$/, '$1 far $2')
+    .replace(/^(jmp|call) (\d+h):(\d+h)$/, '$1 0x$2:0x$3')
+    .replace(/^dd 1234h:5678h$/, 'dd 0x12345678'), // far pointer: offset 5678h first, then segment 1234h
+});
+
+describe('assembler vs nasm (instruction variants)', { skip: skipUnless('nasm', ['-v']) }, () => {
+  it(`encodes ${arr.length} instructions like nasm`, () => {
+    const r = compareLines(nasm, arr);
+    const unexpected = r.diffs.filter((d) => !KNOWN.has(d.line));
+    assert.ok(r.total > arr.length * 0.9, `only ${r.total} of ${arr.length} lines compared, ${r.rejected} rejected by nasm`);
+    assert.equal(unexpected.length, 0, formatDiffs(unexpected, 'nasm'));
+  });
+
+  it(`picks the same jump sizes as nasm (${jumpLines.length} jumps × 4 distances)`, () => {
+    const r = compareJumps(nasm, jumpLines);
+    assert.ok(r.total > 0);
+    assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'nasm'));
+  });
+});

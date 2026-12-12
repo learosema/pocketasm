@@ -1,0 +1,149 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { assemble } from '../js/asm.js';
+import { ok, hex } from './helpers.mjs';
+
+describe('assembler', () => {
+  describe('labels and jumps', () => {
+    it('uses short jumps for forward references that are close', () => {
+      const r = ok(`org 100h
+start: jmp done
+  nop
+done: ret`);
+      assert.equal(hex(r), 'eb 01 90 c3');
+    });
+
+    it('uses a near jump when the target is far away', () => {
+      const r = ok(`org 100h
+  jmp far_away
+  db 200 dup (0x90)
+far_away: ret`);
+      assert.equal(r.bytes.length, 3 + 200 + 1);
+      assert.equal(r.bytes[0], 0xe9);
+    });
+
+    it('scopes local .labels and resolves anonymous @@ labels', () => {
+      const r = ok(`org 100h
+a: mov cx, 3
+.loop: loop .loop
+b: mov cx, 2
+.loop: loop .loop
+@@: dec ax
+jnz @b
+jmp @f
+nop
+@@: ret`);
+      assert.equal(r.symbols.get('a.loop').v, 0x103);
+      assert.equal(r.symbols.get('b.loop').v, 0x108);
+    });
+
+    it('encodes far pointers and far jumps', () => {
+      const r = ok(`jmp 0x1234:0x5678
+call far dword [bx]
+jmp far [di+2]
+dd 0x1234:0x5678`);
+      assert.equal(hex(r), 'ea 78 56 34 12 ff 1f ff 6d 02 78 56 34 12');
+    });
+
+    it('converges on a big program with many jumps', () => {
+      let big = 'org 100h\n';
+      for (let i = 0; i < 40; i++) big += `l${i}: jz l${(i * 7) % 40}\n  db ${i * 3} dup (0)\n`;
+      const r = ok(big);
+      assert.ok(r.passes < 15, 'passes ' + r.passes);
+    });
+  });
+
+  describe('data and constants', () => {
+    it('handles data, strings, dup, equ and = constants', () => {
+      const r = ok(`org 100h
+COUNT = 4
+SIZE equ 2*3
+msg db 'Hi', 13, 10, '$'
+tbl dw 1, 2, COUNT
+buf rb 3
+pad db 2 dup (1, 2)
+len = $ - msg
+mov ax, SIZE
+mov cx, len`);
+      assert.equal(hex(r).slice(0, 17), '48 69 0d 0a 24 01');
+      assert.equal(r.symbols.get('len').v, 5 + 6 + 3 + 4);
+    });
+
+    it('picks the operand size from sized data labels', () => {
+      const r = ok(`org 100h
+mov [v], 5
+mov ax, [w]
+v db 0
+w dw 0`);
+      assert.equal(hex(r), 'c6 06 08 01 05 a1 09 01 00 00 00');
+    });
+
+    it('parses all number formats', () => {
+      const r = ok('dw 0x10, 10h, $10, 10b, 17o, 10, 0FFh, 1_000');
+      assert.equal(hex(r), '10 00 10 00 10 00 02 00 0f 00 0a 00 ff 00 e8 03');
+    });
+
+    it('lets shl bind tighter than + (FASM precedence)', () => {
+      assert.equal(hex(ok('dw 1 + 1 shl 4')), '11 00');
+    });
+
+    it('supports label + instruction on one line, comments and char constants', () => {
+      const r = ok(`org 0x100
+x: mov al, 'A' ; comment with 'quote
+   mov ah, "B"+1`);
+      assert.equal(hex(r), 'b0 41 b4 43');
+    });
+
+    it('pads align with nop and knows $$', () => {
+      const r = ok(`org 100h
+db 1
+align 4
+db 2
+x = $$`);
+      assert.equal(hex(r), '01 90 90 90 02');
+      assert.equal(r.symbols.get('x').v, 0x100);
+    });
+  });
+
+  describe('macros and prefixes', () => {
+    it('expands macros with parameters and local labels', () => {
+      const r = ok(`org 100h
+macro waitkey reg {
+  local .again
+  mov reg, 0
+.again:
+  dec reg
+  jnz .again
+}
+waitkey ax
+waitkey bx`);
+      assert.equal(r.bytes.length, (3 + 1 + 2) + (3 + 1 + 2));
+    });
+
+    it('encodes rep/lock prefixes and string instructions', () => {
+      const r = ok(`rep movsb
+repne scasb
+rep stosw
+lock inc byte [bx]
+movs byte [es:di], [si]
+lods word [si]`);
+      assert.equal(hex(r), 'f3 a4 f2 ae f3 ab f0 fe 07 a4 ad');
+    });
+  });
+
+  describe('diagnostics and listing', () => {
+    it('reports errors with line numbers', () => {
+      const r = assemble(`org 100h
+  mov ax, bogus
+  frob ax
+  mov al, bx
+  add ax, 99999`);
+      assert.equal(r.ok, false);
+      assert.deepEqual(r.errors.map((e) => e.line), [2, 3, 4, 5]);
+    });
+
+    it('produces a listing with addresses and bytes', () => {
+      assert.match(ok('org 100h\nmov ax, 1').listing, /0100  B80100/);
+    });
+  });
+});

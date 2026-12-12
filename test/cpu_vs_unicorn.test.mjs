@@ -1,4 +1,9 @@
-// Differential test of js/cpu.js against Unicorn (real x86 semantics)
+// Differential test of js/cpu.js against Unicorn (real x86 semantics). Needs `pip install unicorn`;
+// set PYTHON=/path/to/python if it is installed in a virtualenv.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { assemble } from '../js/asm.js';
 import { CPU, CF, PF, AF, ZF, SF, OF } from '../js/cpu.js';
 import { execFileSync } from 'node:child_process';
@@ -18,7 +23,7 @@ const rv = () => (rnd(3) === 0 ? edge[rnd(edge.length)] : rnd32());
 const cases = [];
 function add(text, opts = {}) {
   const r = assemble(`org 0x100\n${text}`);
-  if (r.errors.length) { console.log('assembler error for', text, r.errors[0].msg); return; }
+  if (r.errors.length) { throw new Error(`assembler error for ${text}: ${r.errors[0].msg}`); }
   const regs = Array.from({ length: 8 }, rv);
   const mem = opts.mem || '';
   // address registers must stay small
@@ -126,44 +131,46 @@ for (let n = 0; n < 6; n++) {
   add('call $+10'); add('jmp $+20');
   add('mov ax, ds'); add('mov es, ax'); add('mov ds, bx'); add('mov fs, cx');
 }
-console.log(`generated ${cases.length} cases`);
 
-// ----- run in unicorn
-const out = execFileSync('python3', ['test/uc_run.py'], { input: JSON.stringify(cases), maxBuffer: 1 << 28 });
-const uc = JSON.parse(out.toString());
+const PYTHON = process.env.PYTHON || 'python3';
+const hasUnicorn = spawnSync(PYTHON, ['-c', 'import unicorn'], { stdio: 'ignore' }).status === 0;
 
-// ----- run in js/cpu.js
-const mem = new Uint8Array(0x100000 + 16);
-const cpu = new CPU(mem, { portIn: () => 0, portOut: () => {}, hle: () => true });
-const md5 = (u8) => createHash('md5').update(u8).digest('hex');
-let bad = 0;
-const names = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
-cases.forEach((c, i) => {
-  mem.fill(0);
-  mem.set(pattern(c.seed, 0x1000), 0x20000); mem.set(pattern(c.seed + 1, 0x1000), 0x30000); mem.set(pattern(c.seed + 2, 0x2000), 0x47000);
-  mem.set(c.code, 0x10100); mem.set([0xf4, 0xf4, 0xf4, 0xf4], 0x10100 + c.code.length);
-  // interrupt vector 0 -> BIOS stub so that faults are recognisable
-  mem[0] = 0x00; mem[1] = 0xff; mem[2] = 0x00; mem[3] = 0xf0;
-  cpu.reset();
-  c.regs.forEach((v, k) => { cpu.r[k] = v; });
-  c.segs.forEach((v, k) => { cpu.s[k] = v; });
-  cpu.fl = c.fl; cpu.ip = 0x100;
-  cpu.exec();
-  const u = uc[i];
-  const myFault = !!cpu.error || cpu.s[1] === 0xf000 || cpu.halted;
-  const label = `${c.text}   [${c.regs.map((v, k) => names[k] + '=' + v.toString(16)).join(' ')} fl=${c.fl.toString(16)}]`;
-  if (/^i?div/.test(c.text) && myFault) return; // #DE: unicorn vectors through the (empty) IVT, we stop
-  if (u.fault || myFault) {
-    if (u.fault !== myFault && !/^i?div/.test(c.text)) { bad++; if (bad < 40) console.log('FAULT MISMATCH', label, 'unicorn:', u.fault, 'mine:', myFault, cpu.error || ''); }
-    return;
-  }
-  const diffs = [];
-  c.regs.forEach((_, k) => { if (cpu.r[k] !== u.regs[k]) diffs.push(`${names[k]} mine=${cpu.r[k].toString(16)} uc=${u.regs[k].toString(16)}`); });
-  c.segs.forEach((_, k) => { if (cpu.s[k] !== u.segs[k]) diffs.push(`seg${k} mine=${cpu.s[k].toString(16)} uc=${u.segs[k].toString(16)}`); });
-  if (((cpu.fl ^ u.fl) & c.mask) !== 0) diffs.push(`flags mine=${(cpu.fl & c.mask).toString(16)} uc=${(u.fl & c.mask).toString(16)} (mask ${c.mask.toString(16)})`);
-  if (cpu.ip !== u.ip) diffs.push(`ip mine=${cpu.ip.toString(16)} uc=${u.ip.toString(16)}`);
-  [[0x20000, 0x1000], [0x30000, 0x1000], [0x47000, 0x2000]].forEach(([a, n], k) => { if (md5(mem.subarray(a, a + n)) !== u.m[k]) diffs.push(`memory window ${k} differs`); });
-  if (diffs.length) { bad++; if (bad < 40) console.log('DIFF', label, '\n   ', diffs.join('; ')); }
+describe('CPU vs Unicorn', { skip: hasUnicorn ? false : 'python3 with the unicorn module is not available' }, () => {
+  it(`matches Unicorn on ${cases.length} generated cases`, () => {
+    const out = execFileSync(PYTHON, [fileURLToPath(new URL('uc_run.py', import.meta.url))], { input: JSON.stringify(cases), maxBuffer: 1 << 28 });
+    const uc = JSON.parse(out.toString());
+    const mem = new Uint8Array(0x100000 + 16);
+    const cpu = new CPU(mem, { portIn: () => 0, portOut: () => {}, hle: () => true });
+    const md5 = (u8) => createHash('md5').update(u8).digest('hex');
+    const problems = [];
+    const names = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
+    cases.forEach((c, i) => {
+      mem.fill(0);
+      mem.set(pattern(c.seed, 0x1000), 0x20000); mem.set(pattern(c.seed + 1, 0x1000), 0x30000); mem.set(pattern(c.seed + 2, 0x2000), 0x47000);
+      mem.set(c.code, 0x10100); mem.set([0xf4, 0xf4, 0xf4, 0xf4], 0x10100 + c.code.length);
+      // interrupt vector 0 -> BIOS stub so that faults are recognisable
+      mem[0] = 0x00; mem[1] = 0xff; mem[2] = 0x00; mem[3] = 0xf0;
+      cpu.reset();
+      c.regs.forEach((v, k) => { cpu.r[k] = v; });
+      c.segs.forEach((v, k) => { cpu.s[k] = v; });
+      cpu.fl = c.fl; cpu.ip = 0x100;
+      cpu.exec();
+      const u = uc[i];
+      const myFault = !!cpu.error || cpu.s[1] === 0xf000 || cpu.halted;
+      const label = `${c.text}   [${c.regs.map((v, k) => names[k] + '=' + v.toString(16)).join(' ')} fl=${c.fl.toString(16)}]`;
+      if (/^i?div/.test(c.text) && myFault) return; // #DE: unicorn vectors through the (empty) IVT, we stop
+      if (u.fault || myFault) {
+        if (u.fault !== myFault && !/^i?div/.test(c.text)) { problems.push(`FAULT MISMATCH ${label} unicorn: ${u.fault} mine: ${myFault} ${cpu.error || ''}`); }
+        return;
+      }
+      const diffs = [];
+      c.regs.forEach((_, k) => { if (cpu.r[k] !== u.regs[k]) diffs.push(`${names[k]} mine=${cpu.r[k].toString(16)} uc=${u.regs[k].toString(16)}`); });
+      c.segs.forEach((_, k) => { if (cpu.s[k] !== u.segs[k]) diffs.push(`seg${k} mine=${cpu.s[k].toString(16)} uc=${u.segs[k].toString(16)}`); });
+      if (((cpu.fl ^ u.fl) & c.mask) !== 0) diffs.push(`flags mine=${(cpu.fl & c.mask).toString(16)} uc=${(u.fl & c.mask).toString(16)} (mask ${c.mask.toString(16)})`);
+      if (cpu.ip !== u.ip) diffs.push(`ip mine=${cpu.ip.toString(16)} uc=${u.ip.toString(16)}`);
+      [[0x20000, 0x1000], [0x30000, 0x1000], [0x47000, 0x2000]].forEach(([a, n], k) => { if (md5(mem.subarray(a, a + n)) !== u.m[k]) diffs.push(`memory window ${k} differs`); });
+      if (diffs.length) problems.push(`DIFF ${label}\n    ${diffs.join('; ')}`);
+    });
+    assert.equal(problems.length, 0, problems.slice(0, 40).join('\n'));
+  });
 });
-console.log(`${cases.length} cases, ${bad} mismatches`);
-process.exit(bad ? 1 : 0);

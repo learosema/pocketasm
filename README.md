@@ -62,17 +62,20 @@ Do not tick it on a shared device. The token is only sent to `api.github.com`.
 
 ## Tests
 
+The tests use the built-in `node:test` runner (Node 20+), no dependencies:
+
 ```sh
-node test/asm_features.mjs     # assembler features
-node test/machine_test.mjs     # machine, BIOS/DOS, VGA, debugger
-node test/export_test.mjs      # base85 round trip, examples run, snippets assemble
-node test/gist_test.mjs        # gist client with a mocked fetch
-node test/nasm_mode.mjs        # byte-for-byte comparison with real nasm (needs nasm)
-FASM=/path/to/fasm node test/fasm_mode.mjs        # examples/snippets as FASM vs real fasm and nasm
-FASM=/path/to/fasm node test/asm_vs_fasm.mjs      # ~13,400 instruction variants vs real fasm
-node test/asm_vs_nasm.mjs      # ~13,800 instruction variants vs nasm (needs nasm)
-python3 test/uc_run.py         # CPU vs Unicorn (needs pip install unicorn)
+npm test                         # or: node --test test/*.test.mjs
+node --test test/machine.test.mjs  # a single suite
 ```
+
+The differential suites compare against real tools and are **skipped** when the tool is missing:
+
+| Suite | Compares against | Needs |
+|-------|------------------|-------|
+| `nasm_mode`, `asm_vs_nasm` | examples, snippets and ~13,800 instruction variants vs nasm | `nasm` |
+| `fasm_mode`, `asm_vs_fasm` | FASM-converted sources and ~13,400 instruction variants vs fasm | `nasm`, `fasm` (or `FASM=/path/to/fasm`) |
+| `cpu_vs_unicorn` | ~4,200 CPU cases vs Unicorn | `pip install unicorn` (or `PYTHON=/path/to/venv/python`) |
 
 ## Files
 
