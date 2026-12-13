@@ -1,0 +1,68 @@
+// Shared setup for the browser tests: a tiny static server for the app and a Chromium launched via playwright-core.
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+
+const CANDIDATES = [process.env.CHROMIUM, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium'].filter(Boolean);
+export const chromiumPath = CANDIDATES.find((p) => existsSync(p)) || null;
+
+let playwright = null;
+try { playwright = await import('playwright-core'); } catch { /* optional dev dependency */ }
+
+/** `skip` option for describe(): a reason string when the browser tests can't run, false otherwise. */
+export const skipReason = !playwright ? 'playwright-core is not installed (npm install)'
+  : !chromiumPath ? 'no Chromium found (set CHROMIUM=/path/to/chrome)' : false;
+
+/** Serve the repository root on a free port. Resolves to { url, close }. */
+export function startServer() {
+  const server = createServer(async (req, res) => {
+    const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
+    if (path.startsWith('..')) { res.writeHead(403).end(); return; }
+    try {
+      const body = await readFile(join(ROOT, path || 'index.html'));
+      res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' }).end(body);
+    } catch { res.writeHead(404).end(); }
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+    url: `http://127.0.0.1:${server.address().port}/index.html`,
+    close: () => new Promise((r) => server.close(r)),
+  })));
+}
+
+export const launch = () => playwright.chromium.launch({ executablePath: chromiumPath, headless: true });
+
+/**
+ * Open the app in a fresh context (own localStorage, no service worker). `errors` collects page errors.
+ * Options: viewport size, noFSA (remove the File System Access API to test the upload/download fallback).
+ */
+export async function openApp(browser, url, { width = 1280, height = 900, noFSA = false } = {}) {
+  const ctx = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block', acceptDownloads: true });
+  if (noFSA) await ctx.addInitScript(() => { delete window.showOpenFilePicker; delete window.showSaveFilePicker; });
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
+  await page.goto(url);
+  await page.waitForFunction(() => window.__pocketasm);
+  return page;
+}
+
+/** Replace the editor content as if the user typed it. */
+export const setSource = (page, src) => page.evaluate((s) => {
+  const ed = window.__pocketasm.editor;
+  ed.value = s;
+  ed.ta.dispatchEvent(new Event('input'));
+}, src);
+
+/** Read something from the app state, e.g. app(page, (p) => p.machine.cpu.ip). */
+export const app = (page, fn) => page.evaluate(`(${fn})(window.__pocketasm)`);
+
+/** Wait until the debugger stopped on `line` (don't wait on #status: the debounced auto-assemble rewrites it). */
+export const waitForStop = (page, line) => page.waitForFunction(
+  (l) => window.__pocketasm.editor.current === l && document.querySelector('#btn-pause').innerText.includes('Continue'), line);

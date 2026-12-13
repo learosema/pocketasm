@@ -72,6 +72,15 @@ The differential suites compare against real tools and are **skipped** when the 
 | `fasm_mode`, `asm_vs_fasm` | FASM-converted sources and ~13,400 instruction variants vs fasm | `nasm`, `fasm` (or `FASM=/path/to/fasm`) |
 | `cpu_vs_unicorn` | ~4,200 CPU cases vs Unicorn | `pip install unicorn` (or `PYTHON=/path/to/venv/python`) |
 
+Browser tests for the UI (debugger, keys, speed, open/save, snippets, a11y) run in headless Chromium:
+
+```sh
+npm install                      # playwright-core (dev only; the app itself has no dependencies)
+npm run test:e2e                 # uses the system Chrome/Chromium, or CHROMIUM=/path/to/chrome
+```
+
+They start their own static server and are skipped when `playwright-core` or Chromium is missing.
+
 ## Files
 
 `index.html`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`, and `js/`:
