@@ -1,0 +1,72 @@
+// api.cpp - the C interface that js/core/machine.js uses. One Machine per wasm instance.
+#include "machine.h"
+
+using namespace pa;
+
+static Machine M;
+static uint8_t loadBuf[0xa0000]; // program bytes are copied here by JS, then pa_load() puts them into memory
+
+#define EXPORT(name) extern "C" __attribute__((export_name(#name)))
+
+// memory regions that JS views as typed arrays (the wasm memory never grows, so the views stay valid)
+EXPORT(pa_mem) uint8_t *pa_mem() { return M.mem; }
+EXPORT(pa_pal) uint8_t *pa_pal() { return M.pal; }
+EXPORT(pa_regs) uint32_t *pa_regs() { return M.cpu.r; }
+EXPORT(pa_segs) uint16_t *pa_segs() { return M.cpu.s; }
+EXPORT(pa_out) uint8_t *pa_out() { return M.out; }
+EXPORT(pa_load_buf) uint8_t *pa_load_buf() { return loadBuf; }
+EXPORT(pa_error) const char *pa_error() { return M.cpu.error; }
+EXPORT(pa_stop_reason) const char *pa_stop_reason() { return M.stopReason; }
+
+// machine
+EXPORT(pa_reset) void pa_reset() { M.reset(); }
+EXPORT(pa_load) int pa_load(uint32_t len, uint32_t org) { return len <= sizeof loadBuf && M.load(loadBuf, len, org) ? 1 : 0; }
+EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }
+EXPORT(pa_step_one) int pa_step_one() { return M.stepOne(); }
+EXPORT(pa_step_over) int pa_step_over(uint32_t nextAddr) { return M.stepOver(nextAddr); }
+EXPORT(pa_set_until) void pa_set_until(uint32_t cs, uint32_t ip, uint32_t sp) { M.setUntil(cs, ip, sp); }
+EXPORT(pa_clear_until) void pa_clear_until() { M.clearUntil(); }
+EXPORT(pa_until_active) int pa_until_active() { return M.untilActive(); }
+EXPORT(pa_key) void pa_key(uint32_t sc, uint32_t ascii, int down) { M.key(sc, ascii, down != 0); }
+EXPORT(pa_bp_set) void pa_bp_set(uint32_t lin, int on) {
+  lin &= 0xfffff;
+  uint8_t &b = M.bpMap[lin >> 3];
+  uint8_t bit = uint8_t(1 << (lin & 7));
+  if (on && !(b & bit)) { b |= bit; M.bpCount++; }
+  else if (!on && (b & bit)) { b &= uint8_t(~bit); M.bpCount--; }
+}
+EXPORT(pa_bp_clear) void pa_bp_clear() { for (auto &b : M.bpMap) b = 0; M.bpCount = 0; }
+
+EXPORT(pa_get_ipf) double pa_get_ipf() { return M.ipf(); }
+EXPORT(pa_set_ipf) void pa_set_ipf(double v) { M.setIpf(v); }
+EXPORT(pa_get_ticks) double pa_get_ticks() { return M.ticks; }
+EXPORT(pa_get_next_tick) double pa_get_next_tick() { return M.nextTick; }
+EXPORT(pa_get_mode) uint32_t pa_get_mode() { return M.mode; }
+EXPORT(pa_get_cursor) uint32_t pa_get_cursor() { return (M.cursorY << 8) | M.cursorX; }
+EXPORT(pa_get_palette_version) uint32_t pa_get_palette_version() { return M.paletteVersion; }
+EXPORT(pa_get_pel_mask) uint32_t pa_get_pel_mask() { return M.pelMask; }
+EXPORT(pa_get_exited) int pa_get_exited() { return M.exited; }
+EXPORT(pa_get_exit_code) int pa_get_exit_code() { return M.exitCode; }
+EXPORT(pa_get_load_seg) uint32_t pa_get_load_seg() { return M.loadSeg; }
+EXPORT(pa_get_load_base) uint32_t pa_get_load_base() { return M.loadBase; }
+EXPORT(pa_get_out_len) uint32_t pa_get_out_len() { return M.outLen; }
+EXPORT(pa_clear_out) void pa_clear_out() { M.outLen = 0; }
+EXPORT(pa_get_skip_bp) int pa_get_skip_bp() { return M.skipBreakpointOnce; }
+EXPORT(pa_set_skip_bp) void pa_set_skip_bp(int v) { M.skipBreakpointOnce = uint8_t(v != 0); }
+EXPORT(pa_set_stop_on_int3) void pa_set_stop_on_int3(int v) { M.stopOnInt3 = uint8_t(v != 0); }
+
+// CPU
+EXPORT(pa_cpu_reset) void pa_cpu_reset() { M.cpu.reset(); }
+EXPORT(pa_cpu_exec) void pa_cpu_exec() { M.cpu.exec(); }
+EXPORT(pa_cpu_step) void pa_cpu_step() { M.cpu.step(); }
+EXPORT(pa_cpu_intr) void pa_cpu_intr(int n) { M.cpu.intr(n); }
+EXPORT(pa_get_ip) uint32_t pa_get_ip() { return M.cpu.ip; }
+EXPORT(pa_set_ip) void pa_set_ip(uint32_t v) { M.cpu.ip = v & 0xffff; }
+EXPORT(pa_get_fl) uint32_t pa_get_fl() { return M.cpu.fl; }
+EXPORT(pa_set_fl) void pa_set_fl(uint32_t v) { M.cpu.fl = v; }
+EXPORT(pa_get_icount) double pa_get_icount() { return M.cpu.icount; }
+EXPORT(pa_set_icount) void pa_set_icount(double v) { M.cpu.icount = v; }
+EXPORT(pa_get_halted) int pa_get_halted() { return M.cpu.halted; }
+EXPORT(pa_set_halted) void pa_set_halted(int v) { M.cpu.halted = uint8_t(v != 0); }
+EXPORT(pa_get_waiting) int pa_get_waiting() { return M.cpu.waiting; }
+EXPORT(pa_get_has_error) int pa_get_has_error() { return M.cpu.hasError; }

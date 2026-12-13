@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Machine } from '../js/machine.js';
+import { Machine } from '../js/core/machine.js';
 import { ok, run } from './helpers.mjs';
 
 describe('machine', () => {
@@ -38,6 +38,23 @@ msg db 'Hello, DOS!', 13, 10, '$'`);
   });
 
   describe('VGA', () => {
+    it('resets the whole palette, including the unused entries 248-255, when the next program loads', () => {
+      const { m } = run(`org 100h
+  mov dx, 3C8h
+  mov al, 250
+  out dx, al
+  inc dx
+  mov al, 63
+  out dx, al
+  out dx, al
+  out dx, al
+  ret
+`);
+      assert.deepEqual([...m.pal.slice(250 * 3, 250 * 3 + 3)], [63, 63, 63]);
+      m.load(ok('org 100h\nret\n').bytes, 0x100);
+      assert.deepEqual([...m.pal.slice(248 * 3)], new Array(24).fill(0));
+    });
+
     it('draws pixels in mode 13h and reads the DAC back via ports', () => {
       const { m, res } = run(`org 100h
   mov ax, 13h

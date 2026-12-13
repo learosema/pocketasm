@@ -1,8 +1,8 @@
 // app.js - PocketASM user interface
 
 import { assemble } from './asm.js';
-import { Machine } from './machine.js';
-import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './cpu.js';
+import { RemoteMachine } from './remote.js';
+import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
 import { CP437 } from './cp437.js';
 import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
@@ -24,7 +24,8 @@ const dialect = (nasmText) => (syntax === 'fasm' ? nasmToFasm(nasmText) : nasmTe
 
 /* ------------------------------------------------------------------ state */
 
-const machine = new Machine();
+// the emulated PC runs in a Web Worker; `machine` mirrors its state (see remote.js)
+const machine = new RemoteMachine();
 let result = null; // last assemble() result
 let running = false;
 let loaded = false; // machine holds a program
@@ -207,12 +208,13 @@ function applyBreakpoints() {
   for (const line of editor.breakpoints) for (const a of lineToAddrs(line)) machine.breakpoints.add((machine.loadSeg << 4) + a);
 }
 
-function start() {
+async function start() {
   clearTimeout(asmTimer); // assembling now; a pending background assemble would overwrite the status
   const r = doAssemble();
   if (!r.ok) { showTab('code'); editor.goto(r.errors[0].line); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
-  try { machine.load(r.bytes, r.org); } catch (e) { status(e.message, 'err'); return false; }
+  stopRun();
+  try { await machine.load(r.bytes, r.org); } catch (e) { status(e.message, 'err'); return false; }
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
@@ -223,34 +225,41 @@ function start() {
   return true;
 }
 
-function stopRun() { setRunning(false); cancelAnimationFrame(rafId); }
+/** Stop running (the worker pauses; the promise resolves once its state has arrived). */
+function stopRun() {
+  const was = running;
+  setRunning(false); cancelAnimationFrame(rafId); rafId = 0;
+  return was ? machine.pause() : Promise.resolve();
+}
 
 // Speed: Slow…Turbo set the CPU speed (instructions per video frame), so programs that sync to the retrace or the
 // timer look the same at every setting, like on a faster PC. Slow-mo keeps the Normal CPU speed but advances the
 // whole machine (video frames and timer too) 20 times slower, to watch the code execute.
+// The worker paces the machine by real time (70 virtual frames per second), independent of the display's refresh rate.
 const SLOWMO = 20;
-let frameDiv = 1;
 function applySpeed() {
   const v = $('speed').value;
-  frameDiv = v === 'slowmo' ? SLOWMO : 1;
+  machine.frameDiv = v === 'slowmo' ? SLOWMO : 1;
   machine.ipf = v === 'slowmo' ? 20000 : +v;
 }
 $('speed').value = store.get('speed', '20000');
 if (!$('speed').value) $('speed').value = '20000';
 
-function runLoop() {
+// While running, the display follows the worker's snapshots: draw the newest one once per display frame.
+let drawnVersion = -1, waitShown = false;
+function renderLoop() {
   if (!running) return;
-  const res = machine.run(Math.ceil(machine.ipf / frameDiv));
-  render();
+  if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); }
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
-  if (res === 'ok' || res === 'wait') {
-    if (res === 'wait') status('Waiting for a key… (click the screen first)');
-    rafId = requestAnimationFrame(runLoop);
-    return;
+  if (machine.cpu.waiting !== waitShown) {
+    waitShown = machine.cpu.waiting;
+    status(waitShown ? 'Waiting for a key… (click the screen first)' : 'Running…');
   }
-  handleStop(res);
+  rafId = requestAnimationFrame(renderLoop);
 }
+function startRenderLoop() { cancelAnimationFrame(rafId); waitShown = false; rafId = requestAnimationFrame(renderLoop); }
+machine.onStop = (res) => { if (running) handleStop(res); };
 
 function handleStop(res) {
   setRunning(false);
@@ -266,45 +275,50 @@ function handleStop(res) {
   }
 }
 
-function go() {
-  if (!loaded && !start()) return;
-  if (machine.exited || machine.cpu.error) { if (!start()) return; }
+async function go() {
+  if (!loaded && !(await start())) return;
+  if (machine.exited || machine.cpu.error) { if (!(await start())) return; }
   setRunning(true);
   status('Running…');
   $('screen').focus({ preventScroll: true });
-  rafId = requestAnimationFrame(runLoop);
+  machine.go();
+  startRenderLoop();
 }
 
-function runFresh() {
-  stopRun();
+async function runFresh() {
+  await stopRun();
   loaded = false;
-  if (!start()) return;
+  if (!(await start())) return;
   showTab('run');
-  go();
+  await go();
 }
 $('btn-run').addEventListener('click', runFresh);
-$('btn-reset').addEventListener('click', () => { stopRun(); loaded = false; if (start()) { render(); updateDebug(true, true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); } });
-$('btn-pause').addEventListener('click', () => { if (running) { stopRun(); status('Paused'); updateDebug(true, true); } else go(); });
+$('btn-reset').addEventListener('click', async () => {
+  await stopRun(); loaded = false;
+  if (await start()) { render(); updateDebug(true, true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); }
+});
+$('btn-pause').addEventListener('click', async () => {
+  if (running) { await stopRun(); render(); status('Paused'); updateDebug(true, true); } else go();
+});
 $('speed').addEventListener('change', () => { store.set('speed', $('speed').value); applySpeed(); });
 
-function stepInto() {
-  if (!loaded && !start()) return;
+async function stepInto() {
+  if (!loaded && !(await start())) return;
   if (machine.exited || machine.cpu.error) return;
-  stopRun();
-  const res = machine.stepOne();
-  finishStep(res);
+  await stopRun();
+  finishStep(await machine.stepOne());
 }
 
-function stepOver() {
-  if (!loaded && !start()) return;
+async function stepOver() {
+  if (!loaded && !(await start())) return;
   if (machine.exited || machine.cpu.error) return;
-  stopRun();
+  await stopRun();
   const cpu = machine.cpu;
   const cur = cpu.s[CS] === machine.loadSeg && result ? result.stmts.find((s) => s.addr === cpu.ip && s.bytes.length) : null;
-  if (!cur) return finishStep(machine.stepOne());
-  const res = machine.stepOver(cur.addr + cur.bytes.length);
+  if (!cur) return finishStep(await machine.stepOne());
+  const res = await machine.stepOver(cur.addr + cur.bytes.length);
   if (res === 'running') {
-    setRunning(true); rafId = requestAnimationFrame(runLoop);
+    setRunning(true); startRenderLoop();
     return;
   }
   finishStep(res);

@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { assemble } from '../js/asm.js';
-import { Machine } from '../js/machine.js';
+import { Machine } from '../js/core/machine.js';
 
 /** True if `cmd` can be started (it may still exit with an error code, e.g. fasm without arguments). */
 export function hasCommand(cmd, args = []) {

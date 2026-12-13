@@ -1,0 +1,478 @@
+// machine.cpp - a tiny DOS-like PC: memory, VGA (text mode + mode 13h + DAC), keyboard, timer, BIOS/DOS services
+// A 1:1 port of the former js/machine.js.
+#include "machine.h"
+#include "util.h"
+#include <cstring>
+
+// The host's local date and time: year, month (1-12), day, weekday (0 = Sunday), hours, minutes, seconds, milliseconds.
+extern "C" __attribute__((import_module("env"), import_name("host_time"))) void host_time(int32_t *out);
+
+namespace pa {
+
+namespace {
+constexpr uint32_t TEXT_BASE = 0xb8000;
+constexpr uint32_t VGA_BASE = 0xa0000;
+} // namespace
+
+/** The default VGA palette (6-bit components), generated algorithmically. */
+void defaultPalette(uint8_t *p) {
+  std::memset(p, 0, 768); // entries 248-255 are black
+  auto set = [&](int i, int r, int g, int b) { p[i * 3] = uint8_t(r); p[i * 3 + 1] = uint8_t(g); p[i * 3 + 2] = uint8_t(b); };
+  static const uint8_t ega[16][3] = {{0, 0, 0}, {0, 0, 42}, {0, 42, 0}, {0, 42, 42}, {42, 0, 0}, {42, 0, 42}, {42, 21, 0}, {42, 42, 42},
+    {21, 21, 21}, {21, 21, 63}, {21, 63, 21}, {21, 63, 63}, {63, 21, 21}, {63, 21, 63}, {63, 63, 21}, {63, 63, 63}};
+  for (int i = 0; i < 16; i++) set(i, ega[i][0], ega[i][1], ega[i][2]);
+  static const uint8_t grey[16] = {0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63};
+  for (int i = 0; i < 16; i++) set(16 + i, grey[i], grey[i], grey[i]);
+  static const uint8_t levels[9][5] = {{0, 16, 31, 47, 63}, {31, 39, 47, 55, 63}, {45, 49, 54, 58, 63}, {0, 7, 14, 21, 28}, {14, 17, 21, 24, 28},
+    {20, 22, 24, 26, 28}, {0, 4, 8, 12, 16}, {8, 10, 12, 14, 16}, {11, 12, 13, 15, 16}};
+  for (int g = 0; g < 9; g++) {
+    const uint8_t *lv = levels[g];
+    int mn = lv[0], mx = lv[4];
+    for (int i = 0; i < 24; i++) {
+      int seg = i / 4, j = i % 4, r, gg, b;
+      switch (seg) {
+        case 0: r = lv[j]; gg = mn; b = mx; break;
+        case 1: r = mx; gg = mn; b = lv[4 - j]; break;
+        case 2: r = mx; gg = lv[j]; b = mn; break;
+        case 3: r = lv[4 - j]; gg = mx; b = mn; break;
+        case 4: r = mn; gg = mx; b = lv[j]; break;
+        default: r = mn; gg = lv[4 - j]; b = mx;
+      }
+      set(32 + g * 24 + i, r, gg, b);
+    }
+  }
+}
+
+Machine::Machine() {
+  cpu.mem = mem;
+  cpu.bus = this;
+  std::memset(bpMap, 0, sizeof bpMap);
+  reset();
+}
+
+/** Instructions per virtual video frame. Changing it rescales the pending timer tick, so it applies at once. */
+void Machine::setIpf(double v) {
+  double old = ipf_;
+  ipf_ = v;
+  double ic = cpu.icount;
+  if (old > 0 && nextTick > ic) {
+    nextTick = ic + (nextTick - ic) * (v / old);
+    if (nextTick < nextEvent) nextEvent = nextTick;
+  }
+}
+
+void Machine::reset() {
+  std::memset(mem, 0, sizeof mem);
+  cpu.reset();
+  // interrupt vector table: every vector points to its stub in the BIOS segment, which holds an IRET
+  for (uint32_t n = 0; n < 256; n++) {
+    mem[n * 4] = uint8_t(BIOS_BASE + n); mem[n * 4 + 1] = uint8_t((BIOS_BASE + n) >> 8);
+    mem[n * 4 + 2] = uint8_t(BIOS_SEG); mem[n * 4 + 3] = uint8_t(BIOS_SEG >> 8);
+    mem[(uint32_t(BIOS_SEG) << 4) + BIOS_BASE + n] = 0xcf;
+  }
+  exited = 0;
+  exitCode = 0;
+  stopReason[0] = 0;
+  mode = 3;
+  cursorX = 0; cursorY = 0; textAttr = 7;
+  defaultPalette(pal);
+  dacWriteIdx = 0; dacReadIdx = 0; dacPhase = 0; dacReadPhase = 0; pelMask = 0xff;
+  keyLen = 0;
+  scanHead = 0; scanLen = 0;
+  lastScan = 0;
+  keyShift = 0;
+  nextTick = 0;
+  ticks = 0;
+  outLen = 0;
+  clearText();
+  skipBreakpointOnce = 0;
+  paletteVersion = 0;
+  nextEvent = 0;
+  timerPending = 0;
+  untilOn = 0;
+}
+
+/** Load an assembled program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org */
+bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
+  reset();
+  uint32_t seg = org == 0x7c00 ? 0 : 0x1000;
+  uint32_t base = (seg << 4) + org;
+  if (base + len > 0x9ffff) return false;
+  std::memcpy(mem + base, bytes, len);
+  for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(seg);
+  cpu.ip = org;
+  if (org == 0x100) {
+    // PSP: INT 20h at offset 0, empty command line, return address 0000 on the stack
+    mem[seg << 4] = 0xcd; mem[(seg << 4) + 1] = 0x20;
+    mem[(seg << 4) + 0x80] = 0; mem[(seg << 4) + 0x81] = 0x0d;
+    cpu.r[4] = 0xfffe;
+    mem[(seg << 4) + 0xfffe] = 0; mem[(seg << 4) + 0xffff] = 0;
+  } else {
+    cpu.r[4] = org == 0x7c00 ? 0x7c00 : 0xfffe;
+  }
+  cpu.s[SS] = uint16_t(seg);
+  cpu.fl = 0x202;
+  loadBase = base;
+  loadSeg = seg;
+  return true;
+}
+
+/* ------------------------------------------------------------ text screen */
+
+void Machine::clearText() {
+  for (uint32_t i = 0; i < 4000; i += 2) { mem[TEXT_BASE + i] = 0x20; mem[TEXT_BASE + i + 1] = 0x07; }
+  cursorX = 0; cursorY = 0;
+}
+
+void Machine::putChar(uint32_t ch) {
+  ch &= 0xff;
+  if (ch == 7) return;
+  if (ch == 8) { if (cursorX > 0) cursorX--; return; }
+  if (ch == 13) { cursorX = 0; return; }
+  if (ch == 10) { cursorY++; }
+  else {
+    uint32_t o = TEXT_BASE + (cursorY * 80 + cursorX) * 2;
+    if (o + 1 < MEM_SIZE) { mem[o] = uint8_t(ch); mem[o + 1] = uint8_t(textAttr); }
+    if (++cursorX >= 80) { cursorX = 0; cursorY++; }
+  }
+  if (cursorY >= 25) {
+    std::memmove(mem + TEXT_BASE, mem + TEXT_BASE + 160, 3840);
+    for (uint32_t i = 3840; i < 4000; i += 2) { mem[TEXT_BASE + i] = 0x20; mem[TEXT_BASE + i + 1] = uint8_t(textAttr); }
+    cursorY = 24;
+  }
+}
+
+void Machine::setMode(uint32_t m) {
+  m &= 0x7f;
+  if (m == 0x13) {
+    mode = 0x13;
+    std::memset(mem + VGA_BASE, 0, 64000);
+  } else {
+    mode = 3;
+    clearText();
+  }
+  defaultPalette(pal);
+  paletteVersion++;
+}
+
+/* ------------------------------------------------------------ keyboard and timer */
+
+void Machine::key(uint32_t sc, uint32_t ascii, bool down) {
+  if (sc) {
+    if (scanLen < 256) { scanQ[(scanHead + scanLen) & 255] = uint8_t(down ? sc : sc | 0x80); scanLen++; }
+    nextEvent = 0;
+  }
+  if (!down) return;
+  if (keyLen == 15) { std::memmove(keyBuf, keyBuf + 1, 14 * sizeof keyBuf[0]); keyLen = 14; }
+  keyBuf[keyLen++] = uint16_t((sc << 8) | (ascii & 0xff));
+}
+
+uint32_t Machine::keyPop() {
+  uint32_t k = keyBuf[0];
+  std::memmove(keyBuf, keyBuf + 1, (keyLen - 1) * sizeof keyBuf[0]);
+  keyLen--;
+  return k;
+}
+
+bool Machine::vectorHooked(int n) const {
+  return !(mem[n * 4 + 2] == (BIOS_SEG & 0xff) && mem[n * 4 + 3] == (BIOS_SEG >> 8) &&
+           mem[n * 4] == ((BIOS_BASE + n) & 0xff) && mem[n * 4 + 1] == ((BIOS_BASE + n) >> 8));
+}
+
+/** Hardware events that depend on the instruction counter (timer ticks, keyboard IRQ). */
+void Machine::events() {
+  double period = ipf_ * (70 / 18.2);
+  if (cpu.icount >= nextTick) {
+    ticks++;
+    nextTick = cpu.icount + period;
+    timerPending = 1;
+  }
+  if (cpu.fl & IF) {
+    if (scanLen) {
+      lastScan = scanPop();
+      if (vectorHooked(9)) { cpu.halted = 0; cpu.intr(9); return; }
+    }
+    if (timerPending) {
+      timerPending = 0;
+      if (vectorHooked(8)) { cpu.halted = 0; cpu.intr(8); return; }
+      if (vectorHooked(0x1c)) { cpu.halted = 0; cpu.intr(0x1c); return; }
+    }
+  }
+  if (!vectorHooked(9)) while (scanLen) lastScan = scanPop();
+  double next = cpu.icount + 2000;
+  nextEvent = nextTick < next ? nextTick : next;
+}
+
+/* ------------------------------------------------------------ ports */
+
+uint32_t Machine::portIn(uint32_t p, int sz) {
+  if (sz == 2) return portIn(p, 1) | (portIn(p + 1, 1) << 8);
+  if (sz == 4) return portIn(p, 2) | (portIn(p + 2, 2) << 16);
+  switch (p) {
+    case 0x60: return lastScan;
+    case 0x61: return 0;
+    case 0x3c6: return pelMask;
+    case 0x3c7: return 0;
+    case 0x3c8: return dacWriteIdx;
+    case 0x3c9: {
+      uint32_t v = pal[dacReadIdx * 3 + dacReadPhase];
+      if (++dacReadPhase == 3) { dacReadPhase = 0; dacReadIdx = (dacReadIdx + 1) & 0xff; }
+      return v;
+    }
+    case 0x3da: {
+      // vertical retrace is active during the last 10% of each virtual video frame
+      double t = __builtin_fmod(cpu.icount, ipf_);
+      uint32_t vr = t > ipf_ * 0.9 ? 8 : 0;
+      uint32_t dd = (vr || ((uint64_t(t) >> 4) & 1)) ? 1 : 0;
+      return vr | dd;
+    }
+    case 0x40: return uint32_t(uint64_t(cpu.icount)) & 0xff;
+    default: return 0xff;
+  }
+}
+
+void Machine::portOut(uint32_t p, int sz, uint32_t v) {
+  if (sz == 2) { portOut(p, 1, v & 0xff); portOut(p + 1, 1, (v >> 8) & 0xff); return; }
+  if (sz == 4) { portOut(p, 2, v & 0xffff); portOut(p + 2, 2, v >> 16); return; }
+  switch (p) {
+    case 0x3c6: pelMask = v & 0xff; break;
+    case 0x3c7: dacReadIdx = v & 0xff; dacReadPhase = 0; break;
+    case 0x3c8: dacWriteIdx = v & 0xff; dacPhase = 0; break;
+    case 0x3c9:
+      pal[dacWriteIdx * 3 + dacPhase] = uint8_t(v & 63);
+      paletteVersion++;
+      if (++dacPhase == 3) { dacPhase = 0; dacWriteIdx = (dacWriteIdx + 1) & 0xff; }
+      break;
+    default: break;
+  }
+}
+
+/* ------------------------------------------------------------ BIOS / DOS services (host side) */
+
+void Machine::stop(const char *reason) {
+  exited = 1;
+  Str(stopReason, sizeof stopReason).add(reason);
+}
+
+/** Handles a software interrupt whose vector still points to the default stub. Returns false to block. */
+bool Machine::hle(int n) {
+  uint32_t *r = cpu.r;
+  uint32_t ah = (r[0] >> 8) & 0xff, al = r[0] & 0xff;
+  switch (n) {
+    case 0: stop("Divide error (INT 0)"); return true;
+    case 3: return true;
+    case 0x10: return int10(ah, al);
+    case 0x16: {
+      if (ah == 0 || ah == 0x10) {
+        if (!keyLen) { cpu.waiting = 1; return false; }
+        cpu.setReg(0, 2, keyPop());
+      } else if (ah == 1 || ah == 0x11) {
+        if (keyLen) { cpu.setReg(0, 2, keyBuf[0]); cpu.setStackedFlags(ZF, 0); } else cpu.setStackedFlags(ZF, ZF);
+      } else if (ah == 2) cpu.setReg(0, 1, keyShift);
+      return true;
+    }
+    case 0x1a:
+      if (ah == 0) {
+        uint32_t t = uint32_t(uint64_t(ticks));
+        cpu.setReg(1, 2, t >> 16); cpu.setReg(2, 2, t & 0xffff); cpu.setReg(0, 1, 0);
+      }
+      return true;
+    case 0x20: stop("Program terminated (INT 20h)"); exitCode = 0; return true;
+    case 0x21: return int21(ah, al);
+    case 0x15:
+      if (ah == 0x86) return true; // wait: ignored
+      cpu.setStackedFlags(CF, CF); return true;
+    case 0x11: cpu.setReg(0, 2, 0x0021); return true;
+    case 0x12: cpu.setReg(0, 2, 640); return true;
+    default: return true;
+  }
+}
+
+bool Machine::int10(uint32_t ah, uint32_t al) {
+  uint32_t *r = cpu.r;
+  switch (ah) {
+    case 0x00: setMode(al); break;
+    case 0x02: cursorY = (r[2] >> 8) & 0xff; cursorX = r[2] & 0xff; break;
+    case 0x03: cpu.setReg(2, 2, (cursorY << 8) | cursorX); cpu.setReg(1, 2, 0x0607); break;
+    case 0x06: case 0x07: { // scroll window
+      int lines = int(al), attr = int((r[3] >> 8) & 0xff);
+      int top = int((r[1] >> 8) & 0xff), left = int(r[1] & 0xff), bottom = int((r[2] >> 8) & 0xff), right = int(r[2] & 0xff);
+      int n = lines == 0 ? 99 : lines;
+      bool up = ah == 6;
+      for (int k = 0; k < n && k <= bottom - top + 1; k++) {
+        for (int y = up ? top : bottom; up ? y <= bottom : y >= top; y += up ? 1 : -1) {
+          int src = up ? y + 1 : y - 1;
+          for (int x = left; x <= right; x++) {
+            uint32_t o = TEXT_BASE + uint32_t(y * 80 + x) * 2;
+            if (o + 1 >= MEM_SIZE) continue;
+            if (lines != 0 && src >= top && src <= bottom) { uint32_t s = TEXT_BASE + uint32_t(src * 80 + x) * 2; mem[o] = mem[s]; mem[o + 1] = mem[s + 1]; }
+            else { mem[o] = 0x20; mem[o + 1] = uint8_t(attr); }
+          }
+        }
+        if (lines == 0) break;
+      }
+      break;
+    }
+    case 0x08: { uint32_t o = TEXT_BASE + (cursorY * 80 + cursorX) * 2; cpu.setReg(0, 2, (mem[o + 1] << 8) | mem[o]); break; }
+    case 0x09: case 0x0a: {
+      uint32_t cnt = r[1] & 0xffff;
+      int attr = ah == 9 ? int(r[3] & 0xff) : -1;
+      for (uint32_t i = 0; i < cnt; i++) {
+        uint32_t o = TEXT_BASE + (cursorY * 80 + ((cursorX + i) % 80)) * 2;
+        if (o + 1 >= MEM_SIZE) break;
+        mem[o] = uint8_t(al); if (attr >= 0) mem[o + 1] = uint8_t(attr);
+      }
+      break;
+    }
+    case 0x0c: // put pixel
+      if (mode == 0x13) { uint32_t x = r[1] & 0xffff, y = r[2] & 0xffff; if (x < 320 && y < 200) mem[VGA_BASE + y * 320 + x] = uint8_t(al); }
+      break;
+    case 0x0d:
+      if (mode == 0x13) { uint32_t x = r[1] & 0xffff, y = r[2] & 0xffff; cpu.setReg(0, 1, x < 320 && y < 200 ? mem[VGA_BASE + y * 320 + x] : 0); }
+      break;
+    case 0x0e: putChar(al); break;
+    case 0x0f: cpu.setReg(0, 2, (80 << 8) | mode); cpu.setReg(3, 1, 0); break;
+    case 0x10: int10Palette(al); break;
+    case 0x13: { // write string: AL=mode, BL=attr, CX=len, DH/DL=row/col, ES:BP=string
+      uint32_t len = r[1] & 0xffff;
+      uint32_t saveX = cursorX, saveY = cursorY;
+      cursorY = (r[2] >> 8) & 0xff; cursorX = r[2] & 0xff;
+      uint32_t p = r[5] & 0xffff;
+      for (uint32_t i = 0; i < len; i++) {
+        uint32_t ch = cpu.rb(ES, p++);
+        if (al & 2) textAttr = cpu.rb(ES, p++); else textAttr = r[3] & 0xff;
+        putChar(ch);
+      }
+      textAttr = 7;
+      if (!(al & 1)) { cursorX = saveX; cursorY = saveY; }
+      break;
+    }
+    default: break;
+  }
+  return true;
+}
+
+void Machine::int10Palette(uint32_t al) {
+  uint32_t *r = cpu.r;
+  switch (al) {
+    case 0x10: { uint32_t i = r[3] & 0xff; pal[i * 3] = (r[2] >> 8) & 63; pal[i * 3 + 1] = (r[1] >> 8) & 63; pal[i * 3 + 2] = r[1] & 63; paletteVersion++; break; }
+    case 0x12: { // set block: BX=first, CX=count, ES:DX=table of RGB triplets
+      uint32_t p = r[2] & 0xffff;
+      uint32_t first = r[3] & 0xffff, cnt = r[1] & 0xffff;
+      for (uint32_t k = 0; k < cnt && first + k < 256; k++) for (int c = 0; c < 3; c++) pal[(first + k) * 3 + c] = cpu.rb(ES, p++) & 63;
+      paletteVersion++;
+      break;
+    }
+    case 0x15: { uint32_t i = r[3] & 0xff; cpu.setReg(6, 1, pal[i * 3]); cpu.setReg(5, 1, pal[i * 3 + 1]); cpu.setReg(1, 1, pal[i * 3 + 2]); break; }
+    case 0x17: {
+      uint32_t p = r[2] & 0xffff;
+      uint32_t first = r[3] & 0xffff, cnt = r[1] & 0xffff;
+      for (uint32_t k = 0; k < cnt && first + k < 256; k++) for (int c = 0; c < 3; c++) cpu.wb(ES, p++, pal[(first + k) * 3 + c]);
+      break;
+    }
+    default: break;
+  }
+}
+
+bool Machine::int21(uint32_t ah, uint32_t al) {
+  uint32_t *r = cpu.r;
+  switch (ah) {
+    case 0x00: stop("Program terminated (INT 21h/00h)"); break;
+    case 0x01: case 0x07: case 0x08: {
+      if (!keyLen) { cpu.waiting = 1; return false; }
+      uint32_t k = keyPop();
+      cpu.setReg(0, 1, k & 0xff);
+      if (ah == 1) putChar(k & 0xff);
+      break;
+    }
+    case 0x02: dosChar(r[2] & 0xff); break;
+    case 0x06: {
+      uint32_t dl = r[2] & 0xff;
+      if (dl == 0xff) {
+        if (keyLen) { cpu.setReg(0, 1, keyPop() & 0xff); cpu.setStackedFlags(ZF, 0); }
+        else { cpu.setReg(0, 1, 0); cpu.setStackedFlags(ZF, ZF); }
+      } else dosChar(dl);
+      break;
+    }
+    case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 65536; i++) { uint32_t c = cpu.rb(DS, p++); if (c == 0x24) break; dosChar(c); } break; }
+    case 0x0b: cpu.setReg(0, 1, keyLen ? 0xff : 0); break;
+    case 0x0c: cpu.setReg(0, 1, 0); break;
+    case 0x25: { uint32_t a = al * 4; mem[a] = r[2] & 0xff; mem[a + 1] = (r[2] >> 8) & 0xff; mem[a + 2] = cpu.s[DS] & 0xff; mem[a + 3] = cpu.s[DS] >> 8; break; }
+    case 0x35: { uint32_t a = al * 4; cpu.setReg(3, 2, mem[a] | (mem[a + 1] << 8)); cpu.s[ES] = uint16_t(mem[a + 2] | (mem[a + 3] << 8)); break; }
+    case 0x2c: { int32_t t[8]; host_time(t); cpu.setReg(1, 2, uint32_t((t[4] << 8) | t[5])); cpu.setReg(2, 2, uint32_t((t[6] << 8) | (t[7] / 10))); break; }
+    case 0x2a: { int32_t t[8]; host_time(t); cpu.setReg(1, 2, uint32_t(t[0])); cpu.setReg(2, 2, uint32_t((t[1] << 8) | t[2])); cpu.setReg(0, 1, uint32_t(t[3])); break; }
+    case 0x30: cpu.setReg(0, 2, 0x0005); cpu.setReg(3, 2, 0); cpu.setReg(1, 2, 0); break; // DOS 5.0
+    case 0x4c: {
+      exitCode = int32_t(al);
+      char m[64];
+      Str(m, sizeof m).add("Program terminated (exit code ").num(al).add(")");
+      stop(m);
+      break;
+    }
+    case 0x48: case 0x49: case 0x4a: cpu.setStackedFlags(CF, 0); break;
+    default: cpu.setStackedFlags(CF, CF); cpu.setReg(0, 2, 1); break; // unsupported function
+  }
+  return true;
+}
+
+void Machine::dosChar(uint32_t c) {
+  putChar(c);
+  if (outLen < OUT_CAP) out[outLen++] = uint8_t(c);
+}
+
+/* ------------------------------------------------------------ running */
+
+/**
+ * Executes up to `budget` instructions. After stopping in front of a breakpoint (or a step-over target), the next
+ * run() executes that instruction instead of stopping at the same address again, so "continue" works directly.
+ */
+int Machine::run(double budget) {
+  CPU &c = cpu;
+  c.waiting = 0;
+  const double limit = c.icount + budget;
+  bool first = skipBreakpointOnce;
+  skipBreakpointOnce = 0;
+  while (c.icount < limit) {
+    if (c.icount >= nextEvent) events();
+    if (c.halted && !c.hasError) {
+      if ((c.fl & IF) && (scanLen || vectorHooked(8) || vectorHooked(0x1c))) {
+        c.icount += 500; // idle until an interrupt arrives
+        events();
+        if (c.halted) continue;
+      } else return R_HALT;
+    }
+    if (c.hasError) return R_ERROR;
+    if (untilOn && c.ip == untilIp && c.s[CS] == untilCs && c.sp() >= untilSp) { untilOn = 0; skipBreakpointOnce = 1; return R_UNTIL; }
+    if (bpCount && !first) {
+      uint32_t a = c.linIP();
+      if (bpMap[a >> 3] & (1 << (a & 7))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
+    }
+    first = false;
+    c.step();
+    if (!untilOn && !bpCount) {
+      // fast path: nothing to check per instruction until the next hardware event, the budget's end,
+      // or until the instruction stopped (hlt), blocked (waiting for a key), faulted, hit int3 or exited
+      const double stopAt = nextEvent < limit ? nextEvent : limit;
+      while (c.icount < stopAt && !(c.halted | c.waiting | c.breakHit | exited)) c.step();
+    }
+    if (exited) return R_EXIT;
+    if (c.breakHit) { c.breakHit = 0; if (stopOnInt3) return R_BREAKPOINT; }
+    if (c.waiting) return R_WAIT;
+  }
+  return c.hasError ? R_ERROR : R_OK;
+}
+
+/**
+ * Step over calls and interrupts. Executes the current instruction; if it entered a subroutine, arms an
+ * `until` condition that run() honours (returns R_UNTIL when control is back at `nextAddr`).
+ */
+int Machine::stepOver(uint32_t nextAddr) {
+  uint32_t startSp = cpu.sp(), startCs = cpu.s[CS];
+  int res = stepOne();
+  if (res != R_OK) return res;
+  if (cpu.sp() >= startSp || (cpu.s[CS] == startCs && cpu.ip == nextAddr)) return R_OK;
+  setUntil(startCs, nextAddr, startSp);
+  return R_RUNNING;
+}
+
+} // namespace pa

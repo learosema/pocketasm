@@ -1,0 +1,138 @@
+// remote.js - the UI's view of the emulated PC, which runs in a Web Worker (js/core/worker.js).
+//
+// Reading state is synchronous: `machine.cpu.r`, `machine.mem`, `machine.mode`, … mirror the latest snapshot from the
+// worker. Commands are messages; the ones with a result (load, step, stepOver, pause) return Promises that resolve
+// after the snapshot that reflects them has arrived. `onStop(result)` fires when the running program stops on its own
+// (breakpoint, exit, halt, error, end of a step over); `onSnapshot()` after every snapshot.
+
+import { MEM_SIZE, keyToScancode, keyToAscii } from './x86.js';
+
+class RemoteCPU {
+  constructor() {
+    this.r = new Uint32Array(8);
+    this.s = new Uint16Array(6);
+    this.ip = 0; this.fl = 2; this.icount = 0;
+    this.halted = false; this.waiting = false; this.error = null;
+  }
+  get sp() { return this.r[4] & 0xffff; }
+}
+
+/** Breakpoints by linear address; changes are sent to the worker in one message per task. */
+class RemoteBreakpoints extends Set {
+  constructor(sync) { super(); this.sync = sync; }
+  add(a) { super.add(a); this.sync?.(); return this; }
+  delete(a) { const r = super.delete(a); this.sync?.(); return r; }
+  clear() { super.clear(); this.sync?.(); }
+}
+
+export class RemoteMachine {
+  constructor() {
+    this.worker = new Worker(new URL('./core/worker.js', import.meta.url), { type: 'module' });
+    this.cpu = new RemoteCPU();
+    this.mem = new Uint8Array(MEM_SIZE);
+    this.pal = new Uint8Array(768);
+    this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
+    this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = 0x1000; this.ticks = 0;
+    this.output = '';
+    this.version = 0; // increases with every snapshot
+    this.onStop = null;
+    this.onSnapshot = null;
+    this._ipf = 20000;
+    this._frameDiv = 1;
+    this._id = 0;
+    this._pending = new Map();
+    let bpQueued = false;
+    this.breakpoints = new RemoteBreakpoints(() => {
+      if (bpQueued) return;
+      bpQueued = true;
+      queueMicrotask(() => { bpQueued = false; this._post({ cmd: 'breakpoints', list: [...this.breakpoints] }); });
+    });
+    this.ready = new Promise((resolve) => { this._readyResolve = resolve; });
+    this.worker.onmessage = (e) => this._message(e.data);
+    this.worker.onerror = (e) => { console.error('emulator worker:', e.message); };
+  }
+
+  _post(msg, transfer) { this.worker.postMessage(msg, transfer || []); }
+  _call(cmd, args = {}) {
+    const id = ++this._id;
+    return new Promise((resolve, reject) => {
+      this._pending.set(id, { resolve, reject });
+      this._post({ cmd, id, ...args });
+    });
+  }
+
+  _message(msg) {
+    if (msg.type === 'snap') {
+      const s = msg.snap, c = this.cpu;
+      this._post({ cmd: 'buffer', buf: this.mem.buffer }, [this.mem.buffer]); // give the old buffer back
+      this.mem = new Uint8Array(msg.mem);
+      c.r.set(s.r); c.s.set(s.s);
+      c.ip = s.ip; c.fl = s.fl; c.icount = s.icount; c.halted = s.halted; c.waiting = s.waiting; c.error = s.error;
+      this.pal = s.pal;
+      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks']) this[k] = s[k];
+      if (s.out) { this.output += s.out; if (this.output.length > 65536) this.output = this.output.slice(-32768); }
+      this.coreRunning = s.running;
+      this.version++;
+      this._readyResolve?.(); this._readyResolve = null;
+      this.onSnapshot?.();
+    } else if (msg.type === 'reply') {
+      const p = this._pending.get(msg.id);
+      this._pending.delete(msg.id);
+      if (msg.error) p?.reject(new Error(msg.error)); else p?.resolve(msg.result);
+    } else if (msg.type === 'stop') {
+      this.onStop?.(msg.result);
+    }
+  }
+
+  /** Load a program (resets the machine). Rejects if it doesn't fit into memory. */
+  async load(bytes, org) {
+    this.output = '';
+    const copy = new Uint8Array(bytes);
+    await this._call('load', { bytes: copy, org });
+  }
+
+  /** Instructions per virtual video frame (the CPU speed). */
+  get ipf() { return this._ipf; }
+  set ipf(v) { this._ipf = v; this._post({ cmd: 'speed', ipf: this._ipf, frameDiv: this._frameDiv }); }
+  /** Slow-mo: the whole machine (CPU, video, timer) runs this many times slower. */
+  get frameDiv() { return this._frameDiv; }
+  set frameDiv(v) { this._frameDiv = v; this._post({ cmd: 'speed', ipf: this._ipf, frameDiv: this._frameDiv }); }
+
+  /** Key event: `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */
+  key(code, key, down) { this._post({ cmd: 'key', scancode: keyToScancode(code), ascii: keyToAscii(key), down }); }
+
+  /** Run freely until paused or until the program stops (then onStop fires). */
+  go() { return this._call('go'); }
+  pause() { return this._call('pause'); }
+  /** Execute one instruction. Resolves to 'ok' | 'wait' | 'exit' | 'error' | 'halt' | 'breakpoint'. */
+  stepOne() { return this._call('step'); }
+  /** Step over calls. Resolves to 'running' if the worker continues until the call returns (onStop('until') follows). */
+  stepOver(nextAddr) { return this._call('stepOver', { nextAddr }); }
+
+  /* ------------------------------------------------------------ rendering (from the mirrored state) */
+
+  size() { return this.mode === 0x13 ? { width: 320, height: 200 } : { width: 640, height: 400 }; }
+
+  renderMode13(img) {
+    const d = new Uint32Array(img.data.buffer);
+    if (this.paletteVersion !== this.lastPalVersion || this.pal !== this.lastPal || !this.pal32) {
+      this.pal32 = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        const r = this.pal[i * 3], g = this.pal[i * 3 + 1], b = this.pal[i * 3 + 2];
+        this.pal32[i] = (255 << 24) | (((b << 2) | (b >> 4)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((r << 2) | (r >> 4));
+      }
+      this.lastPalVersion = this.paletteVersion;
+      this.lastPal = this.pal;
+    }
+    const p = this.pal32, m = this.mem, mask = this.pelMask;
+    for (let i = 0; i < 64000; i++) d[i] = p[m[0xa0000 + i] & mask];
+  }
+
+  /** Text attribute colours come from the DAC (EGA attribute mapping). */
+  textColor(i) {
+    const map = [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63];
+    const k = map[i & 15];
+    const e = (v) => (v << 2) | (v >> 4);
+    return `rgb(${e(this.pal[k * 3])},${e(this.pal[k * 3 + 1])},${e(this.pal[k * 3 + 2])})`;
+  }
+}

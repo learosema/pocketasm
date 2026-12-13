@@ -1,11 +1,12 @@
-// Differential test of js/cpu.js against Unicorn (real x86 semantics). Needs `pip install unicorn`;
+// Differential test of the emulator core's CPU (core/src/cpu.cpp) against Unicorn (real x86 semantics). Needs `pip install unicorn`;
 // set PYTHON=/path/to/python if it is installed in a virtualenv.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { assemble } from '../js/asm.js';
-import { CPU, CF, PF, AF, ZF, SF, OF } from '../js/cpu.js';
+import { CF, PF, AF, ZF, SF, OF } from '../js/x86.js';
+import { Machine } from '../js/core/machine.js';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
@@ -139,8 +140,7 @@ describe('CPU vs Unicorn', { skip: hasUnicorn ? false : 'python3 with the unicor
   it(`matches Unicorn on ${cases.length} generated cases`, () => {
     const out = execFileSync(PYTHON, [fileURLToPath(new URL('uc_run.py', import.meta.url))], { input: JSON.stringify(cases), maxBuffer: 1 << 28 });
     const uc = JSON.parse(out.toString());
-    const mem = new Uint8Array(0x100000 + 16);
-    const cpu = new CPU(mem, { portIn: () => 0, portOut: () => {}, hle: () => true });
+    const { mem, cpu } = new Machine();
     const md5 = (u8) => createHash('md5').update(u8).digest('hex');
     const problems = [];
     const names = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
