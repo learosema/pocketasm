@@ -37,4 +37,4 @@ export function run(src, { budget = 2_000_000, setup } = {}) {
 
 /** A built-in snippet wrapped into an assemblable program (COM header unless it has its own org). */
 export const snippetProgram = (s) =>
-  (/^\s*org\b/m.test(s.code) ? s.code : 'bits 16\norg 100h\n' + s.code) + (s.needs.length ? '\nold9 dd 0\n' : '');
+  (/^\s*org\b/m.test(s.code) ? s.code : 'bits 16\norg 100h\n' + s.code) + (s.needs.length ? '\n' + s.needs.map((n) => `${n} dd 0`).join('\n') + '\n' : '');

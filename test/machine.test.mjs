@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Machine } from '../js/core/machine.js';
 import { ok, run } from './helpers.mjs';
+import { EXAMPLES } from '../js/examples.js';
 
 describe('machine', () => {
   describe('DOS', () => {
@@ -179,6 +180,208 @@ got db 0`, { budget: 20000 });
   je @b
   ret`);
       assert.equal(res, 'exit');
+    });
+  });
+
+  describe('PIT, PIC and BIOS timer', () => {
+    const SECOND = 20000 * 70; // instructions per virtual second at the default speed
+    // hooks INT 8 with a handler that counts into [count] (and sends an EOI unless `eoi` is false)
+    const hook8 = (setup, { eoi = true } = {}) => `org 100h
+  cli
+  xor ax, ax
+  mov es, ax
+  mov word [es:8*4], handler
+  mov [es:8*4+2], cs
+${setup}
+  sti
+@@: jmp @b
+handler:
+  inc word [cs:count]
+${eoi ? '  push ax\n  mov al, 20h\n  out 20h, al\n  pop ax' : ''}
+  iret
+count dw 0`;
+    const word = (m, r, name) => m.mem[(m.loadSeg << 4) + r.symbols.get(name).v] | (m.mem[(m.loadSeg << 4) + r.symbols.get(name).v + 1] << 8);
+
+    it('reprograms channel 0: about 1000 timer interrupts per second with count 1193', () => {
+      const { m, r } = run(hook8('  mov al, 36h\n  out 43h, al\n  mov ax, 1193\n  out 40h, al\n  mov al, ah\n  out 40h, al'), { budget: SECOND });
+      const n = word(m, r, 'count');
+      assert.ok(Math.abs(n - 1000) <= 2, `${n} interrupts`);
+    });
+
+    it('delivers 18.2 timer interrupts per second with the BIOS default', () => {
+      const { m, r } = run(hook8(''), { budget: SECOND * 2 });
+      const n = word(m, r, 'count');
+      assert.ok(n >= 36 && n <= 37, `${n} interrupts in 2 s`);
+    });
+
+    it('blocks further timer interrupts until the handler sends an EOI', () => {
+      const { m, r } = run(hook8('', { eoi: false }), { budget: SECOND });
+      assert.equal(word(m, r, 'count'), 1);
+    });
+
+    it('does not deliver a masked IRQ (port 21h)', () => {
+      const { m, r } = run(hook8('  in al, 21h\n  or al, 1\n  out 21h, al'), { budget: SECOND });
+      assert.equal(word(m, r, 'count'), 0);
+      assert.equal(m.ticks, 0);
+    });
+
+    it('counts BIOS ticks at 0040:006C and calls a hooked INT 1Ch', () => {
+      const { m, r } = run(`org 100h
+  mov ax, 251Ch
+  mov dx, tick
+  int 21h
+@@: jmp @b
+tick:
+  inc word [cs:count]
+  iret
+count dw 0`, { budget: SECOND });
+      assert.ok(m.ticks >= 18 && m.ticks <= 19, `${m.ticks} ticks`);
+      assert.equal(word(m, r, 'count'), m.ticks);
+    });
+
+    it('latches a decreasing count and reads the status back', () => {
+      const { m, r } = run(`org 100h
+  mov al, 0B4h          ; channel 2, lo/hi, mode 2
+  out 43h, al
+  mov al, 0FFh
+  out 42h, al
+  out 42h, al
+  in al, 61h
+  or al, 1              ; gate on
+  out 61h, al
+  mov al, 80h           ; latch channel 2
+  out 43h, al
+  in al, 42h
+  mov ah, al
+  in al, 42h
+  xchg al, ah
+  mov [first], ax
+  mov cx, 100
+@@: loop @b
+  mov al, 80h
+  out 43h, al
+  in al, 42h
+  mov ah, al
+  in al, 42h
+  xchg al, ah
+  mov [second], ax
+  mov al, 0E8h          ; read-back: status of channel 2
+  out 43h, al
+  in al, 42h
+  mov [status], al
+  ret
+first dw 0
+second dw 0
+status db 0`);
+      const a = word(m, r, 'first'), b = word(m, r, 'second');
+      assert.ok(a > b && a - b > 50 && a <= 0xffff, `first ${a}, second ${b}`);
+      assert.equal(m.mem[(m.loadSeg << 4) + r.symbols.get('status').v] & 0x3f, 0x34); // lo/hi, mode 2, binary
+    });
+
+    it('toggles the refresh bit (port 61h bit 4)', () => {
+      const { m, r } = run(`org 100h
+  xor bx, bx
+  mov cx, 1000
+  in al, 61h
+  mov ah, al
+@@: in al, 61h
+  xor ah, al
+  test ah, 10h
+  jz .same
+  inc bx
+.same:
+  mov ah, al
+  loop @b
+  mov [flips], bx
+  ret
+flips dw 0`);
+      assert.ok(word(m, r, 'flips') > 10);
+    });
+
+    it('wakes a halted CPU with the next timer interrupt', () => {
+      const { m, res } = run('org 100h\n  sti\n  hlt\n  mov bx, 1\n  ret');
+      assert.equal(res, 'exit');
+      assert.equal(m.cpu.r[3] & 0xffff, 1);
+      assert.equal(m.ticks, 1);
+    });
+
+    it('stops on hlt with interrupts disabled', () => {
+      const { res } = run('org 100h\n  cli\n  hlt\n  ret');
+      assert.equal(res, 'halt');
+    });
+
+    it('keeps timer interrupts running while INT 16h waits for a key', () => {
+      const { m, res } = run('org 100h\n  xor ax, ax\n  int 16h\n  ret', { budget: SECOND });
+      assert.equal(res, 'wait');
+      assert.ok(m.ticks >= 18, `${m.ticks} ticks`);
+      m.key('KeyA', 'a', true);
+      assert.equal(m.run(100000), 'exit');
+    });
+
+    it('waits CX:DX microseconds with INT 15h/86h', () => {
+      const { m, res } = run('org 100h\n  mov ah, 86h\n  mov cx, 7\n  mov dx, 0A120h   ; 500,000 us\n  int 15h\n  ret', { budget: SECOND });
+      assert.equal(res, 'exit');
+      assert.ok(Math.abs(m.cpu.icount - SECOND / 2) < 3000, `${m.cpu.icount} instructions`);
+      const w = run('org 100h\n  mov ah, 86h\n  mov cx, 7\n  int 15h\n  ret', { budget: 1000 }).m;
+      assert.ok(w.cpu.waiting && !w.waitingForKey, 'a timed wait is not a wait for a key');
+    });
+
+    it('runs a timer interrupt invisibly when it arrives during a step', () => {
+      const r = ok('org 100h\n@@: inc ax\n  jmp @b');
+      const m = new Machine();
+      m.load(r.bytes, r.org);
+      m.run(m.nextTick - m.cpu.icount - 1); // the tick is due during the next steps
+      for (let i = 0; i < 4; i++) {
+        assert.equal(m.stepOne(), 'ok');
+        assert.equal(m.cpu.s[1], m.loadSeg, 'stopped inside the BIOS');
+      }
+      assert.equal(m.ticks, 1);
+    });
+
+    it('plays a 1000 Hz tone on the PC speaker', () => {
+      const r = ok(`org 100h
+  mov al, 0B6h          ; channel 2, lo/hi, mode 3
+  out 43h, al
+  mov ax, 1193
+  out 42h, al
+  mov al, ah
+  out 42h, al
+  in al, 61h
+  or al, 3              ; gate + speaker on
+  out 61h, al
+@@: jmp @b`);
+      const m = new Machine();
+      m.audioRate = 48000;
+      m.load(r.bytes, r.org);
+      m.audioRate = 48000;
+      let samples = [];
+      for (let i = 0; i < 70; i++) { m.run(20000); const a = m.renderAudio(); if (a) samples.push(...a); }
+      // one virtual second of audio
+      assert.ok(Math.abs(samples.length - 48000) < 100, `${samples.length} samples`);
+      let rising = 0;
+      for (let i = 1; i < samples.length; i++) if (samples[i - 1] < 0 && samples[i] >= 0) rising++;
+      assert.ok(Math.abs(rising - 1000) <= 5, `${rising} periods`);
+    });
+
+    it('plays the melody example to the end', () => {
+      const ex = EXAMPLES.find((e) => e.id === 'music');
+      const r = ok(ex.code);
+      const m = new Machine();
+      m.audioRate = 48000;
+      m.load(r.bytes, r.org);
+      let res = 'ok', sound = 0;
+      for (let i = 0; i < 70 * 30 && (res === 'ok' || res === 'wait'); i++) { res = m.run(20000); const a = m.renderAudio(); if (a) sound += a.length; }
+      assert.equal(res, 'exit');
+      assert.match(m.output, /Playing a melody/);
+      assert.ok(sound > 48000 * 5, `${sound} samples of sound`);
+    });
+
+    it('is silent when the speaker is off', () => {
+      const m = new Machine();
+      m.load(ok('org 100h\n@@: jmp @b').bytes, 0x100);
+      m.audioRate = 48000;
+      m.run(100000);
+      assert.equal(m.renderAudio(), null);
     });
   });
 

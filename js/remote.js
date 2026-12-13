@@ -12,7 +12,8 @@ class RemoteCPU {
     this.r = new Uint32Array(8);
     this.s = new Uint16Array(6);
     this.ip = 0; this.fl = 2; this.icount = 0;
-    this.halted = false; this.waiting = false; this.error = null;
+    this.halted = false; this.error = null;
+    this.waiting = false; // waiting for a key
   }
   get sp() { return this.r[4] & 0xffff; }
 }
@@ -72,6 +73,7 @@ export class RemoteMachine {
       for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks']) this[k] = s[k];
       if (s.out) { this.output += s.out; if (this.output.length > 65536) this.output = this.output.slice(-32768); }
       this.coreRunning = s.running;
+      this.audioSent = s.audioSent;
       this.version++;
       this._readyResolve?.(); this._readyResolve = null;
       this.onSnapshot?.();
@@ -108,6 +110,39 @@ export class RemoteMachine {
   stepOne() { return this._call('step'); }
   /** Step over calls. Resolves to 'running' if the worker continues until the call returns (onStop('until') follows). */
   stepOver(nextAddr) { return this._call('stepOver', { nextAddr }); }
+
+  /* ------------------------------------------------------------ sound */
+
+  /**
+   * Starts the audio output (PC speaker). Browsers allow this only after a user gesture, so the UI calls it when the
+   * user runs or steps a program. Safe to call repeatedly.
+   */
+  async enableAudio() {
+    if (this.audioCtx) { if (!this._muted && this.audioCtx.state === 'suspended') await this.audioCtx.resume().catch(() => {}); return; }
+    const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!Ctx || this._audioFailed) return;
+    try {
+      const ctx = new Ctx();
+      this.audioCtx = ctx;
+      await ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
+      const node = new AudioWorkletNode(ctx, 'pc-speaker', { numberOfInputs: 0, outputChannelCount: [1] });
+      node.connect(ctx.destination);
+      const ch = new MessageChannel();
+      node.port.postMessage({ port: ch.port2 }, [ch.port2]);
+      this._post({ cmd: 'audio', port: ch.port1, rate: ctx.sampleRate }, [ch.port1]);
+      if (this._muted) await ctx.suspend();
+    } catch (e) {
+      this._audioFailed = true;
+      console.warn('No sound:', e.message);
+    }
+  }
+
+  get muted() { return !!this._muted; }
+  set muted(v) {
+    this._muted = !!v;
+    this._post({ cmd: 'mute', on: this._muted });
+    if (this.audioCtx) (this._muted ? this.audioCtx.suspend() : this.audioCtx.resume()).catch(() => {});
+  }
 
   /* ------------------------------------------------------------ rendering (from the mirrored state) */
 

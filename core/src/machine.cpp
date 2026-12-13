@@ -1,5 +1,5 @@
-// machine.cpp - a tiny DOS-like PC: memory, VGA (text mode + mode 13h + DAC), keyboard, timer, BIOS/DOS services
-// A 1:1 port of the former js/machine.js.
+// machine.cpp - a tiny DOS-like PC: memory, VGA (text mode + mode 13h + DAC), keyboard, PIT, PIC, PC speaker,
+// BIOS/DOS services
 #include "machine.h"
 #include "util.h"
 #include <cstring>
@@ -12,6 +12,19 @@ namespace pa {
 namespace {
 constexpr uint32_t TEXT_BASE = 0xb8000;
 constexpr uint32_t VGA_BASE = 0xa0000;
+constexpr double NEVER = 1e300;
+
+// BIOS INT 8 handler (IRQ 0), real code at F000:E000 so that programs can chain to it:
+// increments the tick counter at 0040:006C (midnight rollover sets 0040:0070), calls INT 1Ch, sends the EOI.
+constexpr uint32_t INT8_OFF = 0xe000;
+const uint8_t INT8_CODE[] = {
+  0x50, 0x1e, 0x31, 0xc0, 0x8e, 0xd8, 0x83, 0x06, 0x6c, 0x04, 0x01, 0x83, 0x16, 0x6e, 0x04, 0x00,
+  0x83, 0x3e, 0x6e, 0x04, 0x18, 0x72, 0x19, 0x81, 0x3e, 0x6c, 0x04, 0xb0, 0x00, 0x72, 0x11, 0xc7,
+  0x06, 0x6c, 0x04, 0x00, 0x00, 0xc7, 0x06, 0x6e, 0x04, 0x00, 0x00, 0xc6, 0x06, 0x70, 0x04, 0x01,
+  0xcd, 0x1c, 0xfa, 0xb0, 0x20, 0xe6, 0x20, 0x1f, 0x58, 0xcf,
+};
+
+inline uint8_t bcd(int v) { return uint8_t(((v / 10) << 4) | (v % 10)); }
 } // namespace
 
 /** The default VGA palette (6-bit components), generated algorithmically. */
@@ -50,15 +63,13 @@ Machine::Machine() {
   reset();
 }
 
-/** Instructions per virtual video frame. Changing it rescales the pending timer tick, so it applies at once. */
+/** Instructions per virtual video frame. The PIT keeps its phase, so a pending timer tick rescales at once. */
 void Machine::setIpf(double v) {
-  double old = ipf_;
+  pitBase = pitNow();
+  icountBase = cpu.icount;
   ipf_ = v;
-  double ic = cpu.icount;
-  if (old > 0 && nextTick > ic) {
-    nextTick = ic + (nextTick - ic) * (v / old);
-    if (nextTick < nextEvent) nextEvent = nextTick;
-  }
+  nextTick = irq0Next >= PIT_NEVER ? NEVER : __builtin_ceil(icountAt(irq0Next) + 1e-6);
+  nextEvent = cpu.icount;
 }
 
 void Machine::reset() {
@@ -70,6 +81,17 @@ void Machine::reset() {
     mem[n * 4 + 2] = uint8_t(BIOS_SEG); mem[n * 4 + 3] = uint8_t(BIOS_SEG >> 8);
     mem[(uint32_t(BIOS_SEG) << 4) + BIOS_BASE + n] = 0xcf;
   }
+  // INT 8 runs real code
+  std::memcpy(mem + (uint32_t(BIOS_SEG) << 4) + INT8_OFF, INT8_CODE, sizeof INT8_CODE);
+  wr16(8 * 4, INT8_OFF);
+  // BIOS data area
+  wr16(0x410, 0x0021);  // equipment: 80x25 colour, no floppies
+  wr16(0x413, 640);     // conventional memory in KiB
+  mem[0x449] = 3;       // video mode
+  wr16(0x44a, 80);      // columns
+  wr16(0x463, 0x3d4);   // CRTC port
+  mem[0x484] = 24;      // rows - 1
+
   exited = 0;
   exitCode = 0;
   stopReason[0] = 0;
@@ -81,15 +103,24 @@ void Machine::reset() {
   scanHead = 0; scanLen = 0;
   lastScan = 0;
   keyShift = 0;
-  nextTick = 0;
-  ticks = 0;
   outLen = 0;
   clearText();
   skipBreakpointOnce = 0;
   paletteVersion = 0;
-  nextEvent = 0;
-  timerPending = 0;
   untilOn = 0;
+  noIrq = 0;
+  waitActive = 0;
+
+  pitBase = 0; icountBase = 0;
+  pic.reset();
+  slaveImr = 0xff;
+  pit.reset();
+  pit.changed0 = pit.changed2 = false;
+  port61 = 0;
+  irq0Next = pit.ch[0].nextRise(0);
+  nextTick = icountAt(irq0Next);
+  nextEvent = 0;
+  speaker.reset(0, port61, pit.ch[2]);
 }
 
 /** Load an assembled program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org */
@@ -151,11 +182,13 @@ void Machine::setMode(uint32_t m) {
     mode = 3;
     clearText();
   }
+  mem[0x449] = uint8_t(mode);
+  wr16(0x44a, mode == 0x13 ? 40 : 80);
   defaultPalette(pal);
   paletteVersion++;
 }
 
-/* ------------------------------------------------------------ keyboard and timer */
+/* ------------------------------------------------------------ keyboard, timer, interrupts */
 
 void Machine::key(uint32_t sc, uint32_t ascii, bool down) {
   if (sc) {
@@ -174,33 +207,45 @@ uint32_t Machine::keyPop() {
   return k;
 }
 
-bool Machine::vectorHooked(int n) const {
-  return !(mem[n * 4 + 2] == (BIOS_SEG & 0xff) && mem[n * 4 + 3] == (BIOS_SEG >> 8) &&
-           mem[n * 4] == ((BIOS_BASE + n) & 0xff) && mem[n * 4 + 1] == ((BIOS_BASE + n) >> 8));
+/**
+ * Hardware events: timer edges and keyboard bytes raise IRQs at the PIC; the highest pending IRQ is delivered when
+ * the CPU accepts interrupts. Returns true if an interrupt was delivered.
+ */
+bool Machine::events() {
+  const double now = pitNow();
+  if (pit.changed0) { pit.changed0 = false; irq0Next = pit.ch[0].nextRise(now); }
+  if (now >= irq0Next) { pic.raise(0); irq0Next = pit.ch[0].nextRise(now); }
+  if (scanLen && !(pic.irr & 2) && !pic.inService(1)) {
+    if (pic.masked(1) || !(cpu.fl & IF)) lastScan = scanPop(); // no IRQ: the byte just appears at port 60h
+    else pic.raise(1);
+  }
+  bool delivered = false;
+  if ((cpu.fl & IF) && !noIrq && !cpu.shadow) {
+    const int irq = pic.pending();
+    if (irq >= 0) {
+      if (irq == 1 && scanLen) lastScan = scanPop();
+      const int vec = pic.acknowledge(irq);
+      cpu.halted = 0;
+      cpu.intr(vec);
+      delivered = true;
+    }
+  }
+  // the instruction at which the next edge is due (rounded up, so that the PIT time has really reached it then)
+  nextTick = irq0Next >= PIT_NEVER ? NEVER : __builtin_ceil(icountAt(irq0Next) + 1e-6);
+  const double soon = cpu.icount + 256;
+  nextEvent = nextTick < soon ? nextTick : soon;
+  if (nextEvent <= cpu.icount) nextEvent = cpu.icount + 1; // always make progress
+  return delivered;
 }
 
-/** Hardware events that depend on the instruction counter (timer ticks, keyboard IRQ). */
-void Machine::events() {
-  double period = ipf_ * (70 / 18.2);
-  if (cpu.icount >= nextTick) {
-    ticks++;
-    nextTick = cpu.icount + period;
-    timerPending = 1;
-  }
-  if (cpu.fl & IF) {
-    if (scanLen) {
-      lastScan = scanPop();
-      if (vectorHooked(9)) { cpu.halted = 0; cpu.intr(9); return; }
-    }
-    if (timerPending) {
-      timerPending = 0;
-      if (vectorHooked(8)) { cpu.halted = 0; cpu.intr(8); return; }
-      if (vectorHooked(0x1c)) { cpu.halted = 0; cpu.intr(0x1c); return; }
-    }
-  }
-  if (!vectorHooked(9)) while (scanLen) lastScan = scanPop();
-  double next = cpu.icount + 2000;
-  nextEvent = nextTick < next ? nextTick : next;
+/** Can a halted (or waiting) CPU be woken by an interrupt? */
+bool Machine::canWake() const { return (cpu.fl & IF) && ((pic.imr & 3) != 3 || pic.pending() >= 0); }
+
+/** Let virtual time pass without executing instructions (hlt, or a BIOS service waiting for input). */
+void Machine::idleUntil(double limit) {
+  double t = nextEvent < limit ? nextEvent : limit;
+  if (t <= cpu.icount) t = cpu.icount + 1;
+  cpu.icount = t;
 }
 
 /* ------------------------------------------------------------ ports */
@@ -209,8 +254,17 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
   if (sz == 2) return portIn(p, 1) | (portIn(p + 1, 1) << 8);
   if (sz == 4) return portIn(p, 2) | (portIn(p + 2, 2) << 16);
   switch (p) {
+    case 0x20: case 0x21: return pic.read(p);
+    case 0xa0: return 0;
+    case 0xa1: return slaveImr;
+    case 0x40: case 0x41: case 0x42: case 0x43: return pit.read(p, pitNow());
     case 0x60: return lastScan;
-    case 0x61: return 0;
+    case 0x61: {
+      // bit 4 toggles with every DRAM refresh (~15 µs; programs use it for short delays), bit 5 = timer 2 output
+      const double now = pitNow();
+      return (port61 & 0x0f) | ((uint64_t(now / 18) & 1) ? 0x10 : 0) | (pit.ch[2].out(now) ? 0x20 : 0);
+    }
+    case 0x64: return 0x1c | (scanLen ? 1 : 0);
     case 0x3c6: return pelMask;
     case 0x3c7: return 0;
     case 0x3c8: return dacWriteIdx;
@@ -226,7 +280,6 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
       uint32_t dd = (vr || ((uint64_t(t) >> 4) & 1)) ? 1 : 0;
       return vr | dd;
     }
-    case 0x40: return uint32_t(uint64_t(cpu.icount)) & 0xff;
     default: return 0xff;
   }
 }
@@ -234,10 +287,28 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
 void Machine::portOut(uint32_t p, int sz, uint32_t v) {
   if (sz == 2) { portOut(p, 1, v & 0xff); portOut(p + 1, 1, (v >> 8) & 0xff); return; }
   if (sz == 4) { portOut(p, 2, v & 0xffff); portOut(p + 2, 2, v >> 16); return; }
+  v &= 0xff;
   switch (p) {
-    case 0x3c6: pelMask = v & 0xff; break;
-    case 0x3c7: dacReadIdx = v & 0xff; dacReadPhase = 0; break;
-    case 0x3c8: dacWriteIdx = v & 0xff; dacPhase = 0; break;
+    case 0x20: case 0x21: pic.write(p, v); cpu.irqWindow = 1; break;
+    case 0xa1: slaveImr = uint8_t(v); break;
+    case 0x40: case 0x41: case 0x42: case 0x43: {
+      const double now = pitNow();
+      pit.write(p, v, now);
+      if (pit.changed2) { pit.changed2 = false; speaker.change(now, port61, pit.ch[2]); }
+      if (pit.changed0) cpu.irqWindow = 1; // events() reschedules IRQ 0
+      break;
+    }
+    case 0x61: {
+      const double now = pitNow();
+      port61 = uint8_t(v & 0x0f);
+      pit.setGate2(v & 1, now);
+      pit.changed2 = false;
+      speaker.change(now, port61, pit.ch[2]);
+      break;
+    }
+    case 0x3c6: pelMask = v; break;
+    case 0x3c7: dacReadIdx = v; dacReadPhase = 0; break;
+    case 0x3c8: dacWriteIdx = v; dacPhase = 0; break;
     case 0x3c9:
       pal[dacWriteIdx * 3 + dacPhase] = uint8_t(v & 63);
       paletteVersion++;
@@ -258,6 +329,9 @@ void Machine::stop(const char *reason) {
 bool Machine::hle(int n) {
   uint32_t *r = cpu.r;
   uint32_t ah = (r[0] >> 8) & 0xff, al = r[0] & 0xff;
+  // default handlers of the hardware interrupts (keyboard, unexpected IRQs): acknowledge at the PIC
+  const int irq = n - pic.base;
+  if (irq >= 0 && irq < 8 && pic.inService(irq)) pic.eoi(irq);
   switch (n) {
     case 0: stop("Divide error (INT 0)"); return true;
     case 3: return true;
@@ -271,21 +345,52 @@ bool Machine::hle(int n) {
       } else if (ah == 2) cpu.setReg(0, 1, keyShift);
       return true;
     }
-    case 0x1a:
-      if (ah == 0) {
-        uint32_t t = uint32_t(uint64_t(ticks));
-        cpu.setReg(1, 2, t >> 16); cpu.setReg(2, 2, t & 0xffff); cpu.setReg(0, 1, 0);
-      }
-      return true;
+    case 0x1a: return int1a(ah);
     case 0x20: stop("Program terminated (INT 20h)"); exitCode = 0; return true;
     case 0x21: return int21(ah, al);
     case 0x15:
-      if (ah == 0x86) return true; // wait: ignored
+      if (ah == 0x86) { // wait CX:DX microseconds (in virtual time; interrupts keep running)
+        if (!waitActive) {
+          const double us = double(((r[1] & 0xffff) << 16) | (r[2] & 0xffff));
+          waitActive = 1;
+          waitTarget = cpu.icount + us * ipf_ * 70 / 1e6;
+        }
+        if (cpu.icount < waitTarget) { cpu.waiting = 2; return false; } // 2 = timed wait, not a key
+        waitActive = 0;
+        cpu.setStackedFlags(CF, 0);
+        return true;
+      }
       cpu.setStackedFlags(CF, CF); return true;
     case 0x11: cpu.setReg(0, 2, 0x0021); return true;
     case 0x12: cpu.setReg(0, 2, 640); return true;
     default: return true;
   }
+}
+
+bool Machine::int1a(uint32_t ah) {
+  switch (ah) {
+    case 0x00: { // read the tick counter, AL = midnight flag (cleared)
+      const uint32_t t = ticks();
+      cpu.setReg(1, 2, t >> 16); cpu.setReg(2, 2, t & 0xffff);
+      cpu.setReg(0, 1, mem[0x470]); mem[0x470] = 0;
+      break;
+    }
+    case 0x01: wr16(0x46c, cpu.r[2]); wr16(0x46e, cpu.r[1]); mem[0x470] = 0; break;
+    case 0x02: { // RTC time (BCD)
+      int32_t t[8]; host_time(t);
+      cpu.setReg(1, 2, (bcd(t[4]) << 8) | bcd(t[5])); cpu.setReg(2, 2, bcd(t[6]) << 8);
+      cpu.setStackedFlags(CF, 0);
+      break;
+    }
+    case 0x04: { // RTC date (BCD)
+      int32_t t[8]; host_time(t);
+      cpu.setReg(1, 2, (bcd(t[0] / 100) << 8) | bcd(t[0] % 100)); cpu.setReg(2, 2, (bcd(t[1]) << 8) | bcd(t[2]));
+      cpu.setStackedFlags(CF, 0);
+      break;
+    }
+    default: break;
+  }
+  return true;
 }
 
 bool Machine::int10(uint32_t ah, uint32_t al) {
@@ -428,20 +533,17 @@ void Machine::dosChar(uint32_t c) {
  */
 int Machine::run(double budget) {
   CPU &c = cpu;
-  c.waiting = 0;
   const double limit = c.icount + budget;
   bool first = skipBreakpointOnce;
   skipBreakpointOnce = 0;
   while (c.icount < limit) {
-    if (c.icount >= nextEvent) events();
-    if (c.halted && !c.hasError) {
-      if ((c.fl & IF) && (scanLen || vectorHooked(8) || vectorHooked(0x1c))) {
-        c.icount += 500; // idle until an interrupt arrives
-        events();
-        if (c.halted) continue;
-      } else return R_HALT;
+    if (c.icount >= nextEvent || c.irqWindow) { c.irqWindow = 0; events(); }
+    if (c.halted) {
+      if (c.hasError) return R_ERROR;
+      if (!canWake()) return R_HALT;
+      idleUntil(limit); // hlt: nothing to do until the next interrupt
+      continue;
     }
-    if (c.hasError) return R_ERROR;
     if (untilOn && c.ip == untilIp && c.s[CS] == untilCs && c.sp() >= untilSp) { untilOn = 0; skipBreakpointOnce = 1; return R_UNTIL; }
     if (bpCount && !first) {
       uint32_t a = c.linIP();
@@ -451,15 +553,47 @@ int Machine::run(double budget) {
     c.step();
     if (!untilOn && !bpCount) {
       // fast path: nothing to check per instruction until the next hardware event, the budget's end,
-      // or until the instruction stopped (hlt), blocked (waiting for a key), faulted, hit int3 or exited
-      const double stopAt = nextEvent < limit ? nextEvent : limit;
-      while (c.icount < stopAt && !(c.halted | c.waiting | c.breakHit | exited)) c.step();
+      // or until something happened (hlt, waiting for input, fault, int3, exit, interrupts may have become deliverable)
+      while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.step();
     }
     if (exited) return R_EXIT;
     if (c.breakHit) { c.breakHit = 0; if (stopOnInt3) return R_BREAKPOINT; }
-    if (c.waiting) return R_WAIT;
+    if (c.waiting) {
+      // a BIOS/DOS service waits (for a key, or INT 15h/86h): like the real BIOS's sti/hlt loop, interrupts keep
+      // running meanwhile; afterwards the service is retried
+      c.fl |= IF;
+      idleUntil(limit);
+    }
   }
-  return c.hasError ? R_ERROR : R_OK;
+  if (c.hasError) return R_ERROR;
+  return c.waiting ? R_WAIT : R_OK;
+}
+
+/**
+ * Executes exactly one instruction (a `rep` string instruction counts as one). Hardware interrupts that arrive
+ * meanwhile run invisibly to completion first (like a debugger stepping with interrupts enabled), so a step never
+ * lands in the BIOS timer handler. A halted CPU waits for the next interrupt.
+ */
+int Machine::stepOne() {
+  const double isrBudget = ipf_ > 100000 ? ipf_ : 100000;
+  const bool wasHalted = cpu.halted;
+  bool woke = false;
+  for (int guard = 0; guard < 16; guard++) {
+    const uint32_t cs0 = cpu.s[CS], ip0 = cpu.ip, sp0 = cpu.sp();
+    if (cpu.halted && !cpu.hasError && canWake() && cpu.icount < nextTick && nextTick < NEVER && pic.pending() < 0) cpu.icount = nextTick;
+    if (!events()) break;
+    setUntil(cs0, ip0, sp0);
+    const int r = run(isrBudget);
+    if (r == R_UNTIL) { woke = true; continue; }
+    if (r == R_OK || r == R_WAIT) return R_RUNNING; // a long handler: keep running until it returns (run() stops with R_UNTIL)
+    return r;                                       // breakpoint in the handler, exit, error
+  }
+  if (wasHalted && woke) { skipBreakpointOnce = 1; return R_OK; } // the step was: wait for the interrupt (hlt)
+  skipBreakpointOnce = 1;
+  noIrq = 1;
+  const int r = run(1);
+  noIrq = 0;
+  return r;
 }
 
 /**

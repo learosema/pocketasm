@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skipReason, startServer, launch, openApp, setSource, app, waitForStop } from './harness.mjs';
+import { EXAMPLES } from '../../js/examples.js';
 
 const LOOP = `org 100h
         mov     cx, 3
@@ -159,6 +160,26 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.ok(perSecond > 10000 && perSecond < 200000, `${perSecond} instructions/s`);
         await page.selectOption('#speed', '20000');
         await ensurePaused();
+      });
+    });
+
+    describe('sound', () => {
+      it('toggles the sound with the speaker button and remembers it', async () => {
+        assert.equal(await page.getAttribute('#btn-sound', 'aria-pressed'), 'true');
+        await page.click('#btn-sound');
+        assert.equal(await page.getAttribute('#btn-sound', 'aria-pressed'), 'false');
+        assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.sound')), 'off');
+        assert.ok(await app(page, (p) => p.machine.muted));
+        await page.click('#btn-sound');
+        assert.ok(!(await app(page, (p) => p.machine.muted)));
+      });
+
+      it('sends the PC speaker samples to the audio worklet while the melody plays', async () => {
+        await setSource(page, EXAMPLES.find((e) => e.id === 'music').code);
+        await page.click('#btn-run');
+        await page.waitForFunction(() => window.__pocketasm.machine.audioSent > 4800, null, { timeout: 5000 });
+        assert.equal(await app(page, (p) => p.machine.audioCtx?.state), 'running');
+        await page.click('#btn-pause');
       });
     });
 
