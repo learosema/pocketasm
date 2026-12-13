@@ -6,6 +6,7 @@ import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
 import { CP437 } from './cp437.js';
 import { TextRenderer, TEXT_W, TEXT_H } from './screen.js';
+import { themePreference, setTheme } from './theme.js';
 import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
@@ -389,6 +390,9 @@ $('btn-over').addEventListener('click', stepOver);
 
 const canvas = $('screen');
 const ctx = canvas.getContext('2d', { alpha: false });
+// nearest-neighbour scaling drops pixel rows/columns when the screen is shown below 2x its size: scale smoothly then
+const updateSmoothing = () => canvas.classList.toggle('smooth', canvas.clientWidth > 0 && canvas.clientWidth < canvas.width * 2);
+new ResizeObserver(updateSmoothing).observe(canvas);
 let img13 = null, imgText = null;
 const textRenderer = new TextRenderer();
 let curMode = 0;
@@ -396,12 +400,12 @@ let curMode = 0;
 function render() {
   const mode = machine.mode;
   if (mode === 0x13) {
-    if (curMode !== 0x13) { canvas.width = 320; canvas.height = 200; img13 = ctx.createImageData(320, 200); curMode = 0x13; }
+    if (curMode !== 0x13) { canvas.width = 320; canvas.height = 200; img13 = ctx.createImageData(320, 200); curMode = 0x13; updateSmoothing(); }
     machine.renderMode13(img13);
     ctx.putImageData(img13, 0, 0);
   } else {
     if (curMode !== 3) {
-      canvas.width = TEXT_W; canvas.height = TEXT_H; curMode = 3;
+      canvas.width = TEXT_W; canvas.height = TEXT_H; curMode = 3; updateSmoothing();
       imgText = ctx.createImageData(TEXT_W, TEXT_H); textRenderer.state = '';
     }
     const blink = (performance.now() >> 9) & 1;
@@ -665,6 +669,19 @@ async function openHelp(topic = { page: 'index.md' }) {
 }
 $('btn-help').addEventListener('click', () => openHelp({ page: helpPage }));
 $('help-close').addEventListener('click', () => $('help').close());
+
+/* ------------------------------------------------------------------ settings */
+
+function openSettings() {
+  const pref = themePreference();
+  for (const r of document.querySelectorAll('#theme-choice input')) r.checked = r.value === pref;
+  if (!$('settings').open) $('settings').showModal();
+}
+$('btn-settings').addEventListener('click', openSettings);
+$('settings-close').addEventListener('click', () => $('settings').close());
+$('theme-choice').addEventListener('change', (e) => { if (e.target.name === 'theme') setTheme(e.target.value); });
+// a click on the backdrop closes the dialog
+$('settings').addEventListener('click', (e) => { if (e.target === $('settings')) $('settings').close(); });
 $('help-page').addEventListener('change', () => openHelp({ page: $('help-page').value }));
 $('help-body').addEventListener('click', (e) => {
   const a = e.target.closest('a[href]');

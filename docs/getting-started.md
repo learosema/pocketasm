@@ -67,3 +67,9 @@ loads a file.
 
 PocketASM can be installed as an app (*Add to Home Screen*, or the install button in the address bar). It then works
 offline and can open `.asm` files.
+
+## Settings and themes
+
+The **⚙** button in the header opens the settings. *Theme* chooses the colours: **System** follows the light or dark
+setting of your device, or pick **Dark**, **Light** or **Blue** (in the style of the blue DOS IDEs). The emulated screen
+stays black in every theme, like a monitor. The choice is kept in this browser.

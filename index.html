@@ -12,11 +12,21 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="style.css">
+<script>
+  // apply the theme before the first paint (js/theme.js keeps it up to date afterwards)
+  (function () {
+    var t = 'system';
+    try { t = localStorage.getItem('pocketasm.theme') || 'system'; } catch (e) { /* storage unavailable */ }
+    if (t === 'system') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
 </head>
 <body>
 <header>
   <h1>Pocket<span>ASM</span></h1>
   <div id="status" role="status" aria-live="polite">Ready</div>
+  <button id="btn-settings" title="Settings"><span aria-hidden="true">⚙</span><span class="visually-hidden">Settings</span></button>
   <button id="btn-help" title="Help (F1)"><span aria-hidden="true">?</span><span class="visually-hidden">Help</span></button>
   <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)"><span aria-hidden="true">▶</span> Run</button>
 </header>
@@ -137,13 +147,33 @@
 
 </main>
 
-<dialog id="help" aria-label="Help">
+<dialog id="help" class="dlg" aria-label="Help">
   <div class="help-bar">
     <select id="help-page" aria-label="Help page"></select>
     <span class="grow"></span>
     <button id="help-close" title="Close (Esc)"><span aria-hidden="true">✕</span><span class="visually-hidden">Close help</span></button>
   </div>
   <div id="help-body" class="help-body"></div>
+</dialog>
+
+<dialog id="settings" class="dlg" aria-labelledby="settings-title">
+  <div class="help-bar">
+    <h2 id="settings-title">Settings</h2>
+    <span class="grow"></span>
+    <button id="settings-close" title="Close (Esc)"><span aria-hidden="true">✕</span><span class="visually-hidden">Close settings</span></button>
+  </div>
+  <div class="settings-body">
+    <section aria-labelledby="set-device">
+      <h3 id="set-device">This device</h3>
+      <fieldset class="choice" id="theme-choice">
+        <legend>Theme</legend>
+        <label><input type="radio" name="theme" value="system"> System</label>
+        <label><input type="radio" name="theme" value="dark"> Dark</label>
+        <label><input type="radio" name="theme" value="light"> Light</label>
+        <label><input type="radio" name="theme" value="blue"> Blue (DOS IDE)</label>
+      </fieldset>
+    </section>
+  </div>
 </dialog>
 
 <script type="module" src="js/app.js"></script>
