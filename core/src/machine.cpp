@@ -607,8 +607,9 @@ int Machine::renderAudio(bool &silent) {
   std::memset(audioBuf, 0, sizeof(float) * n);
   speaker.render(audioBuf, n, audioPos, audioStep);
   sb.render(audioBuf, n, audioPos, audioStep, audioRate);
-  opl.render(audioBuf, n, audioPos, audioStep, 0.6f);
-  synth.render(audioBuf, n, audioPos, audioStep, 0.6f);
+  // levels: the sources sit around -18 to -22 dBFS for typical programs, with headroom for many voices
+  opl.render(audioBuf, n, audioPos, audioStep, 2.0f);
+  synth.render(audioBuf, n, audioPos, audioStep, 3.0f);
   for (int i = 0; i < n; i++) {
     float x = audioBuf[i];
     if (x > 1e-4f || x < -1e-4f) silent = false;
