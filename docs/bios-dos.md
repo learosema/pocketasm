@@ -116,8 +116,8 @@ Unlisted functions return CF = 1, AX = 1 (invalid function).
 
 ### Files
 
-Drive **C:** is a virtual drive kept in your browser; drive **D:** is a folder of your device when you mount one in the
-Files tab (Chromium-based browsers; changes are written back to the folder). Names are DOS **8.3** names
+Drive **C:** is the [project](projects.md) (in the browser, or a folder of your device); `pasm.json` can make folders of
+the project more drives (`"drives": { "D": "assets" }`). What a program writes is saved in the project. Names are DOS **8.3** names
 (`NAME.EXT`, up to 8 + 3 characters); paths use `\`, like `C:\GAMES\SCORES.DAT`. Each drive has a current directory.
 The devices `CON` (console), `NUL`, `PRN` and `AUX` can be opened by name. Handles 0–4 are open at start: standard input,
 output, error, AUX and PRN. Up to 20 handles can be open.

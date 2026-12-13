@@ -4,7 +4,6 @@ import { assemble, MNEMONICS } from './asm.js';
 import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
-import { CP437 } from './cp437.js';
 import { TextRenderer, TEXT_W, TEXT_H } from './screen.js';
 import { themePreference, setTheme } from './theme.js';
 import { Editor, highlightLine } from './editor.js';
@@ -12,9 +11,14 @@ import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
-import { openFile, saveFile, download, rememberHandle, recallHandle, hasFileSystemAccess } from './files.js';
+import { download } from './files.js';
 import { Midi, midiSupported } from './midi.js';
 import { isDosName } from './core/dosfs.js';
+import { Project, CONFIG_FILE, listProjects, createBrowserProject, addFolderProject, removeProject, saveMeta, needsPermission,
+  readOldDriveC, isTextFile, isValidName, baseOf, normalize } from './project.js';
+import { Explorer } from './explorer.js';
+import { renderLanding } from './landing.js';
+import { makeZip, readZip } from './zip.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -60,7 +64,7 @@ function showTab(name) {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
   if (name === 'export') refreshExport();
-  if (name === 'files') fsRefresh();
+  if (name === 'files') explorer.render();
   if (name === 'run') updateDebug(true);
 }
 $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
@@ -71,103 +75,351 @@ matchMedia('(min-width: 900px)').addEventListener('change', () => showTab(docume
 let saveTimer = 0, asmTimer = 0;
 const editor = new Editor($('editor'), {
   onChange: () => {
-    clearTimeout(saveTimer); saveTimer = setTimeout(() => store.set('src', editor.value), 300);
+    clearTimeout(saveTimer); saveTimer = setTimeout(commitEditor, 300);
     clearTimeout(asmTimer); asmTimer = setTimeout(() => doAssemble(false), 600);
   },
-  onBreakpoint: (bps) => { store.set('bps', JSON.stringify([...bps])); applyBreakpoints(); },
+  onBreakpoint: () => { saveSession(); applyBreakpoints(); },
 });
 
-const DEFAULT_SRC = EXAMPLES[0].code;
-const isDefault = (v) => v === DEFAULT_SRC || v === nasmToFasm(DEFAULT_SRC);
-editor.value = store.get('src') || dialect(DEFAULT_SRC);
-$('filename').value = store.get('name', 'program.asm');
-try { for (const n of JSON.parse(store.get('bps', '[]'))) editor.breakpoints.add(n); editor.render(); } catch { /* ignore */ }
-
-$('syntax').value = syntax;
 $('syntax').addEventListener('change', () => {
   const next = $('syntax').value === 'fasm' ? 'fasm' : 'nasm';
   if (next === syntax) return;
-  if (next === 'fasm' && editor.value.trim() && confirm('Convert the current source from NASM to FASM syntax?\n\nOK converts it, Cancel only switches the assembler.')) {
+  if (next === 'fasm' && activePath && editor.value.trim() && confirm(`Convert ${baseOf(activePath)} from NASM to FASM syntax?\n\nOK converts it, Cancel only switches the assembler.`)) {
     editor.breakpoints.clear();
     editor.value = nasmToFasm(editor.value);
-    store.set('src', editor.value);
+    commitEditor();
   }
   syntax = next; store.set('syntax', syntax);
+  project?.setConfig({ syntax });
   renderSnippets();
   stopRun(); loaded = false; editor.setCurrent(0);
   doAssemble(false);
 });
-$('filename').addEventListener('input', () => store.set('name', $('filename').value));
 
-for (const ex of EXAMPLES) { const o = document.createElement('option'); o.value = ex.id; o.textContent = ex.name; $('examples').append(o); }
-$('examples').addEventListener('change', (e) => {
-  const ex = EXAMPLES.find((x) => x.id === e.target.value);
-  e.target.value = '';
-  if (!ex) return;
-  if (editor.value.trim() && !isDefault(editor.value) && !confirm('Replace the current program with this example?')) return;
-  setSource(dialect(ex.code), ex.file);
-});
-$('btn-new').addEventListener('click', () => {
-  if (editor.value.trim() && !confirm('Discard the current program?')) return;
-  setSource(dialect('bits 16\norg 100h\n\nstart:\n        \n        ret\n'), 'program.asm');
-});
+/* ------------------------------------------------------------------ projects */
 
-// handle of the file that Save writes to (File System Access API only); null for examples, New, uploads
-let fileHandle = null, fileHandleSet = false;
-recallHandle().then((h) => { if (h && !fileHandleSet) fileHandle = h; });
+let project = null;     // the open project (js/project.js)
+let activePath = null;  // the file in the editor
+let openTabs = [];      // paths of the open files, in tab order
+const bpsByFile = new Map(); // path -> Set of breakpoint lines
+let driveRoots = {};    // DOS drive letter -> project folder ('' = the project)
+const TEMPLATE = 'bits 16\norg 100h\n\nstart:\n        \n        ret\n';
 
-function setSource(text, name, handle = null) {
-  editor.breakpoints.clear();
-  editor.value = text;
-  store.set('src', text);
-  if (name) { $('filename').value = name; store.set('name', name); }
-  fileHandle = handle; fileHandleSet = true; rememberHandle(handle);
-  stopRun(); loaded = false; editor.setCurrent(0);
-  doAssemble(false);
+/** Writes the editor's text into the project (autosave). */
+function commitEditor() {
+  clearTimeout(saveTimer);
+  if (!project || !activePath || !project.files.has(activePath)) return;
+  if (project.readText(activePath) === editor.value) return;
+  // the project is saved asynchronously (IndexedDB, the folder); a synchronous draft covers the app closing meanwhile
+  const p = project, key = 'draft.' + p.id;
+  store.set(key, JSON.stringify({ path: activePath, text: editor.value }));
+  p.write(activePath, editor.value, 'editor');
+  p.flush().then(() => { if (!p.dirty.size) store.del(key); });
 }
 
-/* ------------------------------------------------------------------ files */
-
-async function openSource() {
-  if (editor.value.trim() && !isDefault(editor.value) && !confirm('Replace the current program with a file?')) return;
+/** A draft that didn't reach the project before the app closed. */
+function applyDraft(p) {
   try {
-    const f = await openFile();
-    if (!f) return;
-    setSource(f.text, f.name, f.handle);
-    status(`Opened ${f.name}`, 'ok');
-  } catch (e) { status('Open failed: ' + e.message, 'err'); }
+    const d = JSON.parse(store.get('draft.' + p.id, 'null'));
+    if (d && p.files.has(d.path) && p.readText(d.path) !== d.text) p.write(d.path, d.text, 'editor');
+  } catch { /* ignore */ }
+  store.del('draft.' + p.id);
 }
 
-async function saveSource(saveAs = false) {
-  const name = $('filename').value.trim() || 'program.asm';
+/** Per-project session (open tabs, breakpoints) in this browser. */
+function saveSession() {
+  if (!project) return;
+  const bps = {};
+  for (const [p, set] of bpsByFile) if (set.size && project.files.has(p)) bps[p] = [...set];
+  store.set('session.' + project.id, JSON.stringify({ tabs: openTabs, active: activePath, bps }));
+}
+
+function bpsOf(path) {
+  if (!bpsByFile.has(path)) bpsByFile.set(path, new Set());
+  return bpsByFile.get(path);
+}
+
+/** Shows a file in the editor (opening a tab for it). Non-text files are shown in the explorer instead. */
+function openFile(path, { line = 0 } = {}) {
+  if (!project?.files.has(path)) return;
+  if (!isTextFile(path, project.read(path))) { showTab('files'); explorer.select(path); return; }
+  if (path !== activePath) {
+    commitEditor();
+    if (activePath) editorState.set(activePath, { sel: editor.ta.selectionStart, top: editor.scroll.scrollTop });
+    activePath = path;
+    if (!openTabs.includes(path)) openTabs.push(path);
+    editor.breakpoints = bpsOf(path);
+    editor.value = project.readText(path) ?? '';
+    editor.setCurrent(0);
+    const st = editorState.get(path);
+    if (st) { editor.ta.setSelectionRange(st.sel, st.sel); editor.scroll.scrollTop = st.top; }
+    syncSyntax();
+    renderTabs();
+    saveSession();
+    explorer.render();
+    doAssemble(false);
+  }
+  if (line) editor.goto(line);
+}
+const editorState = new Map();
+
+function closeTab(path) {
+  const i = openTabs.indexOf(path);
+  if (i < 0) return;
+  if (path === activePath) commitEditor();
+  openTabs.splice(i, 1);
+  if (path === activePath) {
+    activePath = null;
+    const next = openTabs[Math.min(i, openTabs.length - 1)];
+    if (next) openFile(next);
+    else { editor.value = ''; renderTabs(); doAssemble(false); }
+  } else renderTabs();
+  saveSession();
+}
+
+function renderTabs() {
+  const box = $('edtabs');
+  box.textContent = '';
+  const main = project?.mainFile(activePath);
+  for (const path of openTabs) {
+    const tab = document.createElement('div');
+    tab.className = 'edtab' + (path === activePath ? ' active' : '');
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', path === activePath ? 'true' : 'false');
+    b.title = path;
+    if (path === main) { const m = document.createElement('span'); m.className = 'main'; m.textContent = '▶'; m.title = 'Run assembles this file'; b.append(m); }
+    b.append(baseOf(path));
+    b.addEventListener('click', () => openFile(path));
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.innerHTML = '<span aria-hidden="true">×</span>';
+    x.setAttribute('aria-label', `Close ${baseOf(path)}`);
+    x.addEventListener('click', () => closeTab(path));
+    tab.append(b, x);
+    box.append(tab);
+  }
+  editor.ta.readOnly = !activePath;
+  $('proj-name').textContent = project ? project.name : '';
+}
+
+/** The syntax list shows the syntax of the file Run assembles. */
+function syncSyntax() {
+  if (!project) return;
+  syntax = project.syntaxOf(project.mainFile(activePath) || activePath, syntax);
+  $('syntax').value = syntax;
+}
+
+/** Sends the project's drives to the emulated PC (C: = the project, plus pasm.json "drives"). */
+function syncDrives() {
+  if (!project) return;
+  const { letters, problems } = project.dosDrives();
+  driveRoots = Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, v.root]));
+  machine.setDrives(Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, { files: v.files, dirs: v.dirs }])));
+  if (problems.length) status(problems.join('; '), 'err');
+}
+
+/** The DOS drives and paths a project path is visible as: [{ letter, path }]. */
+function dosPathsOf(path) {
+  const out = [];
+  for (const [letter, root] of Object.entries(driveRoots)) {
+    if (root && path !== root && !path.startsWith(root + '/')) continue;
+    const rel = root ? path.slice(root.length + 1) : path;
+    if (!rel) continue;
+    const parts = rel.split('/');
+    if (parts.every(isDosName)) out.push({ letter, path: parts.map((x) => x.toUpperCase()).join('\\') });
+  }
+  return out;
+}
+
+/** A project change from the editor or the explorer: tell the emulated PC (program changes come from there). */
+function projectChanged(path, source) {
+  if (path === CONFIG_FILE || source === 'config') {
+    if (project.configError) status(project.configError, 'err');
+    syncDrives(); syncSyntax(); syncRunSettings(); renderTabs();
+  } else if (source !== 'program') {
+    const changes = [];
+    for (const v of dosPathsOf(path)) {
+      const f = project.files.get(path);
+      changes.push(f ? { ...v, data: f.data } : project.dirs.has(path) ? { ...v, dir: true } : { ...v, deleted: true });
+    }
+    machine.fsApply(changes);
+  }
+  // a file the explorer deleted or renamed: close its tab
+  if (!project.files.has(path) && openTabs.includes(path)) closeTab(path);
+  explorer.refreshSoon();
+}
+
+// what a running program changed on its drives goes into the project (and to the other drive letters showing it)
+machine.onFsChanges = (changes) => {
+  if (!project) return;
+  const echo = [];
+  for (const c of changes) {
+    const root = driveRoots[c.letter];
+    if (root === undefined) continue;
+    const path = project.hostPath(root, c.path);
+    if (c.deleted) project.remove(path, 'program');
+    else if (c.dir) project.mkdir(path, 'program');
+    else project.write(path, c.data, 'program');
+    for (const v of dosPathsOf(path)) if (v.letter !== c.letter) echo.push(c.deleted ? { ...v, deleted: true } : c.dir ? { ...v, dir: true } : { ...v, data: c.data });
+    // the open file changed on disk: show the new text
+    if (path === activePath && !c.deleted && !c.dir) { const sel = editor.ta.selectionStart; editor.value = project.readText(path); editor.ta.setSelectionRange(sel, sel); }
+  }
+  machine.fsApply(echo);
+};
+
+let opening = 0, started = false; // for the tests: the app is settled when started && !opening
+async function openProject(meta, opts) {
+  opening++;
+  try { return await openProjectNow(meta, opts); } finally { opening--; }
+}
+async function openProjectNow(meta, { ask = true } = {}) {
+  if (project) await closeProject({ toLanding: false });
+  status(`Opening ${meta.name}…`);
+  let p;
+  try { p = await Project.open(meta, { ask }); } catch (e) { status(e.message, 'err'); await showLanding(); return false; }
+  applyDraft(p);
+  project = p;
+  project.onChange = projectChanged;
+  project.onError = (msg) => status(msg, 'err');
+  store.set('lastProject', project.id);
+  bpsByFile.clear(); editorState.clear(); openTabs = []; activePath = null;
+  let session = {};
+  try { session = JSON.parse(store.get('session.' + project.id, '{}')); } catch { /* ignore */ }
+  for (const [f, lines] of Object.entries(session.bps || {})) bpsByFile.set(f, new Set(lines));
+  syncDrives();
+  syncRunSettings();
+  for (const f of session.tabs || []) if (project.files.has(f) && isTextFile(f, project.read(f))) openTabs.push(f);
+  const first = (session.active && project.files.has(session.active) && session.active) || project.mainFile() || openTabs[0];
+  stopRun(); loaded = false;
+  hideLanding();
+  explorer.reset();
+  if (first) openFile(first); else { editor.value = ''; renderTabs(); doAssemble(false); }
+  status(project.skipped ? `Opened ${project.name} (${project.skipped} hidden or very large entries not loaded)` : `Opened ${project.name}`, 'ok');
+  if (project.configError) status(project.configError, 'err');
+  return true;
+}
+
+async function closeProject({ toLanding = true } = {}) {
+  if (project) {
+    commitEditor(); saveSession();
+    await stopRun();
+    await project.flush();
+    project.onChange = null;
+  }
+  project = null; activePath = null; openTabs = []; loaded = false;
+  if (toLanding) { store.del('lastProject'); await showLanding(); }
+}
+
+/* ------------------------------------------------------------------ landing screen */
+
+function uniqueName(base, taken) {
+  if (!taken.has(base)) return base;
+  for (let i = 2; ; i++) if (!taken.has(`${base} (${i})`)) return `${base} (${i})`;
+}
+
+async function newBrowserProject(name, files) {
+  const taken = new Set((await listProjects()).map((p) => p.name));
+  const meta = await createBrowserProject(uniqueName(name, taken), files);
+  return openProject(meta);
+}
+
+const landingActions = {
+  open: (meta) => openProject(meta),
+  async rename(meta) {
+    const name = (prompt('New name of the project:', meta.name) || '').trim();
+    if (!name || name === meta.name) return;
+    meta.name = name; await saveMeta(meta);
+    if (project?.id === meta.id) { project.meta.name = name; renderTabs(); explorer.render(); }
+    showLanding();
+  },
+  async download(meta) {
+    const p = project?.id === meta.id ? project : await Project.open(meta).catch((e) => { status(e.message, 'err'); return null; });
+    if (!p) return;
+    if (p === project) commitEditor();
+    download(`${meta.name.replace(/[^\w.-]+/g, '_') || 'project'}.zip`, makeZip(p.allFiles().map((f) => ({ path: f, data: p.read(f), mtime: p.files.get(f).mtime }))), 'application/zip');
+  },
+  async forget(meta) { await removeProject(meta.id); store.del('session.' + meta.id); showLanding(); },
+  async remove(meta) {
+    if (!confirm(`Delete the project “${meta.name}” and all its files from this browser?`)) return;
+    if (project?.id === meta.id) await closeProject({ toLanding: false });
+    await removeProject(meta.id); store.del('session.' + meta.id);
+    showLanding();
+  },
+};
+
+async function showLanding() {
+  opening++;
   try {
-    const r = await saveFile({ text: editor.value, name, handle: fileHandle, saveAs });
-    if (!r) return;
-    if (r.handle) { fileHandle = r.handle; fileHandleSet = true; rememberHandle(r.handle); }
-    if (r.name !== $('filename').value) { $('filename').value = r.name; store.set('name', r.name); }
-    status(r.downloaded ? `Downloaded ${r.name}` : `Saved ${r.name}`, 'ok');
-  } catch (e) { status('Save failed: ' + e.message, 'err'); }
+    // render the list first, then show the screen (no flash of an empty list)
+    await renderLanding({ actions: landingActions, examples: EXAMPLES, current: project?.id, onExample: (ex) => newBrowserProject(ex.name, exampleFiles(ex)) });
+    document.body.classList.add('landing');
+    $('landing').hidden = false;
+    $('proj-name').textContent = '';
+    if (!project) status('Choose a project');
+  } finally { opening--; }
+}
+function hideLanding() { document.body.classList.remove('landing'); $('landing').hidden = true; }
+
+function exampleFiles(ex) {
+  const name = ex.file || 'main.asm';
+  return { [name]: dialect(ex.code), [CONFIG_FILE]: JSON.stringify({ main: name, syntax }, null, 2) + '\n' };
 }
 
-$('btn-open').addEventListener('click', openSource);
-$('btn-save').addEventListener('click', (e) => saveSource(e.shiftKey));
-if (!hasFileSystemAccess()) $('btn-save').title = 'Download the source file (Ctrl+S)';
+$('btn-home').addEventListener('click', async () => {
+  if (document.body.classList.contains('landing')) { if (project) hideLanding(); return; }
+  await closeProject();
+});
+$('ld-new').addEventListener('click', () => {
+  const name = (prompt('Name of the new project:', 'My program') || '').trim();
+  if (name) newBrowserProject(name, { 'main.asm': dialect(TEMPLATE), [CONFIG_FILE]: JSON.stringify({ main: 'main.asm', syntax }, null, 2) + '\n' });
+});
+if ('showDirectoryPicker' in window) $('ld-folder').hidden = false;
+$('ld-folder').addEventListener('click', async () => {
+  let handle;
+  try { handle = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch { return; } // cancelled
+  openProject(await addFolderProject(handle));
+});
+$('ld-import').addEventListener('click', () => $('ld-file').click());
+$('ld-file').addEventListener('change', async (e) => {
+  const list = [...e.target.files]; e.target.value = '';
+  if (!list.length) return;
+  try {
+    const files = {};
+    let name = 'Imported';
+    for (const f of list) {
+      const data = new Uint8Array(await f.arrayBuffer());
+      if (/\.zip$/i.test(f.name)) {
+        name = f.name.replace(/\.zip$/i, '');
+        let entries = await readZip(data);
+        // a zip of one folder: that folder is the project
+        const tops = new Set(entries.map((x) => x.path.split('/')[0]));
+        if (tops.size === 1 && entries.every((x) => x.path.includes('/'))) entries = entries.map((x) => ({ ...x, path: x.path.slice(x.path.indexOf('/') + 1) }));
+        for (const x of entries) { const p = normalize(x.path); if (p) files[p] = x.data; }
+      } else { files[f.name] = data; if (list.length === 1) name = f.name.replace(/\.[^.]*$/, ''); }
+    }
+    await newBrowserProject(name, files);
+  } catch (err) { status('Import failed: ' + err.message, 'err'); }
+});
 
-// the installed PWA can be opened with .asm files from the OS (manifest file_handlers)
+// the installed PWA can be opened with .asm files from the OS (manifest file_handlers): they're copied into the open project
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
-    const h = params.files?.[0];
-    if (!h) return;
-    const file = await h.getFile();
-    setSource(await file.text(), file.name, h);
-    status(`Opened ${file.name}`, 'ok');
+    const handles = params.files || [];
+    if (!handles.length) return;
+    if (!project) { const m = (await listProjects())[0]; if (!m || !(await openProject(m))) return; }
+    for (const h of handles) {
+      const file = await h.getFile();
+      let path = file.name;
+      for (let i = 2; project.exists(path); i++) path = file.name.replace(/(\.[^.]*)?$/, ` (${i})$1`);
+      project.write(path, new Uint8Array(await file.arrayBuffer()), 'ui');
+      openFile(path);
+    }
   });
 }
 
-// soft save: the source is stored 300 ms after each edit; also flush when the app goes to the background or closes
-const flushSource = () => { clearTimeout(saveTimer); store.set('src', editor.value); };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSource(); });
-addEventListener('pagehide', flushSource);
+// the project is saved shortly after each change; also flush when the app goes to the background or closes
+const flushAll = () => { commitEditor(); saveSession(); project?.flush(); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
+addEventListener('pagehide', flushAll);
 
 // quick keys for phone keyboards
 const QUICK = [['Tab', '        '], ['[', '['], [']', ']'], [':', ':'], [',', ','], [';', ';'], ['+', '+'], ['$', '$'], ["'", "'"], ['.', '.'], ['0x', '0x'], ['h', 'h']];
@@ -181,21 +433,43 @@ for (const [label, text] of QUICK) {
 
 /* ------------------------------------------------------------------ assemble */
 
+/** The file Run assembles, with its text (the editor's when it's open). */
+function mainSource() {
+  const main = project?.mainFile(activePath);
+  if (!main) return null;
+  return { main, text: main === activePath ? editor.value : project.readText(main) };
+}
+const fileOf = (s) => s.file || result?.main;
+const EMPTY = { ok: false, errors: [], org: 0, bytes: new Uint8Array(0), stmts: [], symbols: new Map(), addrLine: new Map(), listing: '' };
+
 function doAssemble(toast = true, refresh = true) {
+  const src = mainSource();
   let r;
-  try { r = assemble(editor.value, { syntax }); } catch (e) { r = { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0) }; }
+  if (!src) r = { ...EMPTY, main: null };
+  else {
+    const include = (name, from) => {
+      const got = project.resolveInclude(name, from, src.main);
+      if (got && got.file === activePath) got.text = editor.value; // the editor's text, even before it's saved
+      return got;
+    };
+    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    r.main = src.main;
+  }
   result = r;
-  editor.setErrors(r.errors);
+  const where = (er) => er.file || r.main;
+  editor.setErrors(r.errors.filter((er) => where(er) === activePath));
   const ul = $('errors');
   ul.textContent = '';
+  const label = (er) => (where(er) === activePath ? `Line ${er.line}` : `${where(er)}, line ${er.line}`);
   for (const er of r.errors.slice(0, 50)) {
     const li = document.createElement('li');
-    li.textContent = `Line ${er.line}: ${er.msg}`;
-    li.addEventListener('click', () => { showTab('code'); editor.goto(er.line); });
+    li.textContent = `${label(er)}: ${er.msg}`;
+    li.addEventListener('click', () => { showTab('code'); openFile(where(er), { line: er.line }); });
     ul.append(li);
   }
-  if (r.ok) status(`OK · ${r.bytes.length} bytes · org 0x${hex(r.org, 4)}`, 'ok');
-  else status(`${r.errors.length} error${r.errors.length > 1 ? 's' : ''} — line ${r.errors[0].line}: ${r.errors[0].msg}`, 'err');
+  if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
+  else if (r.ok) status(`OK · ${baseOf(r.main)} · ${r.bytes.length} bytes · org 0x${hex(r.org, 4)}`, 'ok');
+  else status(`${r.errors.length} error${r.errors.length > 1 ? 's' : ''} — ${label(r.errors[0]).toLowerCase()}: ${r.errors[0].msg}`, 'err');
   if (refresh && document.querySelector('.panel.active')?.dataset.panel === 'export') refreshExport();
   return r;
 }
@@ -203,22 +477,24 @@ $('btn-asm').addEventListener('click', () => doAssemble());
 
 /* ------------------------------------------------------------------ running */
 
-function lineToAddrs(line) {
-  const out = [];
-  if (!result) return out;
-  for (const s of result.stmts) if (s.line === line && s.bytes.length) { out.push(s.addr); break; }
-  return out;
-}
 function applyBreakpoints() {
   machine.breakpoints.clear();
   if (!result || !result.ok) return;
-  for (const line of editor.breakpoints) for (const a of lineToAddrs(line)) machine.breakpoints.add((machine.loadSeg << 4) + a);
+  for (const [file, lines] of bpsByFile) {
+    for (const line of lines) {
+      const s = result.stmts.find((st) => st.line === line && st.bytes.length && fileOf(st) === file);
+      if (s) machine.breakpoints.add((machine.loadSeg << 4) + s.addr);
+    }
+  }
 }
 
 async function start() {
   clearTimeout(asmTimer); // assembling now; a pending background assemble would overwrite the status
+  commitEditor();
+  if (argsTimer) { clearTimeout(argsTimer); argsTimer = 0; project?.setConfig({ run: { args: $('cmdline').value.trim() } }); }
   const r = doAssemble();
-  if (!r.ok) { showTab('code'); editor.goto(r.errors[0].line); return false; }
+  if (!r.main) return false;
+  if (!r.ok) { showTab('code'); openFile(r.errors[0].file || r.main, { line: r.errors[0].line }); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   stopRun();
   try { await machine.load(r.bytes, r.org, { cmdline: $('cmdline').value, stdin: $('stdin').value }); } catch (e) { status(e.message, 'err'); return false; }
@@ -458,8 +734,7 @@ document.addEventListener('keydown', (e) => {
   const action = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && DEBUG_KEYS.get(e.key);
   if (action) { e.preventDefault(); action(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runFresh(); return; }
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); saveSource(e.shiftKey); return; }
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyO') { e.preventDefault(); openSource(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); saveNow(); return; }
   guestKey(e, true);
 });
 document.addEventListener('keyup', (e) => guestKey(e, false));
@@ -491,8 +766,10 @@ function updateDebug(force = false, reveal = false) {
   // the statement that is about to execute (only inside the loaded program)
   const inProg = loaded && result && cpu.s[CS] === machine.loadSeg && !machine.exited;
   const stmt = inProg ? result.stmts.find((st) => st.addr === cpu.ip && st.bytes.length) : null;
-  const line = inProg ? result.addrLine.get(cpu.ip) || 0 : 0;
-  editor.setCurrent(line, reveal);
+  const file = stmt ? fileOf(stmt) : null, line = stmt ? stmt.line : 0;
+  // stopped in another file (an include): show that one
+  if (file && file !== activePath && reveal && project?.files.has(file)) openFile(file);
+  editor.setCurrent(file === activePath ? line : 0, reveal);
 
   if (!force && document.querySelector('.panel.active')?.dataset.panel !== 'run') return;
   const cur = [...cpu.r, ...cpu.s, cpu.ip, cpu.fl];
@@ -508,7 +785,7 @@ function updateDebug(force = false, reveal = false) {
   $('flags').innerHTML = FLAGS.map(([n, m]) => `<span class="${cpu.fl & m ? 'on' : ''}">${n}${cpu.fl & m ? 1 : 0}</span>`).join('') + `<span>fl ${hex(cpu.fl, 4)}</span>`;
   prevRegs = cur;
 
-  renderSourcePane(line);
+  renderSourcePane(file, line);
 
   // stack
   const ss = cpu.s[SS] << 4, sp = cpu.r[4] & 0xffff;
@@ -542,15 +819,16 @@ function updateDebug(force = false, reveal = false) {
 
 // mini source view in the run panel (for phones, where the editor is on another tab)
 const SRC_CONTEXT = 2; // lines above and below the current one
-function renderSourcePane(line) {
+function renderSourcePane(file, line) {
   const pane = $('srcpane');
-  if (!line) { pane.hidden = true; return; }
+  if (!line || !file) { pane.hidden = true; return; }
   pane.hidden = false;
-  const src = editor.value.split('\n');
+  const src = (file === activePath ? editor.value : project?.readText(file) ?? '').split('\n');
+  const bps = bpsOf(file);
   const from = Math.max(1, line - SRC_CONTEXT), to = Math.min(src.length, line + SRC_CONTEXT);
   let html = '';
   for (let n = from; n <= to; n++) {
-    const cls = (n === line ? ' cur' : '') + (editor.breakpoints.has(n) ? ' bp' : '');
+    const cls = (n === line ? ' cur' : '') + (bps.has(n) ? ' bp' : '');
     html += `<div class="sl${cls}"><span class="ln">${n}</span>${highlightLine(src[n - 1]) || ' '}</div>`;
   }
   pane.innerHTML = html;
@@ -691,126 +969,42 @@ $('help-body').addEventListener('click', (e) => {
   openHelp({ page: file || helpPage, anchor });
 });
 
-/* ------------------------------------------------------------------ files (DOS drives) */
+/* ------------------------------------------------------------------ explorer and run settings */
 
-// command line and standard input for the program are remembered
-$('cmdline').value = store.get('cmdline', '');
+const explorer = new Explorer({
+  project: () => project,
+  activePath: () => activePath,
+  mainPath: () => project?.mainFile(activePath),
+  openFile: (path) => { openFile(path); if (!wide()) showTab('code'); },
+  setMain: (path) => { project.setConfig({ main: path }); explorer.render(); renderTabs(); doAssemble(false); },
+  download: (name, data) => download(name, data),
+  status,
+});
+// wide screens: the explorer is a sidebar next to the editor; narrow ones: the Files tab
+function placeExplorer() { (wide() ? $('side') : $('panel-files')).append($('explorer')); }
+placeExplorer();
+matchMedia('(min-width: 900px)').addEventListener('change', placeExplorer);
+
+// the command line is a project setting (pasm.json "run": { "args" }); standard input is remembered in this browser
+let argsTimer = 0;
+function syncRunSettings() {
+  if (document.activeElement !== $('cmdline')) $('cmdline').value = project?.config.run?.args ?? '';
+}
+$('cmdline').addEventListener('input', () => {
+  clearTimeout(argsTimer);
+  argsTimer = setTimeout(() => { argsTimer = 0; project?.setConfig({ run: { args: $('cmdline').value.trim() } }); }, 500);
+});
 $('stdin').value = store.get('stdin', '');
 if ($('stdin').value) $('stdinbox').open = true;
-$('cmdline').addEventListener('input', () => store.set('cmdline', $('cmdline').value));
 $('stdin').addEventListener('input', () => store.set('stdin', $('stdin').value));
 
-let fsDrive = 'C', fsDir = '', fsSel = null;
-const fsJoin = (dir, name) => (dir ? dir + '\\' + name : name);
-const fsSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
-
-async function fsRefresh() {
-  const res = await machine.fsList(fsDrive, fsDir);
-  if (!res.drives.includes(fsDrive)) { fsDrive = 'C'; fsDir = ''; return fsRefresh(); }
-  if (!res.entries) { fsDir = ''; return fsRefresh(); }
-  const sel = $('fs-drive');
-  sel.textContent = '';
-  for (const d of res.drives) { const o = document.createElement('option'); o.value = d; o.textContent = d + ':'; sel.append(o); }
-  sel.value = fsDrive;
-  $('fs-path').textContent = `${fsDrive}:\\${fsDir}`;
-  $('fs-up').disabled = !fsDir;
-  $('fs-mount').textContent = res.drives.includes('D') ? 'Unmount D:' : 'Mount folder…';
-  const ul = $('fs-list');
-  ul.textContent = '';
-  if (!res.entries.length) ul.innerHTML = '<li class="empty">This folder is empty.</li>';
-  for (const e of res.entries) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.type = 'button';
-    const path = fsJoin(fsDir, e.name);
-    if (path === fsSel) b.className = 'sel';
-    const date = e.mtime ? new Date(e.mtime).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
-    b.innerHTML = '<span aria-hidden="true"></span><span class="fn"></span><span class="fs"></span><span class="fd"></span>';
-    b.children[0].textContent = e.dir ? '📁' : '📄';
-    b.children[1].textContent = e.name;
-    b.children[2].textContent = e.dir ? '' : fsSize(e.size);
-    b.children[3].textContent = date;
-    b.setAttribute('aria-label', e.dir ? `Folder ${e.name}` : `${e.name}, ${fsSize(e.size)}`);
-    b.addEventListener('click', () => { if (e.dir) { fsDir = path; fsSel = null; $('fs-view').hidden = true; fsRefresh(); } else fsShow(path); });
-    li.append(b);
-    ul.append(li);
-  }
-  if (fsSel && !res.entries.some((e) => fsJoin(fsDir, e.name) === fsSel)) { fsSel = null; $('fs-view').hidden = true; }
+/** Ctrl+S: everything is saved automatically; this writes the pending changes right away. */
+async function saveNow() {
+  if (!project) return;
+  commitEditor();
+  await project.flush();
+  status(project.kind === 'folder' ? `Saved to the folder ${project.name}` : `Saved ${project.name} in this browser`, 'ok');
 }
-
-async function fsShow(path) {
-  fsSel = path;
-  const data = await machine.fsRead(fsDrive, path);
-  if (!data) { fsRefresh(); return; }
-  $('fs-view').hidden = false;
-  $('fs-name').textContent = `${path.split('\\').pop()} · ${fsSize(data.length)}`;
-  // text (CP437) when it looks like text, else a hex dump of the start
-  const head = data.subarray(0, 8192);
-  const binary = head.some((b) => b < 9 || (b > 13 && b < 32 && b !== 26));
-  let text = '';
-  if (!binary) for (const b of head) text += b === 13 ? '' : b === 10 || b === 9 ? String.fromCharCode(b) : CP437[b];
-  else for (let i = 0; i < Math.min(data.length, 512); i += 16) {
-    const row = [...data.subarray(i, i + 16)];
-    text += hex(i, 4) + '  ' + row.map((b) => hex(b, 2)).join(' ').padEnd(48) + ' ' + row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('') + '\n';
-  }
-  $('fs-preview').textContent = text + (data.length > head.length && !binary ? '\n…' : '');
-  fsRefresh();
-}
-
-$('fs-drive').addEventListener('change', () => { fsDrive = $('fs-drive').value; fsDir = ''; fsSel = null; $('fs-view').hidden = true; fsRefresh(); });
-$('fs-up').addEventListener('click', () => { fsDir = fsDir.includes('\\') ? fsDir.slice(0, fsDir.lastIndexOf('\\')) : ''; fsSel = null; $('fs-view').hidden = true; fsRefresh(); });
-$('fs-upload').addEventListener('click', () => $('fs-file').click());
-$('fs-file').addEventListener('change', async (e) => {
-  const files = [...e.target.files]; e.target.value = '';
-  const bad = [];
-  let n = 0;
-  for (const f of files) {
-    const name = f.name.toUpperCase();
-    if (!isDosName(name)) { bad.push(f.name); continue; }
-    if (f.size > 16 << 20) { bad.push(f.name + ' (over 16 MB)'); continue; }
-    if (await machine.fsWrite(fsDrive, fsJoin(fsDir, name), new Uint8Array(await f.arrayBuffer()))) n++;
-  }
-  status(bad.length ? `Not copied (DOS needs 8.3 names): ${bad.join(', ')}` : `Copied ${n} file${n === 1 ? '' : 's'} to ${fsDrive}:`, bad.length ? 'err' : 'ok');
-  fsRefresh();
-});
-$('fs-mkdir').addEventListener('click', async () => {
-  const name = (prompt('Name of the new folder (up to 8 characters):') || '').trim().toUpperCase();
-  if (!name) return;
-  if (!isDosName(name) || name.includes('.')) { status(`“${name}” is not a DOS folder name`, 'err'); return; }
-  if (!(await machine.fsMkdir(fsDrive, fsJoin(fsDir, name)))) status(`${name} exists already`, 'err');
-  fsRefresh();
-});
-$('fs-download').addEventListener('click', async () => {
-  if (!fsSel) return;
-  const data = await machine.fsRead(fsDrive, fsSel);
-  if (data) download(fsSel.split('\\').pop(), data);
-});
-$('fs-delete').addEventListener('click', async () => {
-  if (!fsSel || !confirm(`Delete ${fsDrive}:\\${fsSel}?`)) return;
-  await machine.fsDelete(fsDrive, fsSel);
-  fsSel = null; $('fs-view').hidden = true;
-  fsRefresh();
-});
-// mount a folder of this device as D: (File System Access API: Chromium-based browsers)
-if ('showDirectoryPicker' in window) $('fs-mount').hidden = false;
-$('fs-mount').addEventListener('click', async () => {
-  const res = await machine.fsList('C', '');
-  if (res.drives.includes('D')) { await machine.unmount(); fsDrive = 'C'; fsDir = ''; status('Unmounted D:'); fsRefresh(); return; }
-  let handle;
-  try { handle = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch { return; } // cancelled
-  status('Reading the folder…');
-  try {
-    const r = await machine.mount(handle);
-    fsDrive = 'D'; fsDir = '';
-    status(`Mounted “${r.name}” as D:` + (r.skipped ? ` (${r.skipped} entries without a DOS 8.3 name are not visible)` : ''), 'ok');
-  } catch (err) { status('Mount failed: ' + err.message, 'err'); }
-  fsRefresh();
-});
-let fsTimer = 0;
-machine.onFsChange = () => {
-  if (document.querySelector('.panel.active')?.dataset.panel !== 'files') return;
-  clearTimeout(fsTimer); fsTimer = setTimeout(fsRefresh, 300);
-};
 
 /* ------------------------------------------------------------------ export */
 
@@ -833,7 +1027,7 @@ $('btn-copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('exportout').value); status('Copied', 'ok'); }
   catch { $('exportout').select(); document.execCommand && document.execCommand('copy'); status('Copied', 'ok'); }
 });
-const baseName = () => ($('filename').value.replace(/\.[^.]*$/, '') || 'program').replace(/[^\w.-]+/g, '_').slice(0, 8) || 'program';
+const baseName = () => (baseOf(result?.main || 'program').replace(/\.[^.]*$/, '') || 'program').replace(/[^\w.-]+/g, '_').slice(0, 8) || 'program';
 $('btn-dl-bin').addEventListener('click', () => {
   const r = doAssemble(false);
   if (!r.ok) return;
@@ -847,11 +1041,42 @@ $('btn-dl-txt').addEventListener('click', () => {
 /* ------------------------------------------------------------------ start up */
 
 store.del('token'); // remove a GitHub token remembered by the former gist feature
-doAssemble(false);
 render();
 updateDebug(true);
 showTab('code');
+
+/**
+ * Before projects, the app had one program (localStorage) and one drive C: (IndexedDB). The first start with projects
+ * moves both into a browser project "Scratch"; a fresh install gets one with the first example.
+ */
+async function migrate() {
+  const files = {};
+  for (const [k, v] of Object.entries(await readOldDriveC())) files[k] = v;
+  let main = store.get('name', '') || 'main.asm';
+  if (!isValidName(main)) main = 'main.asm';
+  if (Object.keys(files).some((k) => k.toLowerCase() === main.toLowerCase())) main = 'main.asm';
+  files[main] = store.get('src', '') || dialect(EXAMPLES[0].code);
+  files[CONFIG_FILE] = JSON.stringify({ main, syntax }, null, 2) + '\n';
+  const meta = await createBrowserProject('Scratch', files);
+  try { const bps = JSON.parse(store.get('bps', '[]')); if (bps.length) store.set('session.' + meta.id, JSON.stringify({ tabs: [main], active: main, bps: { [main]: bps } })); } catch { /* ignore */ }
+  store.set('migrated', '1');
+  return meta;
+}
+
+async function startup() {
+  let list = await listProjects();
+  if (!list.length && !store.get('migrated')) { await openProject(await migrate()); return; }
+  // reopen the last project (VS Code style); after "close project" or without access to the folder: the landing screen
+  const meta = list.find((p) => p.id === store.get('lastProject'));
+  if (meta && !(await needsPermission(meta))) { if (await openProject(meta, { ask: false })) return; }
+  await showLanding();
+}
+startup().finally(() => { started = true; });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => { /* offline support is optional */ });
 }
-window.__pocketasm = { machine, editor, midi, openHelp, get result() { return result; }, runFresh, stepInto, stepOver };
+window.__pocketasm = {
+  machine, editor, midi, openHelp, runFresh, stepInto, stepOver, openFile, explorer,
+  get result() { return result; }, get project() { return project; }, get activePath() { return activePath; },
+  get settled() { return started && !opening; },
+};

@@ -27,6 +27,11 @@ The result is a flat binary: what you write is what ends up in memory, starting 
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored (flat binary) |
 
+## Include files
+
+`%include "file.inc"` (NASM) and `include 'file.inc'` (FASM) insert another file of the [project](projects.md). The
+name is relative to the including file, then to the project's root. Includes can be nested (up to 16 deep).
+
 ## Labels
 
 - `name:` defines a label. In NASM, labels have no size: write `mov word [count], 5`. In FASM, data labels get the size
@@ -77,5 +82,5 @@ comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Not supported
 
-FPU instructions, 32-bit code (`bits 32` / `use32`), `%include` / `include`, conditional assembly (`%if`, `if`),
+FPU instructions, 32-bit code (`bits 32` / `use32`), conditional assembly (`%if`, `if`),
 `repeat`, structures, and output formats other than a flat binary.

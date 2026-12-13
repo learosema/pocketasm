@@ -4,7 +4,7 @@
 // their ## heading), so F1 can jump to the row of an instruction, a directive, a port or an INT function.
 
 export const HELP_PAGES = [
-  ['index.md', 'Contents'], ['getting-started.md', 'Getting started'], ['assembler.md', 'Assembler'],
+  ['index.md', 'Contents'], ['getting-started.md', 'Getting started'], ['projects.md', 'Projects'], ['assembler.md', 'Assembler'],
   ['instructions.md', 'Instructions'], ['machine.md', 'The machine'], ['bios-dos.md', 'BIOS and DOS'],
   ['debugger.md', 'Debugger'], ['export.md', 'Export'], ['snippets.md', 'Snippets and examples'],
 ];

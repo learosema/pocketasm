@@ -84,6 +84,8 @@ export class RemoteMachine {
       const p = this._pending.get(msg.id);
       this._pending.delete(msg.id);
       if (msg.error) p?.reject(new Error(msg.error)); else p?.resolve(msg.result);
+    } else if (msg.type === 'fs') {
+      this.onFsChanges?.(msg.changes); // what the program changed on the project's drives
     } else if (msg.type === 'midi') {
       this.onMidi?.(msg.messages);
     } else if (msg.type === 'stop') {
@@ -101,17 +103,12 @@ export class RemoteMachine {
     await this._call('load', { bytes: copy, org, cmdline, stdin });
   }
 
-  /* ------------------------------------------------------------ DOS drives (file manager) */
+  /* ------------------------------------------------------------ DOS drives */
 
-  /** Directory listing: { entries: [{ name, dir, size, mtime }] | null, drives: ['C', 'D'?] }. dir: '' or 'GAMES\\LEVELS'. */
-  fsList(letter, dir) { return this._call('fsList', { letter, dir }); }
-  fsRead(letter, path) { return this._call('fsRead', { letter, path }); }
-  fsWrite(letter, path, data) { return this._call('fsWrite', { letter, path, data }); }
-  fsMkdir(letter, path) { return this._call('fsMkdir', { letter, path }); }
-  fsDelete(letter, path) { return this._call('fsDelete', { letter, path }); }
-  /** Mounts a host folder (FileSystemDirectoryHandle) as drive D:. Resolves to { skipped, name }. */
-  mount(handle) { return this._call('mount', { handle }); }
-  unmount() { return this._call('unmount'); }
+  /** Replaces the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } (DOS paths). */
+  setDrives(letters) { return this._call('setDrives', { letters }); }
+  /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true }]. */
+  fsApply(changes) { if (changes.length) this._post({ cmd: 'fsApply', changes }); }
 
   /** Instructions per virtual video frame (the CPU speed). */
   get ipf() { return this._ipf; }

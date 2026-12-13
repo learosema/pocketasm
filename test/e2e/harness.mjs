@@ -50,10 +50,16 @@ export async function openApp(browser, url, { width = 1280, height = 900, noFSA 
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
+  // E2E_CPU_THROTTLE=4 runs the page 4x slower (like a slow CI machine), to find races
+  const slow = +process.env.E2E_CPU_THROTTLE || 0;
+  if (slow > 1) await (await ctx.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
   await page.goto(url);
-  await page.waitForFunction(() => window.__pocketasm);
+  await ready(page);
   return page;
 }
+
+/** The app has started (a project is open, or the landing screen shows) and isn't opening a project. */
+export const ready = (page) => page.waitForFunction(() => window.__pocketasm?.settled);
 
 /** Replace the editor content as if the user typed it. */
 export const setSource = (page, src) => page.evaluate((s) => {

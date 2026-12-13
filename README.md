@@ -6,7 +6,7 @@ sound (PC speaker, Sound Blaster, AdLib, MIDI) and DOS files, and step through t
 app, works offline.
 
 **[Documentation](docs/index.md)** (also in the app: **F1** or the **?** button): [getting started](docs/getting-started.md),
-[assembler](docs/assembler.md), [instructions](docs/instructions.md), [the machine](docs/machine.md),
+[projects](docs/projects.md), [assembler](docs/assembler.md), [instructions](docs/instructions.md), [the machine](docs/machine.md),
 [BIOS and DOS](docs/bios-dos.md), [debugger](docs/debugger.md), [export](docs/export.md),
 [snippets and examples](docs/snippets.md).
 
@@ -25,6 +25,7 @@ python3 -m http.server 8000      # then open http://localhost:8000
 |------|---------|
 | unit tests (Node 20+, `node:test`) | `npm test` |
 | browser tests (headless Chrome/Chromium; `CHROMIUM=/path/to/chrome`) | `npm install && npm run test:e2e` |
+| browser tests on a slowed-down CPU (finds races that only show on slow CI machines) | `E2E_CPU_THROTTLE=6 npm run test:e2e` |
 | rebuild the emulator core after changing `core/src/*.cpp` | `npm run build:core` (needs [emsdk](https://emscripten.org/docs/getting_started/downloads.html) in the version from `core/EMSDK_VERSION`, and CMake) |
 | check that the committed core is up to date | `npm run check:core` |
 | regenerate `docs/instructions.md` after changing the assembler | `npm run docs:instructions` |
@@ -37,10 +38,11 @@ Some test suites compare against real tools and are skipped when the tool is mis
 
 ## Where things are
 
-- `js/`: the app: `app.js` (UI), `asm.js` + `nasm.js` (assembler, NASM→FASM conversion), `editor.js`, `remote.js`
-  (the UI's view of the emulator), `help.js`, `midi.js`, `audio-worklet.js`, `files.js`, `export.js`, `snippets.js`,
-  `examples.js`
+- `js/`: the app: `app.js` (UI), `project.js` (projects: files, saving, `pasm.json`, the DOS view), `explorer.js`,
+  `landing.js` (list of projects), `zip.js`, `asm.js` + `nasm.js` (assembler, NASM→FASM conversion), `editor.js`,
+  `screen.js` (text mode), `theme.js`, `remote.js` (the UI's view of the emulator), `help.js`, `midi.js`,
+  `audio-worklet.js`, `files.js`, `export.js`, `snippets.js`, `examples.js`
 - `js/core/`: the emulator side: `pocketasm-core.wasm` (built), `machine.js` (synchronous facade, also used by the
-  tests), `worker.js` (runs the machine in a Web Worker), `dosfs.js` (DOS file system), `drives.js` (saving drives)
+  tests), `worker.js` (runs the machine in a Web Worker), `dosfs.js` (DOS file system)
 - `core/`: the C++ emulator (`src/`), its CMake build, third-party code (`third_party/`, see its README) and tools
 - `docs/`: the documentation (also shown in the app); `tools/`: generators; `test/`: unit and browser tests

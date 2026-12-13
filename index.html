@@ -24,12 +24,28 @@
 </head>
 <body>
 <header>
-  <h1>Pocket<span>ASM</span></h1>
+  <h1><button id="btn-home" class="logo" title="Projects">Pocket<span>ASM</span></button></h1>
+  <span id="proj-name" class="proj-name"></span>
   <div id="status" role="status" aria-live="polite">Ready</div>
   <button id="btn-settings" title="Settings"><span aria-hidden="true">⚙</span><span class="visually-hidden">Settings</span></button>
   <button id="btn-help" title="Help (F1)"><span aria-hidden="true">?</span><span class="visually-hidden">Help</span></button>
   <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)"><span aria-hidden="true">▶</span> Run</button>
 </header>
+
+<div id="landing" hidden>
+  <div class="landing-inner">
+    <div class="bar">
+      <button id="ld-new" class="primary">+ New project</button>
+      <button id="ld-folder" hidden title="Open a folder of this device as a project (changes are written back)">Open folder…</button>
+      <button id="ld-import" title="A .zip of a project, or single files">Import…</button>
+      <input id="ld-file" type="file" multiple hidden accept=".zip,.asm,.inc,.s,.txt,.json,application/zip">
+    </div>
+    <h2>Recent projects</h2>
+    <ul id="ld-recent" class="ld-list" aria-label="Recent projects"></ul>
+    <h2>Start from an example</h2>
+    <ul id="ld-examples" class="ld-examples" aria-label="Examples"></ul>
+  </div>
+</div>
 
 <nav id="tabs" role="tablist">
   <button role="tab" data-tab="code" class="active">Code</button>
@@ -41,19 +57,20 @@
 
 <main>
   <section id="panel-code" class="panel active" data-panel="code">
-    <div class="bar">
-      <button id="btn-new">New</button>
-      <button id="btn-open" title="Open a file (Ctrl+O)">Open</button>
-      <button id="btn-save" title="Save (Ctrl+S), save as… (Ctrl+Shift+S or Shift+click)">Save</button>
-      <select id="examples" aria-label="Load example"><option value="">Examples…</option></select>
-      <select id="syntax" aria-label="Assembler syntax"><option value="nasm">NASM</option><option value="fasm">FASM</option></select>
-      <input id="filename" name="asm-filename" aria-label="File name" value="program.asm" spellcheck="false" autocomplete="off" autocapitalize="off">
-      <span class="grow"></span>
-      <button id="btn-asm" title="Assemble only">Check</button>
+    <div class="codewrap">
+      <div id="side" class="side"></div>
+      <div class="codemain">
+        <div class="bar">
+          <div id="edtabs" class="edtabs" role="tablist" aria-label="Open files"></div>
+          <span class="grow"></span>
+          <select id="syntax" aria-label="Assembler syntax"><option value="nasm">NASM</option><option value="fasm">FASM</option></select>
+          <button id="btn-asm" title="Assemble only">Check</button>
+        </div>
+        <div id="editor"></div>
+        <div id="quick" aria-label="Quick keys"></div>
+        <ul id="errors" aria-live="polite"></ul>
+      </div>
     </div>
-    <div id="editor"></div>
-    <div id="quick" aria-label="Quick keys"></div>
-    <ul id="errors" aria-live="polite"></ul>
   </section>
 
   <section id="panel-run" class="panel" data-panel="run">
@@ -101,22 +118,29 @@
   </section>
 
   <section id="panel-files" class="panel" data-panel="files">
-    <div class="bar">
-      <select id="fs-drive" aria-label="Drive"><option value="C">C:</option></select>
-      <button id="fs-up" title="Parent folder"><span aria-hidden="true">↑</span><span class="visually-hidden">Parent folder</span></button>
-      <code id="fs-path">C:\</code>
-      <span class="grow"></span>
-      <button id="fs-upload" title="Copy files from this device to the drive">Upload</button>
-      <input id="fs-file" type="file" multiple hidden>
-      <button id="fs-mkdir">New folder</button>
-      <button id="fs-mount" title="Use a folder of this device as drive D: (changes are written back)" hidden>Mount folder…</button>
+    <div id="explorer" class="explorer">
+      <div class="bar ex-bar">
+        <b id="ex-title" class="ex-title"></b>
+        <span class="grow"></span>
+        <button id="ex-newfile" title="New file"><span aria-hidden="true">+ File</span><span class="visually-hidden">New file</span></button>
+        <button id="ex-newdir" title="New folder"><span aria-hidden="true">+ Folder</span><span class="visually-hidden">New folder</span></button>
+        <button id="ex-upload" title="Copy files from this device into the project"><span aria-hidden="true">⇪</span><span class="visually-hidden">Add files</span></button>
+        <input id="ex-file" type="file" multiple hidden>
+      </div>
+      <ul id="ex-tree" class="ex-tree" role="tree" aria-label="Project files"></ul>
+      <div id="ex-sel" class="ex-sel" hidden>
+        <div class="bar">
+          <b id="ex-name" class="ex-name"></b>
+          <span class="grow"></span>
+          <button id="ex-main" title="Run assembles this file (pasm.json &quot;main&quot;)">Set as main</button>
+          <button id="ex-rename">Rename</button>
+          <button id="ex-download">Download</button>
+          <button id="ex-delete">Delete</button>
+        </div>
+        <pre id="ex-preview" class="ex-preview" hidden></pre>
+      </div>
+      <p class="hint">The project is drive C: of the emulated PC. DOS sees files and folders with 8.3 names (e.g. <code>DATA.TXT</code>); the others are dimmed.</p>
     </div>
-    <ul id="fs-list" aria-label="Files"></ul>
-    <div id="fs-view" hidden>
-      <div class="bar"><b id="fs-name"></b><span class="grow"></span><button id="fs-download">Download</button><button id="fs-delete">Delete</button></div>
-      <pre id="fs-preview"></pre>
-    </div>
-    <p class="hint">Programs open these files with INT 21h. Drive C: is kept in this browser; D: is a mounted folder. DOS names: up to 8 characters, a dot and 3 more (e.g. <code>DATA.TXT</code>).</p>
   </section>
 
   <section id="panel-snippets" class="panel" data-panel="snippets">
