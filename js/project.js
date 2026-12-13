@@ -207,6 +207,50 @@ export class Project {
     /** Called with (path, source) after a change; source: 'ui' | 'editor' | 'program'. */
     this.onChange = null;
     this.onError = null;
+    // An untrusted folder: what programs change stays in memory (the overlay) until it's applied or discarded.
+    this.untrusted = meta.kind === 'folder' && !meta.trusted;
+    this.overlay = new Map(); // path -> what was there before: { file } | { dir: true } | null (nothing)
+  }
+
+  /** Is this change a program's change in an untrusted folder (kept in the overlay, not saved)? */
+  held(source) { return this.untrusted && source === 'program'; }
+  remember(path) {
+    if (this.overlay.has(path)) return;
+    const f = this.files.get(path);
+    this.overlay.set(path, f ? { file: f } : this.dirs.has(path) ? { dir: true } : null);
+  }
+  /** Marks a change: saved later, or kept in the overlay. */
+  touch(path, source) {
+    if (this.held(source)) this.remember(path);
+    else { this.overlay.delete(path); this.markDirty(path); }
+  }
+
+  /** Saves what programs changed (untrusted folder). */
+  applyOverlay() {
+    for (const path of this.overlay.keys()) this.markDirty(path);
+    this.overlay.clear();
+    return this.flush();
+  }
+
+  /** Throws away what programs changed: the files are as they were (and as they still are in the folder). */
+  discardOverlay() {
+    const entries = [...this.overlay].sort((a, b) => b[0].length - a[0].length); // children first
+    for (const [path, was] of entries) {
+      this.files.delete(path);
+      if (was?.file) this.files.set(path, was.file);
+      if (was?.dir) this.dirs.add(path); else if (!was?.file && path) this.dirs.delete(path);
+    }
+    for (const [path, was] of entries) if (was?.file) for (let d = parentOf(path); d; d = parentOf(d)) this.dirs.add(d);
+    this.overlay.clear();
+    this.readConfig();
+  }
+
+  /** Lets programs write to the folder from now on (and saves what they changed so far). */
+  async trust(on) {
+    this.meta.trusted = !!on;
+    this.untrusted = this.meta.kind === 'folder' && !on;
+    await saveMeta(this.meta).catch(() => {});
+    if (on) await this.applyOverlay();
   }
 
   get id() { return this.meta.id; }
@@ -262,26 +306,26 @@ export class Project {
   write(path, data, source = 'ui') {
     if (typeof data === 'string') data = encodeText(data);
     if (this.dirs.has(path)) throw new Error(`${path} is a folder`);
-    for (let d = parentOf(path); d && !this.dirs.has(d); d = parentOf(d)) { this.dirs.add(d); this.markDirty(d); }
+    for (let d = parentOf(path); d && !this.dirs.has(d); d = parentOf(d)) { this.touch(d, source); this.dirs.add(d); }
+    this.touch(path, source);
     this.files.set(path, { data, mtime: Date.now() });
-    this.markDirty(path);
     if (path === CONFIG_FILE) this.readConfig();
     this.onChange?.(path, source);
   }
 
   mkdir(path, source = 'ui') {
     if (this.exists(path)) return;
-    for (let d = path; d && !this.dirs.has(d); d = parentOf(d)) { this.dirs.add(d); this.markDirty(d); }
+    for (let d = path; d && !this.dirs.has(d); d = parentOf(d)) { this.touch(d, source); this.dirs.add(d); }
     this.onChange?.(path, source);
   }
 
   /** Deletes a file, or a folder with everything in it. */
   remove(path, source = 'ui') {
     if (!path) return;
-    if (this.files.delete(path)) this.markDirty(path);
+    if (this.files.has(path)) { this.touch(path, source); this.files.delete(path); }
     else if (this.dirs.has(path)) {
-      for (const k of [...this.files.keys()]) if (k.startsWith(path + '/')) { this.files.delete(k); this.markDirty(k); }
-      for (const k of [...this.dirs]) if (k === path || k.startsWith(path + '/')) { this.dirs.delete(k); this.markDirty(k); }
+      for (const k of [...this.files.keys()]) if (k.startsWith(path + '/')) { this.touch(k, source); this.files.delete(k); }
+      for (const k of [...this.dirs]) if (k === path || k.startsWith(path + '/')) { this.touch(k, source); this.dirs.delete(k); }
     } else return;
     if (path === CONFIG_FILE) this.readConfig();
     this.onChange?.(path, source);

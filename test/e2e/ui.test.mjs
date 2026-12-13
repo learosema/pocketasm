@@ -7,6 +7,13 @@ import { join } from 'node:path';
 import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready } from './harness.mjs';
 import { EXAMPLES } from '../../js/examples.js';
 
+/** Opens the settings dialog, runs `fn`, closes it again. */
+async function settings(page, fn) {
+  await page.click('#btn-settings');
+  await page.waitForFunction(() => document.querySelector('#settings').open);
+  try { await fn(); } finally { await page.click('#settings-close'); }
+}
+
 const LOOP = `org 100h
         mov     cx, 3
 again:  inc     ax
@@ -275,7 +282,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
     describe('snippets and templates', () => {
       it('shows and inserts the snippets in FASM syntax in FASM mode (macro parameters named, comments kept)', async () => {
         page.once('dialog', (d) => d.dismiss()); // don't convert the current program
-        await page.selectOption('#syntax', 'fasm');
+        await settings(page, () => page.check('#set-syntax input[value=fasm]'));
         await page.click('[data-tab=snippets]');
         await page.fill('#snipsearch', 'setdac');
         await page.waitForFunction(() => /macro setdac index, r, g, b/.test(document.querySelector('#sniplist').textContent));
@@ -284,7 +291,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         const code = await app(page, (p) => p.editor.value);
         assert.match(code, /macro setdac index, r, g, b \{\s*; index, r, g, b/);
         assert.doesNotMatch(code, /%macro|%1/);
-        await page.selectOption('#syntax', 'nasm'); // (no question when switching to NASM)
+        await settings(page, () => page.check('#set-syntax input[value=nasm]')); // (no question when switching to NASM)
         await page.evaluate(() => { const i = document.querySelector('#snipsearch'); i.value = ''; i.dispatchEvent(new Event('input')); });
       });
 
@@ -521,6 +528,77 @@ describe('UI (browser)', { skip: skipReason }, () => {
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
 
+  describe('project settings', () => {
+    let page;
+    before(async () => { page = await openApp(browser, server.url, { init: () => { if (!localStorage.getItem('pocketasm.migrated')) localStorage.setItem('pocketasm.stdin', 'old box text'); } }); });
+    after(async () => { await page.context().close(); });
+    const config = () => app(page, (p) => p.project.config);
+
+    it('moves the text of the old standard input box into a file', async () => {
+      assert.equal(await app(page, (p) => p.project.readText('STDIN.TXT')), 'old box text');
+      assert.equal((await config()).run.stdin, 'STDIN.TXT');
+      assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.stdin')), null);
+    });
+
+    it('chooses the main file', async () => {
+      await app(page, (p) => p.project.write('other.asm', 'org 100h\n  mov ax, 4C05h\n  int 21h\n'));
+      await settings(page, () => page.selectOption('#set-main', 'other.asm'));
+      assert.equal((await config()).main, 'other.asm');
+      await page.waitForFunction(() => window.__pocketasm.result?.main === 'other.asm');
+      assert.ok(await page.locator('#ex-tree button:has-text("other.asm") .badge').count(), 'the explorer marks it');
+    });
+
+    it('writes the program into the project on Run (output file)', async () => {
+      await settings(page, async () => { await page.fill('#set-output', 'OTHER.COM'); });
+      assert.equal((await config()).output, 'OTHER.COM', 'saved when the dialog closes');
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.deepEqual(await app(page, (p) => [...p.project.read('OTHER.COM')]), [0xb8, 0x05, 0x4c, 0xcd, 0x21]);
+      await settings(page, async () => { await page.fill('#set-output', ''); await page.selectOption('#set-main', ''); });
+    });
+
+    it('adds and removes drives', async () => {
+      await settings(page, async () => {
+        assert.ok(await page.isDisabled('#set-drive-add'), 'no folder yet');
+      });
+      await app(page, (p) => { p.project.mkdir('gfx'); p.project.mkdir('sfx'); });
+      await settings(page, async () => {
+        await page.click('#set-drive-add');
+        await page.waitForFunction(() => document.querySelectorAll('#set-drives .row').length === 1);
+        await page.selectOption('#set-drives .row select[aria-label="Folder for D:"]', 'sfx');
+        await page.waitForFunction(() => window.__pocketasm.project.config.drives?.D === 'sfx');
+        await page.selectOption('#set-drives .row select[aria-label="Drive letter"]', 'G');
+        await page.waitForFunction(() => window.__pocketasm.project.config.drives?.G === 'sfx' && !window.__pocketasm.project.config.drives.D);
+        await page.click('#set-drives button:has-text("Remove")');
+        await page.waitForFunction(() => !window.__pocketasm.project.config.drives);
+      });
+      assert.equal((await config()).drives, undefined);
+    });
+
+    it('changes the editor font size (this device)', async () => {
+      await settings(page, () => page.selectOption('#set-font', '18'));
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.ed-ta')).fontSize), '18px');
+      assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.edfont')), '18');
+      assert.equal(await app(page, (p) => p.editor.lineHeight()), 26);
+    });
+
+    it('makes the fields read-only while pasm.json is broken, and shows why', async () => {
+      await app(page, (p) => p.project.write('pasm.json', '{ "main": '));
+      await settings(page, async () => {
+        assert.match(await page.textContent('#set-project-hint'), /pasm\.json: .*Fix the file/);
+        assert.ok(await page.isDisabled('#set-main'));
+      });
+      await app(page, (p) => p.project.write('pasm.json', '{}\n'));
+      await settings(page, async () => assert.ok(await page.isEnabled('#set-main')));
+    });
+
+    it('hides the folder trust setting for projects in the browser', async () => {
+      await settings(page, async () => assert.ok(await page.locator('#set-trust-row').isHidden()));
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
   it('moves the program and drive C: of an older version into a project "Scratch"', async () => {
     const page = await openApp(browser, server.url, {
       init: () => {
@@ -591,30 +669,61 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.match(text, /edited in PocketASM/);
     });
 
-    it('writes what a program creates on C: into the folder, also via a pasm.json drive', async () => {
-      await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
-      await setSource(page, `org 100h
+    const writeProgram = (name, text) => `org 100h
   mov ah, 3Ch
   xor cx, cx
   mov dx, fname
   int 21h
   mov bx, ax
   mov ah, 40h
-  mov cx, 5
+  mov cx, ${text.length}
   mov dx, text
   int 21h
   mov ah, 3Eh
   int 21h
   ret
-fname db 'D:\\RESULT.TXT', 0
-text db 'saved'`);
+fname db '${name}', 0
+text db '${text}'`;
+    const waitOnHost = async (path, want) => {
+      let text = null;
+      for (let i = 0; i < 30 && text !== want; i++) { await page.waitForTimeout(100); text = await onHost(path); }
+      return text;
+    };
+
+    it('lets programs work on a copy of an untrusted folder: apply writes their changes, discard drops them', async () => {
+      await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
+      await setSource(page, writeProgram('D:\\RESULT.TXT', 'saved'));
       await page.click('#btn-run');
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       await page.waitForFunction(() => window.__pocketasm.project.readText('data/RESULT.TXT') === 'saved');
-      let text = null;
-      for (let i = 0; i < 30 && text !== 'saved'; i++) { await page.waitForTimeout(100); text = await onHost('data/RESULT.TXT'); }
-      assert.equal(text, 'saved');
-      assert.match(await onHost('pasm.json'), /"D": "data"/);
+      // in the copy only: the bar says so, the explorer marks it, the folder doesn't have it
+      assert.ok(await page.locator('#trustbar').isVisible());
+      assert.match(await page.textContent('#trust-text'), /Programs changed 1 file/);
+      await page.waitForFunction(() => document.querySelector('#ex-tree button.changed'), null, { timeout: 3000 }).catch(() => { throw new Error('no changed mark'); });
+      assert.equal(await onHost('data/RESULT.TXT'), null);
+      assert.match(await onHost('pasm.json'), /"D": "data"/, 'your own changes (pasm.json) are saved');
+      await page.click('#trust-apply');
+      assert.equal(await waitOnHost('data/RESULT.TXT', 'saved'), 'saved');
+      assert.ok(await page.locator('#trustbar').isHidden());
+      // a second run that's discarded
+      await setSource(page, writeProgram('C:\\TEMP.TXT', 'junk'));
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.project.files.has('TEMP.TXT'), null, { timeout: 5000 }).catch(() => { throw new Error('no TEMP.TXT'); });
+      await page.click('#trust-discard');
+      await page.waitForFunction(() => !window.__pocketasm.project.files.has('TEMP.TXT'));
+      assert.equal(await onHost('TEMP.TXT'), null);
+    });
+
+    it('writes straight to a trusted folder', async () => {
+      await page.click('#btn-settings');
+      assert.ok(await page.locator('#set-trust-row').isVisible());
+      await page.check('#set-trust');
+      await page.click('#settings-close');
+      await setSource(page, writeProgram('C:\\DIRECT.TXT', 'direct'));
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.equal(await waitOnHost('DIRECT.TXT', 'direct'), 'direct');
+      assert.ok(await page.locator('#trustbar').isHidden());
     });
 
     it('reopens the folder after a reload', async () => {
@@ -647,13 +756,15 @@ text db 'saved'`);
       assert.equal(await page.inputValue('#midiout'), 'synth');
       assert.equal(await app(page, (p) => p.machine.midiMode), 'synth');
       assert.equal(await page.locator('#midiout option').count(), 2);
-      await page.dispatchEvent('#midiout', 'pointerdown');
-      await page.waitForFunction(() => document.querySelectorAll('#midiout option').length === 3);
-      assert.equal(await page.locator('#midiin option').count(), 2);
+      await settings(page, async () => {
+        await page.dispatchEvent('#midiout', 'pointerdown');
+        await page.waitForFunction(() => document.querySelectorAll('#midiout option').length === 3);
+        assert.equal(await page.locator('#midiin option').count(), 2);
+      });
     });
 
     it('sends complete MIDI messages with timestamps to the chosen device', async () => {
-      await page.selectOption('#midiout', 'dev:out1');
+      await settings(page, () => page.selectOption('#midiout', 'dev:out1'));
       assert.equal(await app(page, (p) => p.machine.midiMode), 'external');
       assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.midiout')), 'dev:out1');
       await setSource(page, EXAMPLES.find((e) => e.id === 'midi').code);
@@ -670,8 +781,10 @@ text db 'saved'`);
     });
 
     it('passes MIDI input to the program', async () => {
-      await page.dispatchEvent('#midiin', 'pointerdown');
-      await page.selectOption('#midiin', 'dev:in1');
+      await settings(page, async () => {
+        await page.dispatchEvent('#midiin', 'pointerdown');
+        await page.selectOption('#midiin', 'dev:in1');
+      });
       await setSource(page, `org 100h
         mov     dx, 331h
         mov     al, 3Fh
@@ -754,10 +867,11 @@ buf rb 100`);
     });
 
     it('passes the standard input box and the command line to the program', async () => {
-      await page.click('[data-tab=run]');
-      await page.fill('#cmdline', 'hello args');
-      await page.evaluate(() => { document.querySelector('#stdinbox').open = true; });
-      await page.fill('#stdin', 'piped text');
+      await app(page, (p) => p.project.write('IN.TXT', 'piped text'));
+      await settings(page, async () => {
+        await page.fill('#set-args', 'hello args');
+        await page.selectOption('#set-stdin', 'IN.TXT');
+      });
       await runProgram(`org 100h
   mov ah, 3Fh
   xor bx, bx
@@ -779,8 +893,8 @@ buf rb 50`);
       await page.waitForFunction(() => window.__pocketasm.machine.output === 'piped text hello args');
       assert.ok(await page.locator('#console').isVisible(), 'the console shows standard output in text mode too');
       assert.equal(await app(page, (p) => p.project.config.run.args), 'hello args', 'the command line is a project setting (pasm.json)');
-      await page.fill('#stdin', '');
-      await page.fill('#cmdline', '');
+      assert.equal(await app(page, (p) => p.project.config.run.stdin), 'IN.TXT');
+      await settings(page, async () => { await page.fill('#set-args', ''); await page.selectOption('#set-stdin', ''); });
     });
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));

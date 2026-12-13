@@ -162,16 +162,16 @@ Handle 1 can be redirected to a file with 46h; functions 02h and 09h always writ
 
 Standard input (handle 0, and functions 01h, 06h, 07h, 08h, 0Ah, 0Bh) comes from:
 
-- the **Standard input** box in the Run tab, if it's not empty: read like a file (`prog < input.txt`), with the end of
-  file after the last character (3Fh returns 0 bytes; 01h/07h/08h return 1Ah);
+- the **Standard input** file chosen in **⚙ Settings** (`pasm.json` `run.stdin`), if there is one: read like a redirected
+  file (`prog < input.txt`), with the end of file after the last character (3Fh returns 0 bytes; 01h/07h/08h return 1Ah);
 - otherwise **the keyboard**: 3Fh on handle 0 and 0Ah read a whole line with editing (Backspace) and echo; 3Fh returns
   it with CR LF.
 
 ### The PSP and the environment
 
 A `.COM` program's PSP (at `CS:0`, 256 bytes) holds `INT 20h` at offset 0, the environment segment at 2Ch, and the
-command line at 80h: the length, then the text (starting with a space) and a CR. The **Command line** field in the Run
-tab fills it. The environment contains `BLASTER=A220 I7 D1 T3` and `COMSPEC=C:\COMMAND.COM`.
+command line at 80h: the length, then the text (starting with a space) and a CR. The **Command line** in **⚙ Settings**
+(`pasm.json` `run.args`) fills it. The environment contains `BLASTER=A220 I7 D1 T3` and `COMSPEC=C:\COMMAND.COM`.
 
 ## BIOS data area
 

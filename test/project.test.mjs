@@ -92,6 +92,36 @@ describe('projects', () => {
     assert.equal(decodeText(p.read('a.asm')), '2');
   });
 
+  it('keeps what programs change in an untrusted folder in an overlay: apply saves it, discard restores the files', async () => {
+    const saved = [];
+    const p = new Project({ id: 'f', name: 'folder', kind: 'folder' }, { persist: async (_, paths) => { saved.push(...paths); } });
+    p.write('keep.txt', 'original'); p.write('old/a.dat', 'a');
+    await p.flush(); saved.length = 0;
+    assert.ok(p.untrusted, 'folders start untrusted');
+    p.write('keep.txt', 'overwritten', 'program');
+    p.write('new/b.txt', 'b', 'program');
+    p.remove('old', 'program');
+    await p.flush();
+    assert.deepEqual(saved, [], 'nothing reached the folder');
+    assert.equal(p.readText('keep.txt'), 'overwritten', 'the program and the UI see the copy');
+    assert.deepEqual([...p.overlay.keys()].sort(), ['keep.txt', 'new', 'new/b.txt', 'old', 'old/a.dat']);
+    p.discardOverlay();
+    assert.equal(p.readText('keep.txt'), 'original');
+    assert.deepEqual(p.allFiles(), ['keep.txt', 'old/a.dat']);
+    assert.ok(p.dirs.has('old') && !p.dirs.has('new'));
+    // the same again, applied this time
+    p.write('keep.txt', 'v2', 'program');
+    await p.applyOverlay();
+    assert.deepEqual(saved, ['keep.txt']);
+    assert.equal(p.overlay.size, 0);
+    // what the user edits is saved as usual, even in an untrusted folder
+    p.write('keep.txt', 'edited', 'editor');
+    await p.flush();
+    assert.deepEqual(saved, ['keep.txt', 'keep.txt']);
+    // a browser project is always trusted
+    assert.ok(!project({}).untrusted);
+  });
+
   it('tells text files from binary ones', () => {
     assert.ok(isTextFile('main.asm', new Uint8Array([0])));
     assert.ok(!isTextFile('game.com', new Uint8Array([65])));

@@ -84,7 +84,7 @@ the retrace and the audio all use this clock, so programs behave the same at eve
 
 ## Sound
 
-All sound sources are mixed and played through the browser (🔊 in the Run tab turns the sound off). Browsers start the
+All sound sources are mixed and played through the browser (🔊 in the header turns the sound off). Browsers start the
 audio only after you click: it starts with the first run or step.
 
 - **PC speaker:** PIT counter 2 (port `42h`, mode 3 = square wave) with bits 0 and 1 of port `61h` set. Toggling bit 1
@@ -96,7 +96,7 @@ audio only after you click: it starts with the first run or step.
   reading `22Eh`. See the example *Sound Blaster DMA playback*.
 - **OPL2 / AdLib** at `388h`: the YM3812 FM chip (9 channels, 2 operators each) via [ymfm](https://github.com/aaronsgiles/ymfm),
   including the timers used for AdLib detection. See the example *AdLib FM melody*.
-- **MIDI:** bytes written to the MPU-401 (`330h`, after `3Fh` to `331h`) go to the **MIDI out** chosen in the Run tab:
-  *OPL2* (a built-in General MIDI synth on its own OPL2, with instruments from Freedoom's GENMIDI), a **MIDI device**
+- **MIDI:** bytes written to the MPU-401 (`330h`, after `3Fh` to `331h`) go to the **MIDI out** chosen in **⚙ Settings**:
+  *the built-in synth* (a built-in General MIDI synth on its own OPL2, with instruments from Freedoom's GENMIDI), a **MIDI device**
   (Web MIDI, in Chromium-based browsers), or *off*. **MIDI in** passes a device's input to `330h`. See the examples
   *MIDI melody* and *MIDI in monitor + AdLib synth*.

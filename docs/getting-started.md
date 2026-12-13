@@ -20,7 +20,8 @@ msg     db 'Hello, world!', 13, 10, '$'
 Press **▶ Run** (or **Ctrl+Enter**). PocketASM assembles the program, loads it and runs it. Errors appear under the
 editor with their line number; tap one to jump there.
 
-**Check** only assembles. The status line shows the size and the `org`.
+The editor assembles the program a moment after each change, so errors show up while you type. The status line shows
+the size and the `org`.
 
 ## The screen and the keyboard
 
@@ -50,13 +51,13 @@ the frames gets faster.
 
 - The project is drive C:: programs read and write its files with the DOS file functions. Add files in the explorer
   (the **Files** tab). See [Projects](projects.md) and [BIOS and DOS](bios-dos.md#files).
-- **Command line** (Run tab) is passed to the program like arguments in DOS (in the PSP at offset 80h).
-- **Standard input** (Run tab) is read by the program like a redirected file (`prog < input.txt`). When it's empty,
-  standard input is the keyboard.
+- **Command line** (**⚙ Settings**, Project) is passed to the program like arguments in DOS (in the PSP at offset 80h).
+- **Standard input** (**⚙ Settings**, Project) is a file of the project that the program reads like a redirected file
+  (`prog < input.txt`). Without one, standard input is the keyboard.
 
 ## Syntax: NASM or FASM
 
-The NASM/FASM list in the Code tab chooses the assembler syntax. When you switch to FASM, PocketASM offers to convert
+**Syntax** in **⚙ Settings** (Project) chooses the assembler syntax; `.nasm` and `.fasm` files always use theirs. When you switch to FASM, PocketASM offers to convert
 the current program. The built-in examples and snippets are shown in the selected syntax. See [Assembler](assembler.md).
 
 ## Saving your work
@@ -69,6 +70,7 @@ offline and can open `.asm` files.
 
 ## Settings and themes
 
-The **⚙** button in the header opens the settings. *Theme* chooses the colours: **System** follows the light or dark
+The **⚙** button in the header opens the settings: the [project's](projects.md#pasmjson) (main file, syntax, command
+line, standard input, output file, drives, folder trust) and this device's (theme, editor font, MIDI). *Theme* chooses the colours: **System** follows the light or dark
 setting of your device, or pick **Dark**, **Light** or **Blue** (in the style of the blue DOS IDEs). The emulated screen
 stays black in every theme, like a monitor. The choice is kept in this browser.

@@ -59,7 +59,9 @@ export class Explorer {
         b.type = 'button';
         b.style.paddingLeft = `${8 + depth * 14}px`;
         const dos = dosOk && isDosName(e.name);
-        b.className = (e.path === this.sel ? 'sel ' : '') + (e.path === active ? 'open ' : '') + (dos ? '' : 'nodos');
+        // changed by a program in an untrusted folder (a folder: something in it)
+        const changed = p.untrusted && (p.overlay.has(e.path) || (e.dir && [...p.overlay.keys()].some((k) => k.startsWith(e.path + '/'))));
+        b.className = (e.path === this.sel ? 'sel ' : '') + (e.path === active ? 'open ' : '') + (dos ? '' : 'nodos ') + (changed ? 'changed' : '');
         const tw = document.createElement('span'); tw.className = 'tw'; tw.setAttribute('aria-hidden', 'true');
         tw.textContent = e.dir ? (this.expanded.has(e.path) ? '▾' : '▸') : '';
         const fn = document.createElement('span'); fn.className = 'fn'; fn.textContent = e.name;
@@ -68,6 +70,7 @@ export class Explorer {
         if (!e.dir) { const s = document.createElement('span'); s.className = 'fs'; s.textContent = size(e.size); b.append(s); }
         if (e.dir) li.setAttribute('aria-expanded', this.expanded.has(e.path) ? 'true' : 'false');
         b.title = dos ? `C:\\${e.path.replace(/\//g, '\\').toUpperCase()}` : `${e.path}: not visible to DOS programs (not an 8.3 name)`;
+        if (changed) b.title += ' · changed by a program (in the copy only)';
         b.addEventListener('click', () => this.click(e));
         li.append(b);
         ul.append(li);

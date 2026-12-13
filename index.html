@@ -27,6 +27,7 @@
   <h1><button id="btn-home" class="logo" title="Projects">Pocket<span>ASM</span></button></h1>
   <span id="proj-name" class="proj-name"></span>
   <div id="status" role="status" aria-live="polite">Ready</div>
+  <button id="btn-sound" title="Sound on/off (PC speaker, Sound Blaster, AdLib, MIDI synth)" aria-pressed="true"><span aria-hidden="true">🔊</span><span class="visually-hidden">Sound</span></button>
   <button id="btn-settings" title="Settings"><span aria-hidden="true">⚙</span><span class="visually-hidden">Settings</span></button>
   <button id="btn-help" title="Help (F1)"><span aria-hidden="true">?</span><span class="visually-hidden">Help</span></button>
   <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)"><span aria-hidden="true">▶</span> Run</button>
@@ -47,6 +48,14 @@
   </div>
 </div>
 
+<div id="trustbar" class="trustbar" role="status" hidden>
+  <span id="trust-text"></span>
+  <span class="grow"></span>
+  <button id="trust-apply">Apply to folder</button>
+  <button id="trust-discard">Discard</button>
+  <button id="trust-allow" title="Let programs write to this folder directly from now on">Trust this folder</button>
+</div>
+
 <nav id="tabs" role="tablist">
   <button role="tab" data-tab="code" class="active">Code</button>
   <button role="tab" data-tab="run">Run</button>
@@ -62,9 +71,6 @@
       <div class="codemain">
         <div class="bar">
           <div id="edtabs" class="edtabs" role="tablist" aria-label="Open files"></div>
-          <span class="grow"></span>
-          <select id="syntax" aria-label="Assembler syntax"><option value="nasm">NASM</option><option value="fasm">FASM</option></select>
-          <button id="btn-asm" title="Assemble only">Check</button>
         </div>
         <div id="editor"></div>
         <div id="quick" aria-label="Quick keys"></div>
@@ -79,14 +85,6 @@
       <button id="btn-step" title="Step into (F7 or F11)">Step</button>
       <button id="btn-over" title="Step over (F8 or F10)">Over</button>
       <button id="btn-reset" title="Restart program (Ctrl+F2)"><span aria-hidden="true">↺</span><span class="visually-hidden">Restart</span></button>
-      <button id="btn-sound" title="Sound on/off (PC speaker, Sound Blaster, AdLib, MIDI synth)" aria-pressed="true"><span aria-hidden="true">🔊</span><span class="visually-hidden">Sound</span></button>
-      <select id="midiout" aria-label="MIDI out" title="Where the MIDI output (MPU-401 at 330h) goes. Opening the list asks for access to MIDI devices.">
-        <option value="synth">MIDI: OPL2</option>
-        <option value="off">MIDI: off</option>
-      </select>
-      <select id="midiin" aria-label="MIDI in" title="MIDI input device for the program (MPU-401 at 330h)">
-        <option value="">MIDI in: none</option>
-      </select>
       <select id="speed" aria-label="Speed" title="CPU speed. Slow-mo slows down the whole machine, including video and timer.">
         <option value="slowmo">Slow-mo</option>
         <option value="2000">Slow</option>
@@ -94,12 +92,6 @@
         <option value="100000">Fast</option>
         <option value="500000">Turbo</option>
       </select>
-    </div>
-    <div class="bar io">
-      <input id="cmdline" name="cmdline" aria-label="Command line" placeholder="Command line" spellcheck="false" autocomplete="off" autocapitalize="off" title="Arguments for the program (in the PSP at 80h)">
-      <details id="stdinbox"><summary>Standard input</summary>
-        <textarea id="stdin" name="stdin" aria-label="Standard input" spellcheck="false" placeholder="Text the program reads as standard input, like prog &lt; file.txt. Empty: the keyboard."></textarea>
-      </details>
     </div>
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas></div>
     <div id="pad" aria-label="On-screen keys"></div>
@@ -187,6 +179,29 @@
     <button id="settings-close" title="Close (Esc)"><span aria-hidden="true">✕</span><span class="visually-hidden">Close settings</span></button>
   </div>
   <div class="settings-body">
+    <section id="set-project" aria-labelledby="set-project-title">
+      <h3 id="set-project-title">Project</h3>
+      <p class="hint" id="set-project-hint">Saved in <code>pasm.json</code> in the project.</p>
+      <div class="form">
+        <label for="set-main">Main file</label>
+        <select id="set-main" title="The file Run assembles"></select>
+        <span>Syntax</span>
+        <div class="choice-row" id="set-syntax" role="radiogroup" aria-label="Syntax">
+          <label><input type="radio" name="syntax" value="nasm"> NASM</label>
+          <label><input type="radio" name="syntax" value="fasm"> FASM</label>
+        </div>
+        <label for="set-args">Command line</label>
+        <input id="set-args" name="set-args" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Arguments for the program (in the PSP at 80h)">
+        <label for="set-stdin">Standard input</label>
+        <select id="set-stdin" title="A file the program reads as standard input, like prog &lt; file.txt"></select>
+        <label for="set-output">Output file</label>
+        <input id="set-output" name="set-output" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="e.g. GAME.COM (Run writes the program into the project)">
+        <span>Drives</span>
+        <div id="set-drives" class="drives"></div>
+      </div>
+      <label class="check" id="set-trust-row"><input type="checkbox" id="set-trust"> Programs may change the files in this folder
+        <small>Off: programs work on a copy; you apply or discard their changes.</small></label>
+    </section>
     <section aria-labelledby="set-device">
       <h3 id="set-device">This device</h3>
       <fieldset class="choice" id="theme-choice">
@@ -196,6 +211,19 @@
         <label><input type="radio" name="theme" value="light"> Light</label>
         <label><input type="radio" name="theme" value="blue"> Blue (DOS IDE)</label>
       </fieldset>
+      <div class="form">
+        <label for="set-font">Editor font</label>
+        <select id="set-font"><option value="13">Small</option><option value="14">Medium</option><option value="16">Large</option><option value="18">Extra large</option></select>
+        <label for="midiout">MIDI out</label>
+        <select id="midiout" title="Where the MIDI output (MPU-401 at 330h) goes. Opening the list asks for access to MIDI devices.">
+          <option value="synth">Built-in synth (OPL2)</option>
+          <option value="off">Off</option>
+        </select>
+        <label for="midiin">MIDI in</label>
+        <select id="midiin" title="MIDI input device for the program (MPU-401 at 330h)">
+          <option value="">None</option>
+        </select>
+      </div>
     </section>
   </div>
 </dialog>
