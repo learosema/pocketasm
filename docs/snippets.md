@@ -9,6 +9,7 @@
 | Hello, DOS | printing with INT 21h, ending a program |
 | Palette bars (mode 13h) | mode 13h, setting the DAC palette |
 | XOR texture with palette cycling | drawing in mode 13h, palette animation, the retrace |
+| Mode X: smooth scrolling | unchained VGA (320 × 240), the map mask, hardware scrolling with the CRTC start address |
 | Keyboard sprite (arrow keys) | keyboard input through port 60h, drawing and erasing |
 | PC speaker melody | PIT counter 2, port 61h, INT 15h/86h |
 | AdLib FM melody (OPL2) | programming the OPL2 at 388h |

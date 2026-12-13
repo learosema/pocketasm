@@ -26,10 +26,31 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
   8×8 fonts give 80 × 28 and 80 × 50 characters.
 - **Mode 13h** (320 × 200, 256 colours): write pixels to `A000:y*320+x`. INT 10h/0Ch and 0Dh also work. Text output
   (INT 10h and DOS) is drawn into the graphics screen with the 8×8 font, 40 × 25 characters.
+- **Unchained modes (Mode X, Mode Y, …):** set mode 13h, then switch chain-4 off (sequencer register 4) and change
+  the CRTC, as described in the usual Mode X articles. The VGA has 256 KB in 4 planes: pixel x is in plane `x & 3`.
+  Everything a program does with the VGA registers works as on the real card, see [VGA registers](#vga-registers):
+  320 × 200 with 4 pages (Mode Y), 320 × 240 (Mode X), 320 × 400, 360 wide and other tweaked modes, page flipping,
+  hardware scrolling, split screen, latch copies, write modes 0–3, read modes 0–1. The picture follows the CRTC
+  registers, and a new start address takes effect at the next vertical retrace, so page flips don't tear.
 - **Palette (DAC):** port `3C8h` = index to write, then three writes to `3C9h` (red, green, blue, 0–63 each); `3C7h` =
   index to read, then three reads from `3C9h`. `3C6h` is the pixel mask. INT 10h/10xxh sets and reads the palette too.
 - **Retrace:** port `3DAh` bit 3 is 1 during the vertical retrace (the last 10% of each of the 70 frames per second).
-  Wait for it to change the palette or the screen without flicker.
+  Wait for it to change the palette or the screen without flicker. Reading `3DAh` also resets the attribute
+  controller's index/data flip-flop.
+
+### VGA registers
+
+| Ports | Registers | Emulated |
+|-------|-----------|----------|
+| `3C4h` / `3C5h` | sequencer | `02h` map mask (which planes a write goes to), `03h` character map select (fonts), `04h` memory mode (bit 3 chain-4) |
+| `3CEh` / `3CFh` | graphics controller | `00h` set/reset, `01h` enable set/reset, `02h` colour compare, `03h` rotate and logical operation (AND, OR, XOR), `04h` read map select, `05h` write mode 0–3 and read mode 0–1, `06h` memory map, `07h` colour don't care, `08h` bit mask |
+| `3D4h` / `3D5h` | CRTC | `01h` horizontal display end (width), `07h`/`09h`/`12h` vertical display end, scan lines per row, double scan, `0Ah`/`0Bh` text cursor shape, `0Ch`/`0Dh` start address, `11h` bit 7 write protection of `00h`–`07h`, `13h` offset (line length), `14h` doubleword and `17h` byte addressing, `18h` line compare (split screen) |
+| `3C0h` / `3C1h` | attribute controller | index/data via the flip-flop; `13h` pel panning |
+| `3C2h` / `3CCh` | misc output | stored (write / read) |
+
+Writing a byte to the planes uses the latches (loaded by every read), so `mov al, [es:si]` / `mov [es:di], al` with
+write mode 1 (or bit mask 0) copies 4 pixels at once. Not emulated: the 16-colour planar modes (0Dh, 0Eh, 10h, 12h),
+CGA modes, the horizontal timing, and odd/even addressing in graphics modes.
 
 ## I/O ports
 
@@ -44,6 +65,7 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
 | `220h`–`22Fh` | Sound Blaster 2.0 DSP | `226h` reset, `22Ah` read, `22Ch` write / status, `22Eh` read status + IRQ acknowledge; `228h`/`229h` OPL2 |
 | `330h`, `331h` | MPU-401 MIDI (UART mode) | `330h` data, `331h` status (bit 6 = 0: ready, bit 7 = 0: data to read) / command (`FFh` reset, `3Fh` UART) |
 | `388h`, `389h` | OPL2 (AdLib) | `388h` register index / status, `389h` data |
+| `3C0h`–`3C5h`, `3CCh`–`3CFh`, `3D4h`/`3D5h` | VGA | see [VGA registers](#vga-registers) |
 | `3C6h`–`3C9h` | VGA DAC | see Video |
 | `3DAh` | VGA status | bit 3 = vertical retrace |
 

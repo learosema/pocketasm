@@ -65,8 +65,12 @@ void CPU::fault(const char *msg) {
 
 /* ------------------------------------------------------------ memory */
 
+uint8_t CPU::vgaRead(uint32_t a) const { return vga->read(a - 0xa0000); }
+void CPU::vgaWrite(uint32_t a, uint8_t v) { vga->write(a - 0xa0000, v); }
+
 uint32_t CPU::rw(int seg, uint32_t off) const {
   uint32_t o = off & 0xffff;
+  if (__builtin_expect(vgaPlanar, 0)) return rb(seg, o) | (rb(seg, o + 1) << 8);
   if (o < 0xffff) {
     uint32_t a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
     return a < 0xfffff ? mem[a] | (mem[a + 1] << 8) : mem[a] | (mem[0] << 8);
@@ -76,6 +80,7 @@ uint32_t CPU::rw(int seg, uint32_t off) const {
 
 void CPU::ww(int seg, uint32_t off, uint32_t v) {
   uint32_t o = off & 0xffff;
+  if (__builtin_expect(vgaPlanar, 0)) { wb(seg, o, v); wb(seg, o + 1, v >> 8); return; }
   if (o < 0xffff) {
     uint32_t a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
     if (a < 0xfffff) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
@@ -696,6 +701,26 @@ void CPU::stringOp(int op, int sz, int rep) {
   auto si = [&]() -> uint32_t { return w32 ? r[6] : r[6] & 0xffff; };
   auto di = [&]() -> uint32_t { return w32 ? r[7] : r[7] & 0xffff; };
   auto adv = [&](int n) { if (w32) r[n] += delta; else setReg(n, 2, r[n] + delta); };
+  // fast path: rep stos / rep movs with 16-bit addressing, outside the planar VGA window (fills, copies, mode 13h)
+  if (rep && !w32 && !vgaPlanar && (kind == STOS || kind == MOVS)) {
+    const uint32_t cx = r[1] & 0xffff;
+    if (!cx) return;
+    uint32_t di = r[7] & 0xffff, si = r[6] & 0xffff;
+    const uint32_t db = uint32_t(s[ES]) << 4, sb = uint32_t(s[srcSeg]) << 4, d = delta & 0xffff, v = getReg(0, sz);
+    uint8_t *const m = mem;
+    for (uint32_t n = cx; n; n--) {
+      uint8_t b[4];
+      for (int k = 0; k < sz; k++) b[k] = kind == STOS ? uint8_t(v >> (8 * k)) : m[(sb + ((si + k) & 0xffff)) & 0xfffff];
+      for (int k = 0; k < sz; k++) m[(db + ((di + k) & 0xffff)) & 0xfffff] = b[k];
+      di = (di + d) & 0xffff;
+      if (kind == MOVS) si = (si + d) & 0xffff;
+    }
+    setReg(7, 2, di);
+    if (kind == MOVS) setReg(6, 2, si);
+    setReg(1, 2, 0);
+    icount += cx;
+    return;
+  }
   for (;;) {
     if (rep && getCx() == 0) return;
     switch (kind) {

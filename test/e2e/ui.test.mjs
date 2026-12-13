@@ -209,6 +209,17 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.deepEqual(await cell(0, 0, 8, 16), Array(16).fill('########'));
       });
 
+      it('shows Mode X (320x240) and scrolls it with the start address', async () => {
+        await setSource(page, EXAMPLES.find((e) => e.id === 'modex').code);
+        await page.click('#btn-run');
+        await page.waitForFunction(() => document.querySelector('#screen').height === 240, null, { timeout: 10000 });
+        assert.equal(await page.evaluate(() => document.querySelector('#screen').width), 320);
+        const shot = () => page.evaluate(() => [...document.querySelector('#screen').getContext('2d').getImageData(0, 0, 8, 1).data].join());
+        const a = await shot();
+        await page.waitForFunction((a) => [...document.querySelector('#screen').getContext('2d').getImageData(0, 0, 8, 1).data].join() !== a, a, { timeout: 5000 });
+        await page.click('#btn-pause');
+      });
+
       it('shows INT 21h text in mode 13h', async () => {
         await runAndWait("org 100h\n  mov ax, 13h\n  int 10h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  xor ax, ax\n  int 16h\nmsg db 'A$'\n");
         assert.deepEqual(await page.evaluate(() => [document.querySelector('#screen').width, document.querySelector('#screen').height]), [320, 200]);

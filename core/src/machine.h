@@ -9,6 +9,7 @@
 #include "opl.h"
 #include "sb.h"
 #include "midisynth.h"
+#include "vga.h"
 
 namespace pa {
 
@@ -43,11 +44,14 @@ public:
   int32_t exitCode = 0;
   char stopReason[64] = {};
   uint32_t paletteVersion = 0;
-  // character generator RAM (plane 2 on a real VGA): 8 blocks of 256 glyphs × 32 bytes; block n at n × 8 KB
-  static constexpr uint32_t FONT_BLOCK = 0x2000;
-  uint8_t fontRam[8 * FONT_BLOCK];
-  uint32_t fontVersion = 0;  // increases when fontRam or the text geometry changes
-  uint8_t charMapSel = 0;    // sequencer register 3: which blocks attribute bit 3 selects (INT 10h AX=1103h)
+  Vga vga;                   // planes (plane 2 = the fonts of the text mode), sequencer, GC, CRTC, attribute controller
+  uint32_t fontVersion = 0;  // increases when the fonts or the text geometry change (see fontState())
+  uint32_t fontState() const { return fontVersion + vga.plane2Writes; }
+  // the 256-colour picture, rendered from the VGA memory and registers (Mode 13h, X, Y, ...): colour indices
+  static constexpr uint32_t FRAME_MAX = 400 * 600;
+  uint8_t frame[FRAME_MAX];
+  uint32_t frameW = 320, frameH = 200;
+  void renderFrame(bool live);
   uint32_t pelMask = 0xff;
   uint32_t loadSeg = 0x1000, loadBase = 0;
   uint8_t stopOnInt3 = 1;
@@ -143,6 +147,10 @@ private:
   uint32_t readGlyph(uint32_t col, uint32_t row);
   void scrollWindow(bool up, int lines, uint32_t fill, int top, int left, int bottom, int right);
   void int10Font(uint32_t al);
+  void vgaChain4(bool on);
+  void latchStart();
+  uint32_t startLatched = 0;   // CRTC start address as of the last vertical retrace (page flips take effect then)
+  double latchFrame = -1;      // the virtual frame whose retrace latched it
   bool events();
   bool canWake() const;
   void idleUntil(double limit);

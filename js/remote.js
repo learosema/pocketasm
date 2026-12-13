@@ -33,6 +33,7 @@ export class RemoteMachine {
     this.mem = new Uint8Array(MEM_SIZE);
     this.pal = new Uint8Array(768);
     this.fontRam = new Uint8Array(0x10000); this.fontVersion = 0; this.textRows = 25; this.charHeight = 16; this.charMapSel = 0;
+    this.cursorShape = 0x0d0e; this.frame = { width: 320, height: 200, pixels: new Uint8Array(64000) };
     this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
     this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = 0x1000; this.ticks = 0;
     this.output = '';
@@ -71,7 +72,8 @@ export class RemoteMachine {
       c.r.set(s.r); c.s.set(s.s);
       c.ip = s.ip; c.fl = s.fl; c.icount = s.icount; c.halted = s.halted; c.waiting = s.waiting; c.error = s.error;
       this.pal = s.pal;
-      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel']) this[k] = s[k];
+      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
+      if (s.frame) this.frame = s.frame;
       if (s.font) this.fontRam = s.font;
       if (s.out) { this.output += s.out; if (this.output.length > 65536) this.output = this.output.slice(-32768); }
       this.coreRunning = s.running;
@@ -179,8 +181,9 @@ export class RemoteMachine {
 
   /* ------------------------------------------------------------ rendering (from the mirrored state) */
 
-  size() { return this.mode === 0x13 ? { width: 320, height: 200 } : { width: 720, height: 400 }; }
+  size() { return this.mode === 0x13 ? { width: this.frame.width, height: this.frame.height } : { width: 720, height: 400 }; }
 
+  /** Draws the 256-colour picture (any size: 320x200, 320x240, 360x480 …) into `img` (ImageData of size()). */
   renderMode13(img) {
     const d = new Uint32Array(img.data.buffer);
     if (this.paletteVersion !== this.lastPalVersion || this.pal !== this.lastPal || !this.pal32) {
@@ -192,7 +195,7 @@ export class RemoteMachine {
       this.lastPalVersion = this.paletteVersion;
       this.lastPal = this.pal;
     }
-    const p = this.pal32, m = this.mem, mask = this.pelMask;
-    for (let i = 0; i < 64000; i++) d[i] = p[m[0xa0000 + i] & mask];
+    const p = this.pal32, px = this.frame.pixels, mask = this.pelMask, n = Math.min(px.length, d.length);
+    for (let i = 0; i < n; i++) d[i] = p[px[i] & mask];
   }
 }

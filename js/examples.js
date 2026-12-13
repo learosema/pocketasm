@@ -172,6 +172,111 @@ pal     times 256*3*2 db 0
 `,
   },
   {
+    id: 'modex',
+    name: 'Mode X: smooth scrolling',
+    file: 'modex.asm',
+    code: `; Mode X (320x240, unchained VGA): an 800-line picture in video memory, scrolled smoothly by moving
+; the CRTC start address on every vertical retrace. Any key quits.
+; Uses: sequencer map mask (3C4h), CRTC (3D4h), retrace status (3DAh).
+org 100h
+bits 16
+
+start:
+        mov     ax, 13h
+        int     10h
+        ; unchain: chain-4 off, byte addressing
+        mov     dx, 3C4h
+        mov     ax, 0604h
+        out     dx, ax
+        mov     dx, 3D4h
+        mov     ax, 0E317h
+        out     dx, ax
+        mov     ax, 0014h
+        out     dx, ax
+        ; 480 scan lines -> 240 rows (CRTC timing for 60 Hz)
+        mov     dx, 3C2h
+        mov     al, 0E3h
+        out     dx, al
+        mov     dx, 3D4h
+        mov     si, crtc
+        mov     cx, 9
+.crtc:  lodsw
+        out     dx, ax
+        loop    .crtc
+
+        ; draw 800 lines, one plane at a time: plane p holds the pixels x = 4 * i + p
+        mov     ax, 0A000h
+        mov     es, ax
+        xor     bp, bp                  ; plane
+.plane: mov     dx, 3C4h
+        mov     al, 2                   ; map mask
+        mov     ah, 1
+        mov     cx, bp
+        shl     ah, cl
+        out     dx, ax
+        xor     di, di
+        xor     bx, bx                  ; y
+.row:   xor     si, si                  ; i
+.col:   mov     ax, si
+        shl     ax, 2
+        add     ax, bp                  ; x
+        xor     ax, bx                  ; x xor y
+        shr     ax, 2
+        and     al, 63
+        add     al, 32                  ; the rainbow part of the default palette
+        stosb
+        inc     si
+        cmp     si, 80
+        jb      .col
+        inc     bx
+        cmp     bx, 800
+        jb      .row
+        inc     bp
+        cmp     bp, 4
+        jb      .plane
+
+        ; scroll: start address = y * 80, y bounces between 0 and 800 - 240
+        xor     bx, bx
+        mov     cx, 1                   ; direction
+.frame: mov     ax, bx
+        mov     dx, 80
+        mul     dx
+        mov     si, ax
+        mov     dx, 3D4h
+        mov     ax, si
+        mov     al, 0Ch                 ; AH = high byte of the start address, AL = index 0Ch
+        out     dx, ax
+        mov     ax, si
+        mov     ah, al                  ; AH = low byte, AL = index 0Dh
+        mov     al, 0Dh
+        out     dx, ax
+        ; wait for the start of the next retrace (the new start address takes effect then)
+        mov     dx, 3DAh
+.wend:  in      al, dx
+        test    al, 8
+        jnz     .wend
+.wbeg:  in      al, dx
+        test    al, 8
+        jz      .wbeg
+        add     bx, cx
+        cmp     bx, 800 - 240
+        jb      .keep
+        neg     cx
+        add     bx, cx
+.keep:  mov     ah, 1                   ; a key?
+        int     16h
+        jz      .frame
+        xor     ah, ah
+        int     16h
+        mov     ax, 3
+        int     10h
+        ret
+
+crtc:   dw      2C11h                   ; unprotect CRTC 0-7
+        dw      0D06h, 3E07h, 4109h, 0EA10h, 0AC11h, 0DF12h, 0E715h, 0616h
+`,
+  },
+  {
     id: 'sprite',
     name: 'Keyboard sprite (arrow keys)',
     file: 'sprite.asm',
