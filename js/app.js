@@ -347,11 +347,15 @@ const landingActions = {
 };
 
 async function showLanding() {
-  document.body.classList.add('landing');
-  $('landing').hidden = false;
-  $('proj-name').textContent = '';
-  await renderLanding({ actions: landingActions, examples: EXAMPLES, current: project?.id, onExample: (ex) => newBrowserProject(ex.name, exampleFiles(ex)) });
-  if (!project) status('Choose a project');
+  opening++;
+  try {
+    // render the list first, then show the screen (no flash of an empty list)
+    await renderLanding({ actions: landingActions, examples: EXAMPLES, current: project?.id, onExample: (ex) => newBrowserProject(ex.name, exampleFiles(ex)) });
+    document.body.classList.add('landing');
+    $('landing').hidden = false;
+    $('proj-name').textContent = '';
+    if (!project) status('Choose a project');
+  } finally { opening--; }
 }
 function hideLanding() { document.body.classList.remove('landing'); $('landing').hidden = true; }
 

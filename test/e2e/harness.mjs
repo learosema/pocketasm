@@ -50,6 +50,9 @@ export async function openApp(browser, url, { width = 1280, height = 900, noFSA 
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
+  // E2E_CPU_THROTTLE=4 runs the page 4x slower (like a slow CI machine), to find races
+  const slow = +process.env.E2E_CPU_THROTTLE || 0;
+  if (slow > 1) await (await ctx.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
   await page.goto(url);
   await ready(page);
   return page;

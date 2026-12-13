@@ -25,6 +25,7 @@ python3 -m http.server 8000      # then open http://localhost:8000
 |------|---------|
 | unit tests (Node 20+, `node:test`) | `npm test` |
 | browser tests (headless Chrome/Chromium; `CHROMIUM=/path/to/chrome`) | `npm install && npm run test:e2e` |
+| browser tests on a slowed-down CPU (finds races that only show on slow CI machines) | `E2E_CPU_THROTTLE=6 npm run test:e2e` |
 | rebuild the emulator core after changing `core/src/*.cpp` | `npm run build:core` (needs [emsdk](https://emscripten.org/docs/getting_started/downloads.html) in the version from `core/EMSDK_VERSION`, and CMake) |
 | check that the committed core is up to date | `npm run check:core` |
 | regenerate `docs/instructions.md` after changing the assembler | `npm run docs:instructions` |
