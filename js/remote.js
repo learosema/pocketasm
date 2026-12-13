@@ -127,6 +127,7 @@ export class RemoteMachine {
       await ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
       const node = new AudioWorkletNode(ctx, 'pc-speaker', { numberOfInputs: 0, outputChannelCount: [1] });
       node.connect(ctx.destination);
+      this._audioNode = node;
       const ch = new MessageChannel();
       node.port.postMessage({ port: ch.port2 }, [ch.port2]);
       this._post({ cmd: 'audio', port: ch.port1, rate: ctx.sampleRate }, [ch.port1]);
@@ -135,6 +136,15 @@ export class RemoteMachine {
       this._audioFailed = true;
       console.warn('No sound:', e.message);
     }
+  }
+
+  /** Playback statistics from the audio worklet: { underruns, queued } (for tests and diagnostics). */
+  audioStats() {
+    if (!this._audioNode) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this._audioNode.port.onmessage = (e) => resolve(e.data);
+      this._audioNode.port.postMessage({ stats: true });
+    });
   }
 
   get muted() { return !!this._muted; }

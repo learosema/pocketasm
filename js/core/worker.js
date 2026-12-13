@@ -20,6 +20,8 @@ let last = 0, lastSnap = 0, timer = 0;
 let outSent = 0;
 const free = []; // memory buffers the UI gave back
 let audioPort = null, muted = false, audioSent = 0; // PC speaker samples go straight to the AudioWorklet
+let lastSound = -1e9; // performance.now() of the last non-silent samples
+const SILENCE_HOLD_MS = 1000; // keep streaming (silence too) this long after the last sound, so short gaps don't drain the worklet
 
 const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (pause, keys) get through
 
@@ -56,7 +58,9 @@ function tick() {
     const n = Math.min(budget, chunk);
     res = m.run(Math.ceil(n));
     budget -= n;
-    if (res !== 'ok') break;
+    // 'wait' (a BIOS service waiting for a key or a delay) lets virtual time pass like 'ok': keep going, or the
+    // machine falls behind real time (and the sound runs dry)
+    if (res !== 'ok' && res !== 'wait') break;
     if (performance.now() - now > MAX_SLICE_MS) break; // too slow for real time: drop the rest
   }
   sendAudio();
@@ -73,7 +77,9 @@ function tick() {
 /** Passes the speaker samples of the last time slice to the AudioWorklet (not in slow motion, not when muted). */
 function sendAudio() {
   if (!audioPort || muted || frameDiv !== 1) { m.syncAudio(); return; }
-  const a = m.renderAudio();
+  const streaming = performance.now() - lastSound < SILENCE_HOLD_MS;
+  const a = m.renderAudio(streaming);
+  if (!m.audioSilent) lastSound = performance.now();
   if (!a) return;
   const copy = a.slice();
   audioSent += copy.length;
