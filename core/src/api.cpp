@@ -39,7 +39,7 @@ EXPORT(pa_bp_clear) void pa_bp_clear() { for (auto &b : M.bpMap) b = 0; M.bpCoun
 
 EXPORT(pa_get_ipf) double pa_get_ipf() { return M.ipf(); }
 EXPORT(pa_set_ipf) void pa_set_ipf(double v) { M.setIpf(v); }
-EXPORT(pa_get_ticks) double pa_get_ticks() { return M.ticks; }
+EXPORT(pa_get_ticks) double pa_get_ticks() { return M.ticks(); }
 EXPORT(pa_get_next_tick) double pa_get_next_tick() { return M.nextTick; }
 EXPORT(pa_get_mode) uint32_t pa_get_mode() { return M.mode; }
 EXPORT(pa_get_cursor) uint32_t pa_get_cursor() { return (M.cursorY << 8) | M.cursorX; }
@@ -70,3 +70,13 @@ EXPORT(pa_get_halted) int pa_get_halted() { return M.cpu.halted; }
 EXPORT(pa_set_halted) void pa_set_halted(int v) { M.cpu.halted = uint8_t(v != 0); }
 EXPORT(pa_get_waiting) int pa_get_waiting() { return M.cpu.waiting; }
 EXPORT(pa_get_has_error) int pa_get_has_error() { return M.cpu.hasError; }
+
+// PC speaker audio
+EXPORT(pa_audio_set_rate) void pa_audio_set_rate(double rate) { M.speaker.setRate(rate); M.syncAudio(); }
+EXPORT(pa_audio_buf) float *pa_audio_buf() { return M.speaker.buf; }
+static bool audioSilent = true;
+/** Renders the samples since the last call into pa_audio_buf(); returns their number (0 if no rate is set). */
+EXPORT(pa_audio_render) int pa_audio_render() { return M.renderAudio(audioSilent); }
+EXPORT(pa_audio_silent) int pa_audio_silent() { return audioSilent; }
+EXPORT(pa_audio_sync) void pa_audio_sync() { M.syncAudio(); }
+EXPORT(pa_pit_now) double pa_pit_now() { return M.pitNow(); }

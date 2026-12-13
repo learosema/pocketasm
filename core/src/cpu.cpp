@@ -53,7 +53,7 @@ void CPU::reset() {
   for (auto &x : r) x = 0;
   for (auto &x : s) x = 0;
   ip = 0; fl = 2; icount = 0;
-  halted = 0; waiting = 0; hasError = 0; error[0] = 0;
+  halted = 0; waiting = 0; hasError = 0; error[0] = 0; irqWindow = 0; shadow = 0; breakHit = 0;
 }
 
 void CPU::fault(const char *msg) {
@@ -284,6 +284,8 @@ void CPU::iret(int sz) {
 /* ------------------------------------------------------------ one instruction */
 
 void CPU::step() {
+  waiting = 0;
+  if (shadow) { shadow = 0; irqWindow = 1; }
   if (s[CS] == BIOS_SEG && ip >= BIOS_BASE) {
     // default interrupt handler stub: run the host-side handler, then IRET
     int n = int(ip - BIOS_BASE);
@@ -466,7 +468,7 @@ void CPU::exec() {
     case 0x9a: { uint32_t off = fetchImm(2), seg = fetch16(); push(s[CS], 2); push(ip, 2); s[CS] = uint16_t(seg); ip = off; return; }
     case 0x9b: return;
     case 0x9c: push(osz == 2 ? fl & 0xffff : fl & 0x00fcffffu, osz); return;
-    case 0x9d: { uint32_t f = pop(osz); fl = (osz == 2 ? (fl & 0xffff0000u) | (f & 0xffff) : f) | 2; return; }
+    case 0x9d: { uint32_t f = pop(osz); fl = (osz == 2 ? (fl & 0xffff0000u) | (f & 0xffff) : f) | 2; irqWindow = 1; return; }
     case 0x9e: fl = (fl & ~0xd5u) | ((r[0] >> 8) & 0xd5) | 2; return;
     case 0x9f: setReg(4, 1, (fl & 0xd5) | 2); return;
     case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
@@ -520,7 +522,7 @@ void CPU::exec() {
     case 0xcc: intr(3); breakHit = 1; return;
     case 0xcd: intr(int(fetch8())); return;
     case 0xce: if (fl & OF) intr(4); return;
-    case 0xcf: iret(osz); return;
+    case 0xcf: iret(osz); irqWindow = 1; return;
     case 0xd4: { // aam
       uint32_t b = fetch8();
       if (b == 0) { intr(0); return; }
@@ -565,7 +567,7 @@ void CPU::exec() {
     case 0xf8: fl &= ~CF; return;
     case 0xf9: fl |= CF; return;
     case 0xfa: fl &= ~IF; return;
-    case 0xfb: fl |= IF; return;
+    case 0xfb: if (!(fl & IF)) { fl |= IF; shadow = 1; } irqWindow = 1; return;
     case 0xfc: fl &= ~DF; return;
     case 0xfd: fl |= DF; return;
     case 0xfe: {

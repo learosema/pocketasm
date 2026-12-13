@@ -232,6 +232,72 @@ handler9:
 last_scan db 0
 old9    dd 0
 `),
+  S('beep', 'PC speaker: play a tone', 'sound speaker pit', `
+        ; frequency = 1193182 Hz / count
+        mov     al, 0B6h        ; PIT channel 2, low then high byte, mode 3 (square wave)
+        out     43h, al
+        mov     ax, 1193182 / 440 ; 440 Hz
+        out     42h, al
+        mov     al, ah
+        out     42h, al
+        in      al, 61h
+        or      al, 3           ; bit 0: timer 2 gate, bit 1: speaker on
+        out     61h, al
+`),
+  S('nosound', 'PC speaker: off', 'sound speaker', `
+        in      al, 61h
+        and     al, 0FCh        ; clear the gate and speaker bits
+        out     61h, al
+`),
+  S('pit-rate', 'Timer interrupt at 1000 Hz (PIT + INT 8)', 'timer pit interrupt irq', `
+        cli
+        mov     ax, 3508h       ; save the old INT 8 vector
+        int     21h
+        mov     word [old8], bx
+        mov     word [old8+2], es
+        mov     ax, 2508h       ; INT 8 -> timer
+        mov     dx, timer
+        int     21h
+        mov     al, 36h         ; PIT channel 0, low then high byte, mode 3
+        out     43h, al
+        mov     ax, 1193        ; 1193182 Hz / 1193 = 1000 Hz
+        out     40h, al
+        mov     al, ah
+        out     40h, al
+        sti
+        jmp     timer_done
+timer:
+        inc     word [cs:ms]    ; milliseconds since the start
+        push    ax
+        mov     al, 20h         ; EOI: without it, no further IRQs arrive
+        out     20h, al
+        pop     ax
+        iret
+ms      dw 0
+old8    dd 0
+timer_done:
+`),
+  S('pit-restore', 'Restore the 18.2 Hz timer and INT 8', 'timer pit interrupt', `
+        cli
+        mov     al, 36h         ; PIT channel 0, low then high byte, mode 3
+        out     43h, al
+        xor     al, al          ; count 0 = 65536: 18.2 Hz
+        out     40h, al
+        out     40h, al
+        push    ds
+        lds     dx, [old8]
+        mov     ax, 2508h
+        int     21h
+        pop     ds
+        sti
+`, ['old8']),
+  S('bda-ticks', 'Read the BIOS tick counter (0040:006C)', 'timing bios', `
+        push    es
+        mov     ax, 40h
+        mov     es, ax
+        mov     ax, [es:6Ch]    ; low word of the ticks since midnight (18.2 per second)
+        pop     es
+`),
   S('copy', 'Copy memory (rep movsw)', 'memory string', `
         ; ds:si -> es:di, cx words
         cld

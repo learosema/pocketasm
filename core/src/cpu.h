@@ -20,7 +20,10 @@ public:
   uint32_t ip = 0;
   uint32_t fl = 2;
   double icount = 0;
-  uint8_t halted = 0, waiting = 0, breakHit = 0, hasError = 0;
+  uint8_t halted = 0, breakHit = 0, hasError = 0;
+  uint8_t waiting = 0; // a BIOS/DOS service blocks: 1 = waiting for a key, 2 = timed wait (INT 15h/86h)
+  uint8_t irqWindow = 0; // set when interrupts may have become deliverable (sti, popf, iret, PIC/PIT writes)
+  uint8_t shadow = 0;    // sti: interrupts are recognized only after the next instruction (so `sti; hlt` can't miss one)
   char error[128] = {};
 
   uint8_t *mem = nullptr;

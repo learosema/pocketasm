@@ -54,6 +54,8 @@ class CPU {
   get halted() { return !!this.x.pa_get_halted(); }
   set halted(v) { this.x.pa_set_halted(v ? 1 : 0); }
   get waiting() { return !!this.x.pa_get_waiting(); }
+  /** A BIOS/DOS service waits for a key (not for a timed delay). */
+  get waitingForKey() { return this.x.pa_get_waiting() === 1; }
   get error() { return this.x.pa_get_has_error() ? cString(this.x.memory.buffer, this.x.pa_error()) : null; }
   get sp() { return this.r[4] & 0xffff; }
   set sp(v) { this.r[4] = (this.r[4] & 0xffff0000) | (v & 0xffff); }
@@ -122,6 +124,19 @@ export class Machine {
   stepOne() { const r = RESULTS[this.x.pa_step_one()]; this._drain(); return r; }
   /** Step over calls and interrupts. Returns 'running' if a subroutine was entered: run() then stops with 'until' after it. */
   stepOver(nextAddr) { const r = RESULTS[this.x.pa_step_over(nextAddr)]; this._drain(); return r; }
+
+  /* PC speaker audio: set the output sample rate, then call renderAudio() after running to get the new samples. */
+  set audioRate(v) { this.x.pa_audio_set_rate(v); }
+  /** The samples since the last call (a view into the core's buffer: copy it before running again), or null if silent. */
+  renderAudio() {
+    const n = this.x.pa_audio_render();
+    if (!n || this.x.pa_audio_silent()) return null;
+    return new Float32Array(this.x.memory.buffer, this.x.pa_audio_buf(), n);
+  }
+  /** Skip the samples not rendered yet (after a pause). */
+  syncAudio() { this.x.pa_audio_sync(); }
+  /** PIT time in PIT clocks (1.193182 MHz). */
+  get pitTime() { return this.x.pa_pit_now(); }
 
   get until() { return this.x.pa_until_active() ? true : null; }
   set until(v) { if (v) this.x.pa_set_until(v.cs, v.ip, v.sp); else this.x.pa_clear_until(); }

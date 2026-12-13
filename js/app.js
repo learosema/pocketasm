@@ -276,6 +276,7 @@ function handleStop(res) {
 }
 
 async function go() {
+  machine.enableAudio();
   if (!loaded && !(await start())) return;
   if (machine.exited || machine.cpu.error) { if (!(await start())) return; }
   setRunning(true);
@@ -302,7 +303,23 @@ $('btn-pause').addEventListener('click', async () => {
 });
 $('speed').addEventListener('change', () => { store.set('speed', $('speed').value); applySpeed(); });
 
+// sound (PC speaker): the audio output starts with the first run or step (browsers require a user gesture)
+function applySound(on) {
+  machine.muted = !on;
+  const b = $('btn-sound');
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  iconLabel(b, on ? '🔊' : '🔇', 'Sound');
+}
+applySound(store.get('sound', 'on') !== 'off');
+$('btn-sound').addEventListener('click', () => {
+  const on = machine.muted;
+  store.set('sound', on ? 'on' : 'off');
+  applySound(on);
+  if (on) machine.enableAudio();
+});
+
 async function stepInto() {
+  machine.enableAudio();
   if (!loaded && !(await start())) return;
   if (machine.exited || machine.cpu.error) return;
   await stopRun();

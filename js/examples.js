@@ -264,6 +264,71 @@ keys    times 128 db 0
 `,
   },
   {
+    id: 'music',
+    name: 'PC speaker melody',
+    file: 'music.asm',
+    code: `; PC speaker: play a melody. PIT channel 2 makes the tone, INT 15h/86h waits.
+org 100h
+bits 16
+
+start:
+        mov     dx, msg
+        mov     ah, 09h
+        int     21h
+        mov     si, melody
+.next:  lodsw                   ; ax = PIT count for the note (0 = end of the melody)
+        test    ax, ax
+        jz      .done
+        mov     bx, ax
+        lodsw                   ; ax = duration in milliseconds
+        push    ax
+        mov     al, 0B6h        ; PIT channel 2, low then high byte, mode 3 (square wave)
+        out     43h, al
+        mov     ax, bx          ; frequency = 1193182 Hz / count
+        out     42h, al
+        mov     al, ah
+        out     42h, al
+        in      al, 61h
+        or      al, 3           ; bit 0: timer 2 gate, bit 1: speaker on
+        out     61h, al
+        pop     cx
+        call    wait_ms
+        in      al, 61h
+        and     al, 0FCh        ; speaker off: a short gap between the notes
+        out     61h, al
+        mov     cx, 40
+        call    wait_ms
+        jmp     .next
+.done:  ret
+
+; in: cx = milliseconds
+wait_ms:
+        mov     ax, 1000
+        mul     cx              ; dx:ax = microseconds
+        mov     cx, dx
+        mov     dx, ax
+        mov     ah, 86h         ; BIOS: wait cx:dx microseconds
+        int     15h
+        ret
+
+msg     db 'Playing a melody on the PC speaker...', 13, 10, '$'
+
+; PIT counts (1193182 / frequency in Hz) and durations in ms
+C4 equ 1193182 / 262
+D4 equ 1193182 / 294
+E4 equ 1193182 / 330
+F4 equ 1193182 / 349
+G4 equ 1193182 / 392
+A4 equ 1193182 / 440
+melody  dw C4, 250, D4, 250, E4, 250, F4, 250, G4, 500, G4, 500
+        dw A4, 250, A4, 250, A4, 250, A4, 250, G4, 1000
+        dw A4, 250, A4, 250, A4, 250, A4, 250, G4, 1000
+        dw F4, 250, F4, 250, F4, 250, F4, 250, E4, 500, E4, 500
+        dw D4, 250, D4, 250, D4, 250, D4, 250, C4, 1000
+        dw 0
+`,
+  },
+  {
     id: 'qb-fill',
     name: 'QBasic routine: fill screen',
     file: 'qbfill.asm',

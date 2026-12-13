@@ -19,6 +19,7 @@ let running = false;
 let last = 0, lastSnap = 0, timer = 0;
 let outSent = 0;
 const free = []; // memory buffers the UI gave back
+let audioPort = null, muted = false, audioSent = 0; // PC speaker samples go straight to the AudioWorklet
 
 const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (pause, keys) get through
 
@@ -33,10 +34,10 @@ function snapshot() {
     type: 'snap',
     mem: buf,
     snap: {
-      r: [...c.r], s: [...c.s], ip: c.ip, fl: c.fl, icount: c.icount, halted: c.halted, waiting: c.waiting, error: c.error,
+      r: [...c.r], s: [...c.s], ip: c.ip, fl: c.fl, icount: c.icount, halted: c.halted, waiting: c.waitingForKey, error: c.error,
       mode: m.mode, cursorX: m.cursorX, cursorY: m.cursorY, paletteVersion: m.paletteVersion, pelMask: m.pelMask,
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
-      ipf: m.ipf, ticks: m.ticks, out, running,
+      ipf: m.ipf, ticks: m.ticks, out, running, audioSent,
     },
   }, [buf]);
   lastSnap = performance.now();
@@ -58,6 +59,7 @@ function tick() {
     if (res !== 'ok') break;
     if (performance.now() - now > MAX_SLICE_MS) break; // too slow for real time: drop the rest
   }
+  sendAudio();
   if (res !== 'ok' && res !== 'wait') {
     running = false;
     snapshot();
@@ -68,8 +70,19 @@ function tick() {
   timer = setTimeout(tick, 1);
 }
 
+/** Passes the speaker samples of the last time slice to the AudioWorklet (not in slow motion, not when muted). */
+function sendAudio() {
+  if (!audioPort || muted || frameDiv !== 1) { m.syncAudio(); return; }
+  const a = m.renderAudio();
+  if (!a) return;
+  const copy = a.slice();
+  audioSent += copy.length;
+  audioPort.postMessage(copy, [copy.buffer]);
+}
+
 function startRunning() {
   if (running) return;
+  m.syncAudio(); // no catching up on what "played" while paused
   running = true;
   last = performance.now();
   if (!timer) timer = setTimeout(tick, 0);
@@ -89,10 +102,12 @@ const COMMANDS = {
     if (r === 'running') startRunning();
     return r;
   },
+  audio({ port, rate }) { audioPort = port; m.audioRate = rate; },
+  mute({ on }) { muted = !!on; },
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
 };
 
-const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints']); // no snapshot needed afterwards
+const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute']); // no snapshot needed afterwards
 
 onmessage = (e) => {
   const msg = e.data;

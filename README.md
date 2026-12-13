@@ -7,11 +7,13 @@ the built `.wasm` is committed, so a plain checkout runs without any toolchain.
 ## Features
 
 - **Assembler (NASM or FASM syntax, switchable)** for 16-bit real mode plus the 386 register set (`eax`…, `66h`/`67h` prefixes, `movzx`, `movsx`, `shld`, `bswap`, …).
-- **Emulator** (C++ → WebAssembly, running in a Web Worker so the UI stays responsive at any speed) with 1 MiB of memory, text mode 03h and **VGA mode 13h** (320×200×256) including the **VGA DAC** (ports `3C6`–`3C9`, 6-bit palette), retrace status `3DA`, keyboard port `60h` and a 18.2 Hz timer.
-- **BIOS/DOS services:** INT 10h (video, palette), INT 16h (keyboard), INT 21h (basic DOS calls), INT 1Ah, INT 20h, and hookable INT 8/9/1Ch.
-- **Debugger:** breakpoints (tap a line number), step into, step over, continue, `int3`, registers with change highlighting, flags, stack view, memory view (starts at the entry point, e.g. `cs:0100`; also `ds:0`, `a000:0`, `es:di`, …) with the current instruction's bytes highlighted, current-line highlight. On phones, the Run tab shows the source lines around the current instruction.
+- **Emulator** (C++ → WebAssembly, running in a Web Worker so the UI stays responsive at any speed) with 1 MiB of memory, text mode 03h and **VGA mode 13h** (320×200×256) including the **VGA DAC** (ports `3C6`–`3C9`, 6-bit palette), retrace status `3DA`, keyboard port `60h`, an **8254 PIT** (ports `40h`–`43h`, all six modes, latch and read-back), an **8259 PIC** (`20h`/`21h`: masking, EOI, IRR/ISR) and the **PC speaker** (PIT channel 2 + port `61h`, also bit-banged PWM) with sound.
+- **BIOS/DOS services:** INT 10h (video, palette), INT 16h (keyboard), INT 21h (basic DOS calls), INT 1Ah (tick counter, RTC time/date), INT 15h/86h (wait), INT 20h.
+- **Interrupts:** the timer (IRQ 0) and the keyboard (IRQ 1) go through the PIC like on a real PC. The BIOS INT 8 handler counts ticks at `0040:006C`, calls INT 1Ch and sends the EOI, so programs can hook INT 8/9/1Ch and chain to the old vector. A handler that forgets the EOI (`mov al, 20h` / `out 20h, al`) blocks further IRQs, as on real hardware. While INT 16h waits for a key, timer interrupts keep running; `hlt` waits for the next interrupt.
+- **Debugger:** breakpoints (tap a line number), step into, step over, continue, `int3`, registers with change highlighting, flags, stack view, memory view (starts at the entry point, e.g. `cs:0100`; also `ds:0`, `a000:0`, `es:di`, …) with the current instruction's bytes highlighted, current-line highlight. Hardware interrupts that arrive during a step run invisibly to completion, so a step never lands in the BIOS timer handler. On phones, the Run tab shows the source lines around the current instruction.
 - **Keys (Turbo Debugger style):** F7 step into, F8 step over, F9 run / pause, F2 toggle breakpoint on the cursor line, Ctrl+F2 restart, Ctrl+Enter assemble and run. F11/F10 also step into/over.
 - **Speed:** Slow…Turbo set the CPU speed (instructions per video frame), so programs synced to the retrace or timer run at the same pace, like on a faster PC. *Slow-mo* slows down the whole machine to watch the code execute. The machine is paced by real time (70 virtual video frames per second), independent of the display's refresh rate.
+- **Sound:** the PC speaker plays through an AudioWorklet (the 🔊 button in the Run tab turns it off). Audio starts with the first run or step, as browsers require; Slow-mo is silent.
 - **Files:** Open / Save (Ctrl+O, Ctrl+S, Ctrl+Shift+S for save as). In Chromium-based browsers and the installed PWA, Save writes back to the opened file; elsewhere Open uploads and Save downloads. The installed PWA can open `.asm` files from the OS. The current source is also kept in localStorage and restored on the next start.
 - **Export:** listing, hex dump, QBasic `DATA` lines (hex or decimal) with a `CALL ABSOLUTE` loader, QBasic base85 string (4 bytes → 5 characters, alphabet `CHR$(35)`…`CHR$(119)`), C array, `db` lines, `.COM` / `.BIN` download.
 - **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export. Header lines such as `org 100h` are only inserted into an empty editor.
@@ -98,9 +100,9 @@ They start their own static server and are skipped when `playwright-core` or Chr
 ## Files
 
 `index.html`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`, and `js/`:
-`asm.js` + `nasm.js` (assembler), `editor.js`, `app.js`, `remote.js` (the UI's view of the emulator), `x86.js` (shared constants),
+`asm.js` + `nasm.js` (assembler), `editor.js`, `app.js`, `remote.js` (the UI's view of the emulator), `audio-worklet.js` (PC speaker output), `x86.js` (shared constants),
 `files.js`, `export.js`, `snippets.js`, `examples.js`, `cp437.js`.
 
-Emulator: `core/src/` (C++: `cpu.cpp`, `machine.cpp`, `api.cpp`, built with `core/CMakeLists.txt`) →
+Emulator: `core/src/` (C++: `cpu.cpp`, `machine.cpp`, `pit.cpp`, `pic.h`, `speaker.cpp`, `api.cpp`, built with `core/CMakeLists.txt`) →
 `js/core/pocketasm-core.wasm`, loaded by `js/core/machine.js` (a synchronous JS facade, also used by the Node tests) and run by `js/core/worker.js`.
 Bump `VERSION` in `sw.js` when you change files, so installed copies update.

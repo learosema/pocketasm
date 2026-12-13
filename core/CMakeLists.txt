@@ -19,7 +19,7 @@ if(NOT EMSCRIPTEN)
   message(FATAL_ERROR "Build the core with emscripten: emcmake cmake -S core -B build/core")
 endif()
 
-add_executable(pocketasm-core src/cpu.cpp src/machine.cpp src/api.cpp)
+add_executable(pocketasm-core src/cpu.cpp src/machine.cpp src/pit.cpp src/speaker.cpp src/api.cpp)
 set_target_properties(pocketasm-core PROPERTIES SUFFIX ".wasm")
 target_compile_options(pocketasm-core PRIVATE -O3 -flto -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter)
 target_link_options(pocketasm-core PRIVATE
