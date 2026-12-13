@@ -21,7 +21,9 @@ let outSent = 0;
 const free = []; // memory buffers the UI gave back
 let audioPort = null, muted = false, audioSent = 0; // PC speaker samples go straight to the AudioWorklet
 let lastSound = -1e9; // performance.now() of the last non-silent samples
-const SILENCE_HOLD_MS = 1000; // keep streaming (silence too) this long after the last sound, so short gaps don't drain the worklet
+const SILENCE_HOLD_MS = 1000;
+const MIDI_LATENCY_MS = 40; // external MIDI is sent this far ahead, so the bytes of a time slice keep their relative timing
+const PIT_HZ = 1193182; // keep streaming (silence too) this long after the last sound, so short gaps don't drain the worklet
 
 const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (pause, keys) get through
 
@@ -64,6 +66,7 @@ function tick() {
     if (performance.now() - now > MAX_SLICE_MS) break; // too slow for real time: drop the rest
   }
   sendAudio();
+  sendMidi();
   if (res !== 'ok' && res !== 'wait') {
     running = false;
     snapshot();
@@ -86,6 +89,47 @@ function sendAudio() {
   audioPort.postMessage(copy, [copy.buffer]);
 }
 
+/* MIDI out ('external' mode): split the byte stream into complete messages (Web MIDI rejects running status) */
+const midiParse = { status: 0, data: [], need: 0, sysex: null };
+function midiMessages(events, sliceEndPit) {
+  const out = [];
+  const base = performance.timeOrigin + performance.now() + MIDI_LATENCY_MS;
+  const at = (t) => base + (t - sliceEndPit) / PIT_HZ * 1000 * frameDiv;
+  const p = midiParse;
+  for (const { t, b } of events) {
+    if (b >= 0xf8) { out.push({ data: [b], at: at(t) }); continue; }          // realtime
+    if (p.sysex) {
+      if (b === 0xf7) { p.sysex.push(b); out.push({ data: p.sysex, at: at(t) }); p.sysex = null; continue; }
+      if (b < 0x80) { p.sysex.push(b); continue; }
+      p.sysex = null; // aborted by a status byte, which is handled below
+    }
+    if (b === 0xf0) { p.sysex = [b]; continue; }
+    if (b >= 0x80) {
+      p.status = b; p.data = [];
+      const hi = b & 0xf0;
+      p.need = b >= 0xf0 ? ({ 0xf1: 1, 0xf2: 2, 0xf3: 1 }[b] ?? 0) : (hi === 0xc0 || hi === 0xd0) ? 1 : 2;
+      if (p.need === 0) { out.push({ data: [b], at: at(t) }); if (b >= 0xf0) p.status = 0; }
+      continue;
+    }
+    if (!p.status) continue;
+    p.data.push(b);
+    if (p.data.length === p.need) {
+      out.push({ data: [p.status, ...p.data], at: at(t) });
+      p.data = [];
+      if (p.status >= 0xf0) p.status = 0; // system common messages don't set running status
+    }
+  }
+  return out;
+}
+
+function sendMidi() {
+  if (m.midiMode !== 'external') return;
+  const ev = m.takeMidiOut();
+  if (!ev.length) return;
+  const msgs = midiMessages(ev, m.pitTime);
+  if (msgs.length) postMessage({ type: 'midi', messages: msgs });
+}
+
 function startRunning() {
   if (running) return;
   m.syncAudio(); // no catching up on what "played" while paused
@@ -101,7 +145,7 @@ const COMMANDS = {
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
   go() { startRunning(); },
   pause() { running = false; m.until = null; },
-  step() { running = false; return m.stepOne(); },
+  step() { running = false; const r = m.stepOne(); sendMidi(); return r; },
   stepOver({ nextAddr }) {
     running = false;
     const r = m.stepOver(nextAddr);
@@ -110,10 +154,12 @@ const COMMANDS = {
   },
   audio({ port, rate }) { audioPort = port; m.audioRate = rate; },
   mute({ on }) { muted = !!on; },
+  midiMode({ mode }) { m.midiMode = mode; },
+  midiIn({ bytes }) { for (const b of bytes) m.midiIn(b); },
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
 };
 
-const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute']); // no snapshot needed afterwards
+const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn']); // no snapshot needed afterwards
 
 onmessage = (e) => {
   const msg = e.data;

@@ -1,10 +1,14 @@
-// machine.h - a tiny DOS-like PC: memory, VGA (text mode + mode 13h + DAC), keyboard, PIT, PIC, PC speaker,
-// BIOS/DOS services
+// machine.h - a tiny DOS-like PC: memory, VGA (text mode + mode 13h + DAC), keyboard, PIT, PIC, DMA, PC speaker,
+// Sound Blaster 2.0 (DSP + OPL2), MPU-401, BIOS/DOS services
 #pragma once
 #include "cpu.h"
 #include "pic.h"
 #include "pit.h"
 #include "speaker.h"
+#include "dma.h"
+#include "opl.h"
+#include "sb.h"
+#include "midisynth.h"
 
 namespace pa {
 
@@ -20,6 +24,18 @@ public:
   Pic pic;
   Pit pit;
   Speaker speaker;
+  Dma dma;
+  SbDsp sb;
+  Opl opl;          // AdLib / Sound Blaster FM at 388h (and 228h)
+  MidiSynth synth;  // the built-in General MIDI synth (its own OPL2)
+
+  // MIDI output: where bytes written to the MPU-401 (330h) or the DSP's MIDI commands go
+  enum MidiMode : uint8_t { MIDI_OFF = 0, MIDI_SYNTH = 1, MIDI_EXTERNAL = 2 };
+  uint8_t midiMode = MIDI_SYNTH;
+  static constexpr int MIDI_OUT_CAP = 4096;
+  double midiOutTime[MIDI_OUT_CAP];  // MIDI_EXTERNAL: bytes for the host (Web MIDI), with their PIT times
+  uint8_t midiOutByte[MIDI_OUT_CAP];
+  uint32_t midiOutLen = 0;
 
   uint32_t mode = 3;
   uint32_t cursorX = 0, cursorY = 0, textAttr = 7;
@@ -56,8 +72,15 @@ public:
 
   /** PIT time (in PIT clocks) now: `ipf` × 70 instructions are one second. */
   double pitNow() const { return pitBase + (cpu.icount - icountBase) * pitPerInstr(); }
-  int renderAudio(bool &silent) { return speaker.render(pitNow(), silent); }
-  void syncAudio() { speaker.sync(pitNow()); }
+  /* audio mixer: all sources render the same window [audioPos, now) */
+  static constexpr int AUDIO_BUF = 8192;
+  float audioBuf[AUDIO_BUF];
+  void setAudioRate(double rate);
+  int renderAudio(bool &silent);
+  void syncAudio();
+
+  void midiOut(double t, uint8_t b);
+  void midiIn(uint8_t b);
 
   uint32_t portIn(uint32_t p, int sz);
   void portOut(uint32_t p, int sz, uint32_t v);
@@ -78,6 +101,11 @@ private:
   uint32_t lastScan = 0, keyShift = 0;
   uint8_t untilOn = 0;
   uint32_t untilCs = 0, untilIp = 0, untilSp = 0;
+  double audioRate = 0, audioStep = 0, audioPos = 0;
+  // MPU-401 (UART mode only)
+  uint8_t mpuIn[256]; uint32_t mpuHead = 0, mpuLen = 0;
+  bool mpuUart = false;
+  void mpuPush(uint8_t b) { if (mpuLen < 256) { mpuIn[(mpuHead + mpuLen) & 255] = b; mpuLen++; } }
 
   double pitPerInstr() const { return PIT_HZ / (ipf_ * 70); }
   double icountAt(double pitTime) const { return icountBase + (pitTime - pitBase) / pitPerInstr(); }

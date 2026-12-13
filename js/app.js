@@ -10,6 +10,7 @@ import { EXAMPLES } from './examples.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
 import { openFile, saveFile, download, rememberHandle, recallHandle, hasFileSystemAccess } from './files.js';
+import { Midi, midiSupported } from './midi.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -229,6 +230,7 @@ async function start() {
 function stopRun() {
   const was = running;
   setRunning(false); cancelAnimationFrame(rafId); rafId = 0;
+  midi.panic(); // no hanging notes on an external MIDI device
   return was ? machine.pause() : Promise.resolve();
 }
 
@@ -263,6 +265,7 @@ machine.onStop = (res) => { if (running) handleStop(res); };
 
 function handleStop(res) {
   setRunning(false);
+  midi.panic();
   render(); updateDebug(true, true);
   const cpu = machine.cpu;
   switch (res) {
@@ -311,6 +314,32 @@ function applySound(on) {
   iconLabel(b, on ? '🔊' : '🔇', 'Sound');
 }
 applySound(store.get('sound', 'on') !== 'off');
+// MIDI: the device lists are filled (and access requested) only when the user opens a list, or a device was chosen before
+const midi = new Midi(machine);
+function fillMidiLists() {
+  const fill = (sel, fixed, ports, stored) => {
+    const cur = sel.value || stored;
+    sel.textContent = '';
+    for (const [v, t] of fixed) { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); }
+    for (const p of ports) { const o = document.createElement('option'); o.value = 'dev:' + p.id; o.textContent = (p.name || p.id) + (p.state === 'disconnected' ? ' (disconnected)' : ''); sel.append(o); }
+    if (cur.startsWith('dev:') && ![...sel.options].some((o) => o.value === cur)) { const o = document.createElement('option'); o.value = cur; o.textContent = 'Device not connected'; sel.append(o); }
+    sel.value = cur;
+  };
+  fill($('midiout'), [['synth', 'MIDI: OPL2'], ['off', 'MIDI: off']], midi.outputs(), store.get('midiout', 'synth'));
+  fill($('midiin'), [['', 'MIDI in: none']], midi.inputs(), store.get('midiin', ''));
+}
+midi.onDevices = fillMidiLists;
+midi.outChoice = store.get('midiout', 'synth');
+midi.inChoice = store.get('midiin', '');
+fillMidiLists();
+midi.apply();
+if (midi.outChoice.startsWith('dev:') || midi.inChoice.startsWith('dev:')) midi.request();
+if (!midiSupported()) { $('midiout').title += ' (MIDI devices are not supported in this browser.)'; $('midiin').disabled = true; }
+for (const id of ['midiout', 'midiin']) $(id).addEventListener('pointerdown', () => { midi.request(); }, { once: true });
+$('midiout').addEventListener('focus', () => { midi.request(); }, { once: true });
+$('midiout').addEventListener('change', () => { store.set('midiout', $('midiout').value); midi.setOutput($('midiout').value); });
+$('midiin').addEventListener('change', () => { store.set('midiin', $('midiin').value); midi.setInput($('midiin').value); });
+
 $('btn-sound').addEventListener('click', () => {
   const on = machine.muted;
   store.set('sound', on ? 'on' : 'off');
@@ -638,4 +667,4 @@ showTab('code');
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => { /* offline support is optional */ });
 }
-window.__pocketasm = { machine, editor, get result() { return result; }, runFresh, stepInto, stepOver };
+window.__pocketasm = { machine, editor, midi, get result() { return result; }, runFresh, stepInto, stepOver };

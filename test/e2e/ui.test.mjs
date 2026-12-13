@@ -322,4 +322,73 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
+  describe('MIDI (mocked Web MIDI device)', () => {
+    let page;
+    before(async () => {
+      page = await openApp(browser, server.url, {
+        init: () => {
+          // a fake MIDI output that records what it gets, and a fake input
+          window.__midiSent = [];
+          const output = { id: 'out1', name: 'Test Synth', state: 'connected', send: (data, ts) => window.__midiSent.push({ data: [...data], ts }) };
+          const input = { id: 'in1', name: 'Test Keyboard', state: 'connected', onmidimessage: null };
+          window.__midiInput = input;
+          navigator.requestMIDIAccess = async () => ({ outputs: new Map([['out1', output]]), inputs: new Map([['in1', input]]), onstatechange: null });
+        },
+      });
+    });
+    after(async () => { await page.context().close(); });
+
+    it('defaults to the built-in OPL2 synth and lists devices only after opening the list', async () => {
+      assert.equal(await page.inputValue('#midiout'), 'synth');
+      assert.equal(await app(page, (p) => p.machine.midiMode), 'synth');
+      assert.equal(await page.locator('#midiout option').count(), 2);
+      await page.dispatchEvent('#midiout', 'pointerdown');
+      await page.waitForFunction(() => document.querySelectorAll('#midiout option').length === 3);
+      assert.equal(await page.locator('#midiin option').count(), 2);
+    });
+
+    it('sends complete MIDI messages with timestamps to the chosen device', async () => {
+      await page.selectOption('#midiout', 'dev:out1');
+      assert.equal(await app(page, (p) => p.machine.midiMode), 'external');
+      assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.midiout')), 'dev:out1');
+      await setSource(page, EXAMPLES.find((e) => e.id === 'midi').code);
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__midiSent.filter((m) => m.data[0] === 0x90).length >= 3, null, { timeout: 5000 });
+      const sent = await page.evaluate(() => window.__midiSent);
+      assert.deepEqual(sent.find((m) => m.data[0] === 0xc0).data, [0xc0, 0]); // program change, as one message
+      const noteOn = sent.find((m) => m.data[0] === 0x90);
+      assert.deepEqual(noteOn.data, [0x90, 64, 100]);
+      assert.ok(noteOn.ts > 0, 'scheduled with a timestamp');
+      await page.click('#btn-pause');
+      // pausing sends "all notes off" on every channel
+      await page.waitForFunction(() => window.__midiSent.some((m) => m.data[0] === 0xbf && m.data[1] === 123));
+    });
+
+    it('passes MIDI input to the program', async () => {
+      await page.dispatchEvent('#midiin', 'pointerdown');
+      await page.selectOption('#midiin', 'dev:in1');
+      await setSource(page, `org 100h
+        mov     dx, 331h
+        mov     al, 3Fh
+        out     dx, al
+        dec     dx
+        in      al, dx
+.wait:  inc     dx
+        in      al, dx
+        dec     dx
+        test    al, 80h
+        jnz     .wait
+        in      al, dx
+        mov     bl, al
+        ret`);
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__midiInput.onmidimessage && window.__pocketasm.machine.coreRunning);
+      await page.waitForTimeout(200); // the program is polling the MPU-401 now
+      await page.evaluate(() => window.__midiInput.onmidimessage({ data: new Uint8Array([0x99]) }));
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.equal(await app(page, (p) => p.machine.cpu.r[3] & 0xff), 0x99);
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
 });

@@ -81,6 +81,8 @@ export class RemoteMachine {
       const p = this._pending.get(msg.id);
       this._pending.delete(msg.id);
       if (msg.error) p?.reject(new Error(msg.error)); else p?.resolve(msg.result);
+    } else if (msg.type === 'midi') {
+      this.onMidi?.(msg.messages);
     } else if (msg.type === 'stop') {
       this.onStop?.(msg.result);
     }
@@ -146,6 +148,12 @@ export class RemoteMachine {
       this._audioNode.port.postMessage({ stats: true });
     });
   }
+
+  /** MIDI out: 'synth' (built-in OPL2 General MIDI), 'external' (messages go to onMidi(messages)) or 'off'. */
+  get midiMode() { return this._midiMode || 'synth'; }
+  set midiMode(v) { this._midiMode = v; this._post({ cmd: 'midiMode', mode: v }); }
+  /** Bytes from a MIDI input device. */
+  midiIn(bytes) { this._post({ cmd: 'midiIn', bytes: [...bytes] }); }
 
   get muted() { return !!this._muted; }
   set muted(v) {
