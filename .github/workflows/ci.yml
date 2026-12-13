@@ -13,9 +13,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -30,12 +30,21 @@ jobs:
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           npm run check:core
 
-      - name: Install the reference tools for the differential tests
+      # Pinned: the differential tests compare encodings byte for byte, and newer releases encode some
+      # instructions differently (e.g. NASM 3 orders the 66h/67h prefixes the other way round).
+      - name: Install the reference tools for the differential tests (nasm 2.16.03, fasm 1.73.32, Unicorn 2.1.4)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nasm fasm
-          python3 -m venv "$RUNNER_TEMP/uc"
-          "$RUNNER_TEMP/uc/bin/pip" install unicorn
+          cd "$RUNNER_TEMP"
+          curl -fsSLO http://deb.debian.org/debian/pool/main/n/nasm/nasm_2.16.03-1_amd64.deb
+          curl -fsSLO http://deb.debian.org/debian/pool/main/f/fasm/fasm_1.73.32-1+b1_amd64.deb
+          sha256sum -c - <<'SUMS'
+          e5096e91356d643f54d46f3ede1d8d44e45c81a3995fb057c28ec51e3791818f  nasm_2.16.03-1_amd64.deb
+          cb59a3ec163cb67392cc8c63578a0422392b610e1f769181d7787f8b7838026b  fasm_1.73.32-1+b1_amd64.deb
+          SUMS
+          for d in nasm_*.deb fasm_*.deb; do dpkg -x "$d" tools; done
+          echo "$RUNNER_TEMP/tools/usr/bin" >> "$GITHUB_PATH"
+          python3 -m venv uc
+          uc/bin/pip install unicorn==2.1.4
 
       - run: npm ci
       - run: npm test
