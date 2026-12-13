@@ -1,0 +1,412 @@
+// DOS file I/O (INT 21h handle functions, directories, find first/next), standard input/output and the command line.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { Machine } from '../js/core/machine.js';
+import { ok } from './helpers.mjs';
+import { EXAMPLES } from '../js/examples.js';
+
+const enc = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+const dec = (u) => String.fromCharCode(...u);
+
+/** Assembles and runs `src` (FASM/NASM-compatible syntax) until it exits. */
+function dos(src, { setup, budget = 2_000_000, cmdline, syntax } = {}) {
+  const r = ok(src, syntax ? { syntax } : undefined);
+  const m = new Machine();
+  setup?.(m);
+  m.load(r.bytes, r.org, { cmdline });
+  const res = m.run(budget);
+  const at = (name) => (m.loadSeg << 4) + r.symbols.get(name).v;
+  const word = (name) => m.mem[at(name)] | (m.mem[at(name) + 1] << 8);
+  const bytes = (name, n) => m.mem.slice(at(name), at(name) + n);
+  return { m, r, res, word, bytes, at };
+}
+const file = (m, path) => { const d = m.dos.readFile('C', path); return d && dec(d); };
+
+describe('DOS files', () => {
+  it('creates, writes and closes a file', () => {
+    const { m, res, word } = dos(`org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, fname
+  int 21h
+  jc fail
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 5
+  mov dx, text
+  int 21h
+  mov [written], ax
+  mov ah, 3Eh
+  int 21h
+fail:
+  ret
+fname db 'C:\\HELLO.TXT', 0
+text db 'Hello'
+written dw 0`);
+    assert.equal(res, 'exit');
+    assert.equal(word('written'), 5);
+    assert.equal(file(m, 'HELLO.TXT'), 'Hello');
+  });
+
+  it('opens and reads a file, then reads 0 bytes at the end', () => {
+    const { word, bytes } = dos(`org 100h
+  mov ax, 3D00h
+  mov dx, fname
+  int 21h
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 100
+  mov dx, buf
+  int 21h
+  mov [n1], ax
+  mov ah, 3Fh
+  mov cx, 100
+  mov dx, buf2
+  int 21h
+  mov [n2], ax
+  ret
+fname db 'data.txt', 0
+n1 dw 0
+n2 dw 0
+buf2 rb 4
+buf rb 100`, { setup: (m) => m.dos.writeFile('C', 'DATA.TXT', enc('some data')) });
+    assert.equal(word('n1'), 9);
+    assert.equal(dec(bytes('buf', 9)), 'some data');
+    assert.equal(word('n2'), 0);
+  });
+
+  it('reports "file not found" (CF, AX=2) and "invalid handle" (AX=6)', () => {
+    const { word } = dos(`org 100h
+  mov ax, 3D00h
+  mov dx, fname
+  int 21h
+  sbb cx, cx
+  mov [cf1], cx
+  mov [err1], ax
+  mov ah, 3Eh
+  mov bx, 17
+  int 21h
+  mov [err2], ax
+  ret
+fname db 'NOPE.TXT', 0
+cf1 dw 0
+err1 dw 0
+err2 dw 0`);
+    assert.equal(word('cf1'), 0xffff);
+    assert.equal(word('err1'), 2);
+    assert.equal(word('err2'), 6);
+  });
+
+  it('seeks from the end and from the current position, and appends', () => {
+    const { m, word } = dos(`org 100h
+  mov ax, 3D02h
+  mov dx, fname
+  int 21h
+  mov bx, ax
+  mov ax, 4202h
+  xor cx, cx
+  xor dx, dx
+  int 21h
+  mov [size], ax
+  mov ah, 40h
+  mov cx, 3
+  mov dx, more
+  int 21h
+  mov ax, 4201h
+  mov cx, 0FFFFh
+  mov dx, -2
+  int 21h
+  mov [pos], ax
+  mov ah, 3Eh
+  int 21h
+  ret
+fname db 'LOG.TXT', 0
+more db '!!!'
+size dw 0
+pos dw 0`, { setup: (m) => m.dos.writeFile('C', 'LOG.TXT', enc('abcdef')) });
+    assert.equal(word('size'), 6);
+    assert.equal(word('pos'), 7);
+    assert.equal(file(m, 'LOG.TXT'), 'abcdef!!!');
+  });
+
+  it('truncates a file with a zero-length write', () => {
+    const { m } = dos(`org 100h
+  mov ax, 3D01h
+  mov dx, fname
+  int 21h
+  mov bx, ax
+  mov ax, 4200h
+  xor cx, cx
+  mov dx, 3
+  int 21h
+  mov ah, 40h
+  xor cx, cx
+  int 21h
+  ret
+fname db 'T.TXT', 0`, { setup: (m) => m.dos.writeFile('C', 'T.TXT', enc('123456')) });
+    assert.equal(file(m, 'T.TXT'), '123');
+  });
+
+  it('deletes and renames files', () => {
+    const { m } = dos(`org 100h
+  mov ah, 41h
+  mov dx, gone
+  int 21h
+  mov ah, 56h
+  mov dx, old
+  mov di, new
+  int 21h
+  ret
+gone db 'GONE.TXT', 0
+old db 'OLD.TXT', 0
+new db 'NEW.TXT', 0`, { setup: (m) => { m.dos.writeFile('C', 'GONE.TXT', enc('x')); m.dos.writeFile('C', 'OLD.TXT', enc('y')); } });
+    assert.equal(file(m, 'GONE.TXT'), null);
+    assert.equal(file(m, 'OLD.TXT'), null);
+    assert.equal(file(m, 'NEW.TXT'), 'y');
+  });
+
+  it('makes directories, changes into them and reports the current directory', () => {
+    const { m, word, bytes } = dos(`org 100h
+  mov ah, 39h
+  mov dx, dir
+  int 21h
+  mov ah, 3Bh
+  mov dx, dir
+  int 21h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, fname
+  int 21h
+  mov bx, ax
+  mov ah, 3Eh
+  int 21h
+  mov ah, 47h
+  xor dl, dl
+  mov si, curdir
+  int 21h
+  mov ah, 3Bh
+  mov dx, root
+  int 21h
+  mov ah, 3Ah
+  mov dx, dir
+  int 21h
+  mov [rmerr], ax
+  ret
+dir db 'GAMES', 0
+fname db 'SCORES.DAT', 0
+root db '\\', 0
+rmerr dw 0
+curdir rb 64`);
+    assert.ok(m.dos.drives.C.dirs.has('GAMES'));
+    assert.equal(file(m, 'GAMES\\SCORES.DAT'), '');
+    assert.equal(dec(bytes('curdir', 6)), 'GAMES\0');
+    assert.equal(word('rmerr'), 5, 'a directory with files cannot be removed');
+  });
+
+  it('lists files with find first / find next and wildcards', () => {
+    const { word, bytes } = dos(`org 100h
+  mov ah, 1Ah
+  mov dx, dta
+  int 21h
+  mov di, names
+  mov ah, 4Eh
+  xor cx, cx
+  mov dx, pattern
+@@:
+  int 21h
+  jc done
+  mov si, dta + 1Eh
+.copy:
+  lodsb
+  stosb
+  test al, al
+  jnz .copy
+  inc word [count]
+  mov ah, 4Fh
+  jmp @b
+done:
+  mov [err], ax
+  ret
+pattern db '*.TXT', 0
+count dw 0
+err dw 0
+dta rb 43
+names rb 64`, { setup: (m) => { for (const n of ['B.TXT', 'A.TXT', 'C.DAT', 'NOEXT']) m.dos.writeFile('C', n, enc('x')); } });
+    assert.equal(word('count'), 2);
+    assert.equal(dec(bytes('names', 12)), 'A.TXT\0B.TXT\0');
+    assert.equal(word('err'), 0x12);
+  });
+
+  it('writes to the console with handle 1, and to a file after redirecting handle 1 (46h)', () => {
+    const { m } = dos(`org 100h
+  mov ah, 40h
+  mov bx, 1
+  mov cx, 7
+  mov dx, msg
+  int 21h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, fname
+  int 21h
+  mov bx, ax
+  mov ah, 46h
+  mov cx, 1
+  int 21h
+  mov ah, 40h
+  mov bx, 1
+  mov cx, 7
+  mov dx, msg2
+  int 21h
+  ret
+msg db 'screen', 10
+msg2 db 'a file', 10
+fname db 'OUT.TXT', 0`);
+    assert.equal(m.output, 'screen\n');
+    assert.equal(file(m, 'OUT.TXT'), 'a file\n');
+  });
+
+  it('knows the NUL and CON devices and tells devices from files (IOCTL 4400h)', () => {
+    const { m, word } = dos(`org 100h
+  mov ax, 3D01h
+  mov dx, nul
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 4
+  mov dx, nul
+  int 21h
+  mov [nulw], ax
+  mov ax, 4400h
+  xor bx, bx
+  int 21h
+  mov [info0], dx
+  mov ax, 3D01h
+  mov dx, con
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 2
+  mov dx, hi
+  int 21h
+  ret
+nul db 'NUL', 0
+con db 'CON', 0
+hi db 'hi'
+nulw dw 0
+info0 dw 0`);
+    assert.equal(word('nulw'), 4);
+    assert.ok(word('info0') & 0x80, 'stdin is a device');
+    assert.equal(m.output, 'hi');
+  });
+
+  it('creates with extended open (6Ch) and reports the action', () => {
+    const { m, word } = dos(`org 100h
+  mov ax, 6C00h
+  mov bx, 2
+  xor cx, cx
+  mov dx, 11h            ; open if it exists, else create
+  mov si, fname
+  int 21h
+  mov [action], cx
+  ret
+fname db 'NEW.DAT', 0
+action dw 0`);
+    assert.equal(word('action'), 2);
+    assert.equal(file(m, 'NEW.DAT'), '');
+  });
+});
+
+describe('standard input and the command line', () => {
+  it('reads standard input from a buffer (like prog < file), then reports end of file', () => {
+    const { word, bytes } = dos(`org 100h
+  mov ah, 3Fh
+  xor bx, bx
+  mov cx, 100
+  mov dx, buf
+  int 21h
+  mov [n1], ax
+  mov ah, 3Fh
+  int 21h
+  mov [n2], ax
+  ret
+n1 dw 0
+n2 dw 0
+buf rb 100`, { setup: (m) => m.setStdin('abc\r\nxyz') });
+    assert.equal(word('n1'), 8);
+    assert.equal(dec(bytes('buf', 8)), 'abc\r\nxyz');
+    assert.equal(word('n2'), 0);
+  });
+
+  it('reads a line with INT 21h/0Ah from redirected input', () => {
+    const { bytes } = dos(`org 100h
+  mov ah, 0Ah
+  mov dx, buf
+  int 21h
+  ret
+buf db 20, 0
+    rb 21`, { setup: (m) => m.setStdin('hello\r\nnext') });
+    assert.deepEqual([...bytes('buf', 8)], [20, 5, ...enc('hello'), 13]);
+  });
+
+  it('edits a line typed on the keyboard (INT 21h/0Ah, with Backspace and echo)', () => {
+    const r = ok(`org 100h
+  mov ah, 0Ah
+  mov dx, buf
+  int 21h
+  ret
+buf db 10, 0
+    rb 11`);
+    const m = new Machine();
+    m.load(r.bytes, r.org);
+    assert.equal(m.run(100000), 'wait');
+    for (const [code, key] of [['KeyH', 'h'], ['KeyX', 'x'], ['Backspace', 'Backspace'], ['KeyI', 'i'], ['Enter', 'Enter']]) m.key(code, key, true);
+    assert.equal(m.run(100000), 'exit');
+    const at = (m.loadSeg << 4) + r.symbols.get('buf').v;
+    assert.deepEqual([...m.mem.slice(at, at + 5)], [10, 2, ...enc('hi'), 13]);
+    assert.equal(m.output, 'hx\b \bi\r');
+  });
+
+  it('reads a keyboard line ending in CR LF from handle 0', () => {
+    const r = ok(`org 100h
+  mov ah, 3Fh
+  xor bx, bx
+  mov cx, 80
+  mov dx, buf
+  int 21h
+  mov [n], ax
+  ret
+n dw 0
+buf rb 80`);
+    const m = new Machine();
+    m.load(r.bytes, r.org);
+    m.run(100000);
+    for (const [code, key] of [['KeyO', 'o'], ['KeyK', 'k'], ['Enter', 'Enter']]) m.key(code, key, true);
+    assert.equal(m.run(100000), 'exit');
+    const at = (m.loadSeg << 4) + r.symbols.get('n').v;
+    assert.equal(m.mem[at], 4);
+    assert.equal(dec(m.mem.slice(at + 2, at + 6)), 'ok\r\n');
+  });
+
+  it('puts the command line into the PSP', () => {
+    const { m } = dos('org 100h\n  ret', { cmdline: 'input.txt /v' });
+    const psp = m.loadSeg << 4;
+    assert.equal(m.mem[psp + 0x80], 13);
+    assert.equal(dec(m.mem.slice(psp + 0x81, psp + 0x81 + 14)), ' input.txt /v\r');
+  });
+});
+
+describe('file examples', () => {
+  const example = (id) => EXAMPLES.find((e) => e.id === id).code;
+  it('writes, reads and lists files', () => {
+    const { m, res } = dos(example('files'), { syntax: 'nasm', setup: (mm) => mm.dos.writeFile('C', 'OTHER.DAT', enc('x')) });
+    assert.equal(res, 'exit');
+    assert.equal(file(m, 'HELLO.TXT'), 'Hello from a DOS program!\r\nThis file is on drive C:.\r\n');
+    assert.match(m.output, /Read back:\r\nHello from a DOS program!/);
+    assert.match(m.output, /Files on C:\r\nHELLO\.TXT\r\nOTHER\.DAT\r\n$/);
+  });
+  it('converts standard input to upper case', () => {
+    const { m, res } = dos(example('upper'), { syntax: 'nasm', setup: (mm) => mm.setStdin('Hello, World!\r\nline 2') });
+    assert.equal(res, 'exit');
+    assert.equal(m.output, 'HELLO, WORLD!\r\nLINE 2');
+  });
+});

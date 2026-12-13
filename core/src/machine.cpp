@@ -6,6 +6,10 @@
 
 // The host's local date and time: year, month (1-12), day, weekday (0 = Sunday), hours, minutes, seconds, milliseconds.
 extern "C" __attribute__((import_module("env"), import_name("host_time"))) void host_time(int32_t *out);
+// DOS file, directory and handle functions (INT 21h), implemented by the host (js/core/dosfs.js). The host reads and
+// writes the registers and memory directly. Returns 1 = done, 0 = unsupported function, 0x100 + n = do the I/O on
+// device n (0 stdin, 1 stdout, 2 stderr, 3 aux, 4 prn) here.
+extern "C" __attribute__((import_module("env"), import_name("host_dos"))) int32_t host_dos(int32_t ah);
 
 namespace pa {
 
@@ -127,6 +131,8 @@ void Machine::reset() {
   opl.reset();
   synth.reset();
   mpuHead = mpuLen = 0; mpuUart = false;
+  stdinPos = 0;
+  editLen = 0; editing = false; conLen = conPos = 0;
   midiOutLen = 0;
   audioPos = 0;
 }
@@ -520,25 +526,36 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
   uint32_t *r = cpu.r;
   switch (ah) {
     case 0x00: stop("Program terminated (INT 21h/00h)"); break;
-    case 0x01: case 0x07: case 0x08: {
-      if (!keyLen) { cpu.waiting = 1; return false; }
-      uint32_t k = keyPop();
-      cpu.setReg(0, 1, k & 0xff);
-      if (ah == 1) putChar(k & 0xff);
+    case 0x01: case 0x07: case 0x08: { // character input (from stdin: redirected or the keyboard)
+      uint32_t k;
+      if (stdinRedirected) { uint8_t c; k = stdinGet(c) ? c : 0x1a; }
+      else {
+        if (!keyLen) { cpu.waiting = 1; return false; }
+        k = keyPop() & 0xff;
+      }
+      cpu.setReg(0, 1, k);
+      if (ah == 1) dosChar(k);
       break;
     }
     case 0x02: dosChar(r[2] & 0xff); break;
     case 0x06: {
       uint32_t dl = r[2] & 0xff;
       if (dl == 0xff) {
-        if (keyLen) { cpu.setReg(0, 1, keyPop() & 0xff); cpu.setStackedFlags(ZF, 0); }
+        uint8_t c;
+        if (stdinRedirected ? stdinGet(c) : keyLen > 0) { cpu.setReg(0, 1, stdinRedirected ? c : keyPop() & 0xff); cpu.setStackedFlags(ZF, 0); }
         else { cpu.setReg(0, 1, 0); cpu.setStackedFlags(ZF, ZF); }
       } else dosChar(dl);
       break;
     }
     case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 65536; i++) { uint32_t c = cpu.rb(DS, p++); if (c == 0x24) break; dosChar(c); } break; }
-    case 0x0b: cpu.setReg(0, 1, keyLen ? 0xff : 0); break;
-    case 0x0c: cpu.setReg(0, 1, 0); break;
+    case 0x0a: return bufferedInput();
+    case 0x0b: cpu.setReg(0, 1, (stdinRedirected ? stdinPos < stdinLen : keyLen > 0) ? 0xff : 0); break;
+    case 0x0c: // flush the keyboard buffer, then run input function AL
+      if (!stdinRedirected) keyLen = 0;
+      if (al == 0x01 || al == 0x06 || al == 0x07 || al == 0x08 || al == 0x0a) { cpu.setReg(0, 2, (al << 8) | (r[2] & 0xff)); return int21(al, r[2] & 0xff); }
+      cpu.setReg(0, 1, 0);
+      break;
+    case 0x51: case 0x62: cpu.setReg(3, 2, loadSeg); break; // PSP segment
     case 0x25: { uint32_t a = al * 4; mem[a] = r[2] & 0xff; mem[a + 1] = (r[2] >> 8) & 0xff; mem[a + 2] = cpu.s[DS] & 0xff; mem[a + 3] = cpu.s[DS] >> 8; break; }
     case 0x35: { uint32_t a = al * 4; cpu.setReg(3, 2, mem[a] | (mem[a + 1] << 8)); cpu.s[ES] = uint16_t(mem[a + 2] | (mem[a + 3] << 8)); break; }
     case 0x2c: { int32_t t[8]; host_time(t); cpu.setReg(1, 2, uint32_t((t[4] << 8) | t[5])); cpu.setReg(2, 2, uint32_t((t[6] << 8) | (t[7] / 10))); break; }
@@ -552,8 +569,82 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
       break;
     }
     case 0x48: case 0x49: case 0x4a: cpu.setStackedFlags(CF, 0); break;
-    default: cpu.setStackedFlags(CF, CF); cpu.setReg(0, 2, 1); break; // unsupported function
+    default: {
+      const int32_t res = host_dos(int32_t(ah));
+      if (res >= 0x100) return deviceIo(ah, res - 0x100);
+      if (res == 0) { cpu.setStackedFlags(CF, CF); cpu.setReg(0, 2, 1); } // unsupported function
+      break;
+    }
   }
+  return true;
+}
+
+/**
+ * Line editing for console input: typed characters are echoed, Backspace removes one, Enter ends the line.
+ * Returns the line's length when Enter was pressed, or -1 while the line is still being typed (the caller blocks).
+ */
+int Machine::lineEdit(uint32_t max) {
+  if (!editing) { editing = true; editLen = 0; }
+  while (keyLen) {
+    const uint32_t c = keyPop() & 0xff;
+    if (c == 13) { editing = false; return int(editLen); }
+    if (c == 8) { if (editLen) { editLen--; dosChar(8); dosChar(' '); dosChar(8); } continue; }
+    if (c == 0 || c == 27) continue;
+    if (editLen < max && editLen < sizeof editBuf) { editBuf[editLen++] = uint8_t(c); dosChar(c); }
+  }
+  cpu.waiting = 1;
+  return -1;
+}
+
+/** INT 21h/0Ah: buffered input into DS:DX ([max][count][characters ... CR]). */
+bool Machine::bufferedInput() {
+  const uint32_t buf = cpu.r[2] & 0xffff;
+  const uint32_t max = cpu.rb(DS, buf);
+  if (!max) return true;
+  uint32_t n = 0;
+  if (stdinRedirected) {
+    uint8_t c = 0;
+    while (n < max - 1 && stdinGet(c) && c != 13) { if (c == 10) continue; cpu.wb(DS, buf + 2 + n++, c); }
+    if (c == 13 && stdinPos < stdinLen && stdinBuf[stdinPos] == 10) stdinPos++;
+  } else {
+    const int len = lineEdit(max - 1);
+    if (len < 0) return false;
+    for (int i = 0; i < len; i++) cpu.wb(DS, buf + 2 + i, editBuf[i]);
+    n = uint32_t(len);
+    dosChar(13);
+  }
+  cpu.wb(DS, buf + 1, n);
+  cpu.wb(DS, buf + 2 + n, 13);
+  return true;
+}
+
+/** INT 21h/3Fh (read) and 40h (write) on a character device: the console, or AUX/PRN (nothing there). */
+bool Machine::deviceIo(uint32_t ah, int dev) {
+  const uint32_t cnt = cpu.r[1] & 0xffff, buf = cpu.r[2] & 0xffff;
+  if (ah == 0x40) {
+    if (dev <= 2) for (uint32_t i = 0; i < cnt; i++) dosChar(cpu.rb(DS, buf + i));
+    cpu.setReg(0, 2, cnt);
+  } else if (ah == 0x3f) {
+    uint32_t n = 0;
+    if (dev <= 2) {
+      if (stdinRedirected) {
+        uint8_t c;
+        while (n < cnt && stdinGet(c)) cpu.wb(DS, buf + n++, c);
+      } else {
+        if (conPos >= conLen) { // read a new line from the keyboard
+          const int len = lineEdit(126);
+          if (len < 0) return false;
+          std::memcpy(conLine, editBuf, uint32_t(len));
+          conLine[len] = 13; conLine[len + 1] = 10;
+          conLen = uint32_t(len) + 2; conPos = 0;
+          dosChar(13); dosChar(10);
+        }
+        while (n < cnt && conPos < conLen) cpu.wb(DS, buf + n++, conLine[conPos++]);
+      }
+    }
+    cpu.setReg(0, 2, n);
+  }
+  cpu.setStackedFlags(CF, 0);
   return true;
 }
 

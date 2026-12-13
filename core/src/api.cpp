@@ -88,3 +88,13 @@ EXPORT(pa_midi_out_len) uint32_t pa_midi_out_len() { return M.midiOutLen; }
 EXPORT(pa_midi_out_bytes) uint8_t *pa_midi_out_bytes() { return M.midiOutByte; }
 EXPORT(pa_midi_out_times) double *pa_midi_out_times() { return M.midiOutTime; }
 EXPORT(pa_midi_out_clear) void pa_midi_out_clear() { M.midiOutLen = 0; }
+
+// DOS (for js/core/dosfs.js)
+EXPORT(pa_set_cf) void pa_set_cf(int on) { M.cpu.setStackedFlags(CF, on ? CF : 0); }
+EXPORT(pa_stdin_buf) uint8_t *pa_stdin_buf() { return M.stdinBuf; }
+/** len < 0: standard input is the keyboard; otherwise the first len bytes of pa_stdin_buf() (read from the start). */
+EXPORT(pa_stdin_set) void pa_stdin_set(int len) {
+  M.stdinRedirected = len >= 0;
+  M.stdinLen = len < 0 ? 0 : (uint32_t(len) > Machine::STDIN_CAP ? Machine::STDIN_CAP : uint32_t(len));
+  M.stdinPos = 0;
+}

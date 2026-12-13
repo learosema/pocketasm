@@ -9,8 +9,8 @@ const SECOND = 20000 * 70; // instructions per virtual second at the default spe
 const RATE = 48000;
 
 /** Loads `src`, runs it for `seconds` of virtual time in frames and collects the audio. */
-function play(src, { seconds = 1, setup } = {}) {
-  const r = ok(src);
+function play(src, { seconds = 1, setup, syntax } = {}) {
+  const r = ok(src, syntax ? { syntax } : undefined);
   const m = new Machine();
   m.audioRate = RATE;
   m.load(r.bytes, r.org);
@@ -362,7 +362,7 @@ msgend:`;
   it('plays repeated notes as loud as the others (the MIDI example: E E F G G F E D)', () => {
     // a repeated note re-uses its voice; on a fresh voice next to the fading one, the two oscillators interfere
     // (before the fix, the second E measured about half as loud)
-    const { audio } = play(EXAMPLES.find((e) => e.id === 'midi').code, { seconds: 2.5 });
+    const { audio } = play(EXAMPLES.find((e) => e.id === 'midi').code, { seconds: 2.5, syntax: 'nasm' });
     const rms = (from) => { const a = audio.slice(Math.round(from * RATE), Math.round((from + 0.1) * RATE)); return Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length); };
     const onsets = Array.from({ length: 8 }, (_, i) => rms(i * 0.3)); // a note every 300 ms
     const min = Math.min(...onsets), max = Math.max(...onsets);
@@ -413,11 +413,45 @@ got     db 0`, { seconds: 0.01 });
   });
 });
 
+describe('MIDI in monitor example', () => {
+  it('shows incoming MIDI messages in hex, one per line, without clock and active sensing', () => {
+    const r = ok(EXAMPLES.find((e) => e.id === 'midi-in').code, { syntax: 'nasm' });
+    const m = new Machine();
+    m.load(r.bytes, r.org);
+    m.run(SECOND / 10);
+    for (const b of [0x90, 0x3c, 0x64, 0xf8, 0xfe, 0x80, 0x3c, 0x00]) m.midiIn(b);
+    m.run(SECOND / 2);
+    m.key('Escape', 'Escape', true);
+    assert.equal(m.run(SECOND), 'exit');
+    assert.match(m.output, /\r\n90 3C 64 \r\n80 3C 00 $/);
+  });
+
+  it('plays the incoming notes on the OPL2 and stops them on note off', () => {
+    const r = ok(EXAMPLES.find((e) => e.id === 'midi-in').code, { syntax: 'nasm' });
+    const m = new Machine();
+    m.audioRate = RATE;
+    m.load(r.bytes, r.org);
+    const take = (seconds) => { const out = []; for (let i = 0; i < 70 * seconds; i++) { m.run(SECOND / 70); out.push(...(m.renderAudio(true) || [])); } return out; };
+    take(0.1);
+    assert.ok(!loud(take(0.1)), 'silent before a note');
+    for (const b of [0x90, 69, 100]) m.midiIn(b); // A4
+    const note = take(0.3);
+    assert.ok(loud(note), 'the note sounds');
+    // channel 0 plays note 69 with block 4 and F-number 580 (= 440 Hz); the FM sound has harmonics, so check the registers
+    const at = (n) => (m.loadSeg << 4) + r.symbols.get(n).v;
+    assert.equal(m.mem[at('notes')], 69);
+    assert.equal(m.mem[at('keyoff')], (4 << 2) | (580 >> 8));
+    for (const b of [69, 0]) m.midiIn(b); // running status: note on with velocity 0 = note off
+    take(1.5);
+    assert.ok(!loud(take(0.2)), 'silent after note off');
+  });
+});
+
 describe('sound examples', () => {
   const example = (id) => EXAMPLES.find((e) => e.id === id).code;
   for (const [id, seconds, text] of [['adlib', 7, /AdLib FM/], ['sb-dma', 3, /Done\./], ['midi', 7, /MPU-401/]]) {
     it(`runs the ${id} example to the end and makes sound`, () => {
-      const { m, res, audio } = play(example(id), { seconds });
+      const { m, res, audio } = play(example(id), { seconds, syntax: 'nasm' });
       assert.equal(res, 'exit', m.stopReason || res);
       assert.match(m.output, text);
       assert.ok(loud(audio), 'no sound');

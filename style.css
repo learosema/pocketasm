@@ -103,3 +103,20 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   .srcpane { display: none; } /* the editor is visible next to the run panel */
 }
 @media (max-width: 899px) { #panel-code:not(.active) { display: none; } }
+
+/* run panel: command line and standard input */
+.bar.io #cmdline { flex: 1; min-width: 120px; font-family: var(--mono); }
+.bar.io details { flex: 1 1 100%; }
+.bar.io summary { cursor: pointer; color: var(--dim); font-size: 13px; }
+#stdin { width: 100%; min-height: 70px; margin-top: 4px; font: 13px var(--mono); color: var(--fg); background: var(--bg2); border: 1px solid var(--bg3); border-radius: 6px; padding: 6px; resize: vertical; }
+
+/* files panel */
+#fs-path { color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
+#fs-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--bg3); border-radius: 6px; background: var(--bg2); flex: none; }
+#fs-list li + li { border-top: 1px solid var(--bg3); }
+#fs-list button { display: flex; gap: 10px; width: 100%; border: 0; border-radius: 0; background: none; text-align: left; font: 13px var(--mono); align-items: center; }
+#fs-list button.sel { background: rgba(92, 200, 255, .15); }
+#fs-list .fn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#fs-list .fs, #fs-list .fd { color: var(--dim); white-space: nowrap; }
+#fs-list .empty { padding: 10px; color: var(--dim); font-size: 13px; }
+#fs-preview { margin: 0; max-height: 40vh; overflow: auto; background: #000; border-radius: 6px; padding: 8px; font: 12px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

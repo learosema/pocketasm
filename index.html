@@ -23,6 +23,7 @@
 <nav id="tabs" role="tablist">
   <button role="tab" data-tab="code" class="active">Code</button>
   <button role="tab" data-tab="run">Run</button>
+  <button role="tab" data-tab="files">Files</button>
   <button role="tab" data-tab="snippets">Snippets</button>
   <button role="tab" data-tab="export">Export</button>
 </nav>
@@ -66,6 +67,12 @@
         <option value="500000">Turbo</option>
       </select>
     </div>
+    <div class="bar io">
+      <input id="cmdline" name="cmdline" aria-label="Command line" placeholder="Command line" spellcheck="false" autocomplete="off" autocapitalize="off" title="Arguments for the program (in the PSP at 80h)">
+      <details id="stdinbox"><summary>Standard input</summary>
+        <textarea id="stdin" name="stdin" aria-label="Standard input" spellcheck="false" placeholder="Text the program reads as standard input, like prog &lt; file.txt. Empty: the keyboard."></textarea>
+      </details>
+    </div>
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas></div>
     <div id="pad" aria-label="On-screen keys"></div>
     <pre id="console" hidden></pre>
@@ -80,6 +87,25 @@
       <pre id="mem"></pre>
       <pre id="stack"></pre>
     </div>
+  </section>
+
+  <section id="panel-files" class="panel" data-panel="files">
+    <div class="bar">
+      <select id="fs-drive" aria-label="Drive"><option value="C">C:</option></select>
+      <button id="fs-up" title="Parent folder"><span aria-hidden="true">↑</span><span class="visually-hidden">Parent folder</span></button>
+      <code id="fs-path">C:\</code>
+      <span class="grow"></span>
+      <button id="fs-upload" title="Copy files from this device to the drive">Upload</button>
+      <input id="fs-file" type="file" multiple hidden>
+      <button id="fs-mkdir">New folder</button>
+      <button id="fs-mount" title="Use a folder of this device as drive D: (changes are written back)" hidden>Mount folder…</button>
+    </div>
+    <ul id="fs-list" aria-label="Files"></ul>
+    <div id="fs-view" hidden>
+      <div class="bar"><b id="fs-name"></b><span class="grow"></span><button id="fs-download">Download</button><button id="fs-delete">Delete</button></div>
+      <pre id="fs-preview"></pre>
+    </div>
+    <p class="hint">Programs open these files with INT 21h. Drive C: is kept in this browser; D: is a mounted folder. DOS names: up to 8 characters, a dot and 3 more (e.g. <code>DATA.TXT</code>).</p>
   </section>
 
   <section id="panel-snippets" class="panel" data-panel="snippets">
