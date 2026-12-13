@@ -48,7 +48,7 @@ export class Explorer {
     const p = this.host.project();
     const ul = $('ex-tree');
     ul.textContent = '';
-    $('ex-title').textContent = p ? p.name : '';
+    $('ex-title').textContent = 'Files'; // the project's name is in the header
     if (!p) return;
     const active = this.host.activePath(), main = this.host.mainPath();
     const add = (dir, depth, dosOk) => {
