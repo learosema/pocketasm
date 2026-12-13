@@ -200,6 +200,7 @@ function renderTabs() {
   }
   editor.ta.readOnly = !activePath;
   $('proj-name').textContent = project ? project.name : '';
+  $('proj-menu').hidden = !project;
 }
 
 /** The syntax is the one of the file Run assembles. */
@@ -342,6 +343,7 @@ async function closeProject({ toLanding = true } = {}) {
   }
   project = null; activePath = null; openTabs = []; loaded = false;
   $('trustbar').hidden = true;
+  $('proj-menu').hidden = true;
   if (toLanding) { store.del('lastProject'); await showLanding(); }
   return true;
 }
@@ -360,13 +362,13 @@ async function newBrowserProject(name, files) {
 }
 
 const landingActions = {
-  open: (meta) => openProject(meta),
+  open: (meta) => (project?.id === meta.id ? hideLanding() : openProject(meta)),
   async rename(meta) {
     const name = (prompt('New name of the project:', meta.name) || '').trim();
     if (!name || name === meta.name) return;
     meta.name = name; await saveMeta(meta);
     if (project?.id === meta.id) { project.meta.name = name; renderTabs(); explorer.render(); }
-    showLanding();
+    if (!$('landing').hidden) showLanding();
   },
   async download(meta) {
     const p = project?.id === meta.id ? project : await Project.open(meta).catch((e) => { status(e.message, 'err'); return null; });
@@ -390,7 +392,7 @@ async function showLanding() {
     await renderLanding({ actions: landingActions, examples: EXAMPLES, current: project?.id, onExample: (ex) => newBrowserProject(ex.name, exampleFiles(ex)) });
     document.body.classList.add('landing');
     $('landing').hidden = false;
-    $('proj-name').textContent = '';
+    $('proj-menu').open = false;
     if (!project) status('Choose a project');
   } finally { opening--; }
 }
@@ -401,10 +403,19 @@ function exampleFiles(ex) {
   return { [name]: dialect(ex.code), [CONFIG_FILE]: JSON.stringify({ main: name, syntax }, null, 2) + '\n' };
 }
 
-$('btn-home').addEventListener('click', async () => {
+// the logo shows the list of projects (the open one stays open: click it, or the logo again, to go back)
+$('btn-home').addEventListener('click', () => {
   if (document.body.classList.contains('landing')) { if (project) hideLanding(); return; }
-  await closeProject();
+  showLanding();
 });
+// the project menu (the project's name in the header)
+const pmenu = (fn) => () => { $('proj-menu').open = false; if (project) fn(project.meta); };
+$('pm-all').addEventListener('click', pmenu(() => showLanding()));
+$('pm-rename').addEventListener('click', pmenu((meta) => landingActions.rename(meta)));
+$('pm-download').addEventListener('click', pmenu((meta) => landingActions.download(meta)));
+$('pm-close').addEventListener('click', pmenu(() => closeProject()));
+document.addEventListener('click', (e) => { if (!$('proj-menu').contains(e.target)) $('proj-menu').open = false; });
+$('proj-menu').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('proj-menu').open = false; $('proj-menu').querySelector('summary').focus(); } });
 $('ld-new').addEventListener('click', () => {
   const name = (prompt('Name of the new project:', 'My program') || '').trim();
   if (name) newBrowserProject(name, { 'main.asm': dialect(TEMPLATE), [CONFIG_FILE]: JSON.stringify({ main: 'main.asm', syntax }, null, 2) + '\n' });
