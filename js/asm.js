@@ -1,6 +1,6 @@
 // asm.js - FASM-flavoured assembler for 16-bit real mode x86 (8086 .. 386 register set)
 //
-// Supported: org, use16, db/dw/dd/rb/rw/rd/dup, align, label, equ, "=", macro/local,
+// Supported: org, use16, db/dw/dd/rb/rw/rd/dup, times, align, label, equ, "=", macro/local,
 // local (.name) and anonymous (@@, @b, @f) labels, 16- and 32-bit addressing modes,
 // the 8086/186 instruction set and the commonly used 386 additions.
 // Not supported: FPU/MMX/SSE, protected-mode instructions, use32, include, if/repeat.
@@ -251,6 +251,7 @@ export const MNEMONICS = new Set([
   ...Object.keys(SIMPLE), ...Object.keys(STRING_OPS), ...Object.keys(ALU), ...Object.keys(SHIFT), ...Object.keys(UNARY),
   ...OTHER_MNEMONICS, ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
+const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
 export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'rb', 'rw', 'rd', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
@@ -459,6 +460,11 @@ class Assembler {
   }
 
   emit(ln, bytes) {
+    if (this.collect) { // inside `times`: the repetitions become one statement (see times())
+      for (const b of bytes) this.collect.push(b);
+      this.pc += bytes.length;
+      return;
+    }
     const key = this.seq++;
     if (this.sticky) {
       const old = this.sizeMemo.get(key) ?? 0;
@@ -496,6 +502,7 @@ class Assembler {
       s = m[2] + m[3];
     }
     if (!s) return;
+    if ((m = /^times\s+(.*)$/is.exec(s))) { this.times(ln, m[1]); return; }
 
     m = /^([A-Za-z_][\w]*)\b\s*(.*)$/.exec(s);
     if (!m) err('syntax error');
@@ -513,6 +520,26 @@ class Assembler {
     if (this.directive(ln, word, rest)) return;
     const bytes = this.instruction(word, rest);
     this.emit(ln, prefix.concat(bytes));
+  }
+
+  /** `times count statement`: the statement is assembled count times (`$` advances), emitted as one block. */
+  times(ln, text) {
+    // the statement starts at the first word that is an instruction, prefix or directive
+    const re = /\s+(?=([A-Za-z_]\w*))/g;
+    let split = -1, mm;
+    while ((mm = re.exec(text))) {
+      const w = mm[1].toLowerCase();
+      if (MNEMONICS.has(w) || DIRECTIVES.has(w) || TIMES_PREFIXES.has(w)) { split = mm.index; break; }
+    }
+    if (split < 0) err('times: count and instruction expected');
+    const n = this.value(text.slice(0, split)).v;
+    if (!Number.isInteger(n) || n < 0 || n > 0x100000) err('invalid times count');
+    const inner = { ...ln, text: text.slice(split).trim() };
+    const pc0 = this.pc, outer = this.collect, bytes = [];
+    this.collect = bytes;
+    try { for (let i = 0; i < n; i++) this.statement(inner); } finally { this.collect = outer; }
+    this.pc = pc0;
+    this.emit(ln, bytes);
   }
 
   directive(ln, word, rest) {

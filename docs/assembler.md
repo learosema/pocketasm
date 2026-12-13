@@ -20,7 +20,7 @@ The result is a flat binary: what you write is what ends up in memory, starting 
 | `bits` `use16` | `bits 16` | `use16` | 16-bit code (the only mode) |
 | `db` `dw` `dd` | `db 1, 'text', 0` | same | define bytes, words, doublewords (strings in `'…'` or `"…"`) |
 | `resb` `resw` `resd` `rb` `rw` `rd` | `resb 10` | `rb 10` | reserve space (zeros) |
-| `times` `dup` | `times 64 db 0` | `db 64 dup (0)` | repeat |
+| `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
 | `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants |
 | `align` `alignb` | `align 4` | `align 4` | pad to a multiple (with `nop` = 90h) |

@@ -54,6 +54,20 @@ dd 0x1234:0x5678`);
   });
 
   describe('data and constants', () => {
+    it('repeats any statement with times (FASM and NASM), $ advancing per repetition', () => {
+      for (const syntax of ['fasm', 'nasm']) {
+        const r = assemble(`org 100h
+times 3 inc ax
+x: times 2 dw 1234h
+times 2 rep movsb
+times 2 times 2 nop
+times 12h-($-$$) db 0FFh
+db 1`, { syntax });
+        assert.deepEqual(r.errors, [], syntax);
+        assert.equal(hex(r), '40 40 40 34 12 34 12 f3 a4 f3 a4 90 90 90 90 ff ff ff 01', syntax);
+      }
+    });
+
     it('handles data, strings, dup, equ and = constants', () => {
       const r = ok(`org 100h
 COUNT = 4
