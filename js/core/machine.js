@@ -83,6 +83,8 @@ export class Machine {
     const buf = x.memory.buffer;
     this.mem = new Uint8Array(buf, x.pa_mem(), MEM_SIZE);
     this.pal = new Uint8Array(buf, x.pa_pal(), 768);
+    /** Character generator RAM: 8 font blocks of 256 glyphs × 32 bytes (INT 10h AH=11h). */
+    this.fontRam = new Uint8Array(buf, x.pa_font_ram(), 0x10000);
     this.cpu = new CPU(x);
     this.breakpoints = new Breakpoints(x);
     this.output = '';
@@ -199,6 +201,11 @@ export class Machine {
   get cursorY() { return this.x.pa_get_cursor() >> 8; }
   get paletteVersion() { return this.x.pa_get_palette_version(); }
   get pelMask() { return this.x.pa_get_pel_mask(); }
+  get fontVersion() { return this.x.pa_get_font_version(); }
+  /** Text rows (25, 28 or 50), scan lines per character, character map select (sequencer register 3). */
+  get textRows() { return (this.x.pa_get_text_geom() >> 8) & 0xff; }
+  get charHeight() { return this.x.pa_get_text_geom() & 0xff; }
+  get charMapSel() { return this.x.pa_get_text_geom() >>> 16; }
   get exited() { return !!this.x.pa_get_exited(); }
   get exitCode() { return this.x.pa_get_exit_code(); }
   get stopReason() { return cString(this.x.memory.buffer, this.x.pa_stop_reason()); }

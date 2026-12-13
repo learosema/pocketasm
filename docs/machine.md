@@ -12,15 +12,20 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
 | `0F00:0000` | the DOS environment of a `.COM` program (`BLASTER=…`, `COMSPEC=…`, the program name) |
 | `1000:0000` | the PSP of a `.COM` program, the program at `1000:0100` |
 | `A000:0000` | VGA memory in mode 13h (320 × 200 bytes, one byte per pixel) |
-| `B800:0000` | text screen: 80 × 25 words (character, attribute) |
+| `B800:0000` | text screen: 80 × 25 words (character, attribute); 80 × 28 or 80 × 50 with the 8×14 / 8×8 font |
+| `C000:0000` | video BIOS: the ROM fonts 8×16, 8×14, 8×8 (see [fonts](bios-dos.md#int-10h-ah11h-fonts)) |
 | `F000:E000` | BIOS INT 8 handler (real code you can chain to) |
 | `F000:FF00` | BIOS stubs: the default handler of interrupt n is at `F000:FF00 + n` |
 
 ## Video
 
 - **Mode 03h** (text, 80 × 25): characters in code page 437, attributes = background (bits 4–6) and foreground colour
-  (bits 0–3). INT 10h teletype output, cursor, scrolling.
-- **Mode 13h** (320 × 200, 256 colours): write pixels to `A000:y*320+x`. INT 10h/0Ch and 0Dh also work.
+  (bits 0–3). INT 10h teletype output, cursor, scrolling. The screen is drawn like a real VGA: 720 × 400 pixels,
+  9-pixel-wide character cells with the original IBM fonts; the box-drawing characters C0h–DFh repeat their 8th column
+  so lines join. Programs can load their own fonts (INT 10h AH=11h): changed glyphs show up at once, and the 8×14 and
+  8×8 fonts give 80 × 28 and 80 × 50 characters.
+- **Mode 13h** (320 × 200, 256 colours): write pixels to `A000:y*320+x`. INT 10h/0Ch and 0Dh also work. Text output
+  (INT 10h and DOS) is drawn into the graphics screen with the 8×8 font, 40 × 25 characters.
 - **Palette (DAC):** port `3C8h` = index to write, then three writes to `3C9h` (red, green, blue, 0–63 each); `3C7h` =
   index to read, then three reads from `3C9h`. `3C6h` is the pixel mask. INT 10h/10xxh sets and reads the palette too.
 - **Retrace:** port `3DAh` bit 3 is 1 during the vertical retrace (the last 10% of each of the 70 frames per second).

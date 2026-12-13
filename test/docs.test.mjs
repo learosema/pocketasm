@@ -41,9 +41,15 @@ describe('documentation', () => {
   });
 
   it('documents every INT 10h function the machine handles', () => {
-    const handled = cases('core/src/machine.cpp', 'bool Machine::int10(', 'void Machine::int10Palette(');
-    const documented = rows(read('docs/bios-dos.md'), '## INT 10h');
+    const handled = cases('core/src/machine.cpp', 'bool Machine::int10(', 'void Machine::int10Font(');
+    const documented = rows(read('docs/bios-dos.md'), '## INT 10h: video');
     assert.deepEqual(handled.filter((ah) => !documented.has(ah)).map(h2), [], 'missing in docs/bios-dos.md');
+  });
+
+  it('documents every INT 10h AH=11h (font) function the machine handles', () => {
+    const handled = cases('core/src/machine.cpp', 'void Machine::int10Font(', 'void Machine::int10Palette(');
+    const documented = rows(read('docs/bios-dos.md'), '## INT 10h AH=11h');
+    assert.deepEqual(handled.filter((al) => !documented.has(al)).map(h2), [], 'missing in docs/bios-dos.md');
   });
 
   it('lists every example', () => {
@@ -55,6 +61,13 @@ describe('documentation', () => {
     assert.deepEqual(docs.filter((f) => !HELP_PAGES.some(([p]) => p === f)), [], 'not in HELP_PAGES (js/help.js)');
     const sw = read('sw.js');
     assert.deepEqual(docs.filter((f) => !sw.includes(`'docs/${f}'`)), [], 'not in the service worker\'s SHELL');
+  });
+
+  it('caches every app module for offline use', () => {
+    const sw = read('sw.js');
+    const files = [...readdirSync(new URL('js/', root)).map((f) => 'js/' + f), ...readdirSync(new URL('js/core/', root)).map((f) => 'js/core/' + f)]
+      .filter((f) => /\.(js|wasm)$/.test(f));
+    assert.deepEqual(files.filter((f) => !sw.includes(`'${f}'`)), [], 'not in the service worker\'s SHELL');
   });
 
   it('has working links between the pages (files and #anchors)', () => {

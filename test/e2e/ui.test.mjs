@@ -169,6 +169,45 @@ describe('UI (browser)', { skip: skipReason }, () => {
       });
     });
 
+    describe('screen', () => {
+      /** Canvas pixels of a character cell as '#'/'.' rows (not black / black). */
+      const cell = (x0, y0, w, h) => page.evaluate(([x0, y0, w, h]) => {
+        const c = document.querySelector('#screen'), d = c.getContext('2d').getImageData(x0, y0, w, h).data, rows = [];
+        for (let y = 0; y < h; y++) { let s = ''; for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; s += d[i] | d[i + 1] | d[i + 2] ? '#' : '.'; } rows.push(s); }
+        return rows;
+      }, [x0, y0, w, h]);
+      const runAndWait = async (src) => {
+        await setSource(page, src);
+        await page.click('#btn-run');
+        await page.waitForFunction(() => window.__pocketasm.machine.cpu.waiting);
+        await page.waitForTimeout(100);
+      };
+
+      it('draws text mode pixel-exact with the VGA font in 9-dot cells (720x400)', async () => {
+        await runAndWait('org 100h\n  push 0B800h\n  pop es\n  mov word [es:0], 0FC4h\n  mov word [es:2], 0FC4h\n  mov word [es:4], 0F41h\n  xor ax, ax\n  int 16h\n');
+        assert.deepEqual(await page.evaluate(() => [document.querySelector('#screen').width, document.querySelector('#screen').height]), [720, 400]);
+        // the horizontal line (C4h) runs through both cells without a gap, including the 9th column
+        const line = await cell(0, 0, 18, 16);
+        assert.ok(line.includes('##################'), line.join('\n'));
+        // 'A' (VGA 8x16): row 2 = 10h, row 7 = FEh; the 9th column stays blank
+        const a = await cell(18, 0, 9, 16);
+        assert.equal(a[2], '...#.....');
+        assert.equal(a[7], '#######..');
+      });
+
+      it('shows a glyph the program redefines with INT 10h AX=1100h', async () => {
+        await runAndWait('org 100h\n  push 0B800h\n  pop es\n  mov word [es:0], 0F41h\n  push cs\n  pop es\n  mov ax, 1100h\n  mov bp, solid\n  mov cx, 1\n  mov dx, 41h\n  mov bx, 1000h\n  int 10h\n  xor ax, ax\n  int 16h\nsolid db 16 dup (0FFh)\n');
+        assert.deepEqual(await cell(0, 0, 8, 16), Array(16).fill('########'));
+      });
+
+      it('shows INT 21h text in mode 13h', async () => {
+        await runAndWait("org 100h\n  mov ax, 13h\n  int 10h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  xor ax, ax\n  int 16h\nmsg db 'A$'\n");
+        assert.deepEqual(await page.evaluate(() => [document.querySelector('#screen').width, document.querySelector('#screen').height]), [320, 200]);
+        // 'A' in the 8x8 font: 30h 78h CCh CCh FCh CCh CCh 00h
+        assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
+      });
+    });
+
     describe('sound', () => {
       it('toggles the sound with the speaker button and remembers it', async () => {
         assert.equal(await page.getAttribute('#btn-sound', 'aria-pressed'), 'true');

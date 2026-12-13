@@ -8,20 +8,52 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 
 | AH | Function | Input | Result |
 |----|----------|-------|--------|
-| 00h | set video mode | AL = 03h (text) or 13h (320×200×256); bit 7 set = keep the screen | clears the screen, resets the palette |
+| 00h | set video mode | AL = 03h (text) or 13h (320×200×256); bit 7 set = keep the screen | clears the screen, resets the palette and the text font (80×25, 8×16) |
 | 02h | set cursor | DH = row, DL = column | |
 | 03h | get cursor | | DH, DL = position, CX = 0607h (shape) |
-| 06h | scroll up | AL = lines (0 = clear), BH = attribute, CH/CL – DH/DL = window | |
+| 06h | scroll up | AL = lines (0 = clear), BH = attribute (mode 13h: colour), CH/CL – DH/DL = window | |
 | 07h | scroll down | as 06h | |
-| 08h | read character | | AL = character, AH = attribute at the cursor |
-| 09h | write character with attribute | AL = character, BL = attribute, CX = count | cursor doesn't move |
-| 0Ah | write character | AL = character, CX = count | keeps the attributes |
+| 08h | read character | | AL = character, AH = attribute at the cursor. Mode 13h: AL = the character whose glyph matches the cell (0 if none) |
+| 09h | write character with attribute | AL = character, BL = attribute (mode 13h: colour), CX = count | cursor doesn't move; continues on the next rows |
+| 0Ah | write character | AL = character, CX = count (mode 13h: BL = colour) | keeps the attributes |
 | 0Ch | put pixel (mode 13h) | AL = colour, CX = x, DX = y | |
 | 0Dh | get pixel (mode 13h) | CX = x, DX = y | AL = colour |
-| 0Eh | teletype output | AL = character (7, 8, 10, 13 handled) | scrolls at the bottom (text mode only) |
-| 0Fh | get video mode | | AL = mode, AH = 80 columns, BH = 0 |
+| 0Eh | teletype output | AL = character (7, 8, 10, 13 handled); mode 13h: BL = colour | scrolls at the bottom |
+| 0Fh | get video mode | | AL = mode, AH = columns (80, mode 13h: 40), BH = 0 |
 | 10h | palette | AL = 10h: set one colour (BX = index, DH/CH/CL = r/g/b); 12h: set a block (BX = first, CX = count, ES:DX = r,g,b table); 15h: read one (BX) → DH/CH/CL; 17h: read a block into ES:DX | |
-| 13h | write string | AL = mode (bit 0: move the cursor, bit 1: string has attributes), BL = attribute, CX = length, DH/DL = position, ES:BP = string | |
+| 11h | fonts | AL = subfunction, see [INT 10h AH=11h: fonts](#int-10h-ah11h-fonts) | |
+| 13h | write string | AL = mode (bit 0: move the cursor, bit 1: string has attributes), BL = attribute (mode 13h: colour), CX = length, DH/DL = position, ES:BP = string | |
+
+**Text in mode 13h:** the BIOS draws characters into the graphics screen with the font INT 43h points to (8×8 after
+setting the mode, so 40 × 25 characters). Foreground pixels get the colour, the rest of the cell is set to 0. AH=09h, 0Ah,
+0Eh, 13h and DOS output (INT 21h 02h, 06h, 09h, 40h to the screen, in colour 7) all work, and the screen scrolls up at the
+bottom. There is no cursor in graphics modes.
+
+## INT 10h AH=11h: fonts
+
+The VGA has room for 8 fonts of 256 characters (blocks 0–7) in its character generator RAM. Text mode draws with block 0
+unless AL=03h selects others. The ROM fonts (code page 437, the original IBM VGA glyphs) are 8×8, 8×14 and 8×16.
+
+| AL | Function | Input | Result |
+|----|----------|-------|--------|
+| 00h | load a user font | ES:BP = glyphs, CX = count, DX = first character, BL = block, BH = bytes per character | text mode shows changed glyphs at once |
+| 10h | load a user font and activate it | as 00h | text mode: 400 / BH rows (BH = 8: 80×50, 14: 80×28) |
+| 01h | load the 8×14 ROM font | BL = block | |
+| 11h | load and activate the 8×14 ROM font | BL = block | 80×28 |
+| 02h | load the 8×8 ROM font | BL = block | |
+| 12h | load and activate the 8×8 ROM font | BL = block | 80×50 |
+| 04h | load the 8×16 ROM font | BL = block | |
+| 14h | load and activate the 8×16 ROM font | BL = block | 80×25 |
+| 03h | select the blocks | BL = character map select: bits 0, 1, 4 = block for attribute bit 3 = 0; bits 2, 3, 5 = block for bit 3 = 1 | 512 characters on screen when they differ |
+| 20h | set INT 1Fh (8×8 graphics font, characters 128–255) | ES:BP = table | |
+| 21h | set INT 43h (graphics font) | ES:BP = table, CX = bytes per character, BL = rows (0: DL, 1: 14, 2: 25, 3: 43) | mode 13h text uses this font |
+| 22h | INT 43h = ROM 8×14 | BL = rows, as 21h | |
+| 23h | INT 43h = ROM 8×8 | BL = rows, as 21h | |
+| 24h | INT 43h = ROM 8×16 | BL = rows, as 21h (mode 13h: 2 = 12 rows fit) | |
+| 30h | font information | BH = 0: INT 1Fh, 1: INT 43h, 2: ROM 8×14, 3: ROM 8×8, 4: ROM 8×8 characters 128–255, 6: ROM 8×16 | ES:BP = the font, CX = bytes per character, DL = rows - 1 |
+
+The ROM fonts are at `C000:0100` (8×16), `C000:1100` (8×14) and `C000:1F00` (8×8, 256 characters); the first half of the
+8×8 font is also at `F000:FA6E`, where the PC BIOS keeps it.
 
 ## INT 16h: keyboard
 
