@@ -5,6 +5,7 @@
 // `machine.cpu.r[0]`, `machine.mem[0xa0000]` etc. read and write the core's state without copying.
 
 import { MEM_SIZE, keyToScancode, keyToAscii } from '../x86.js';
+import { DosFs } from './dosfs.js';
 
 const WASM_URL = new URL('./pocketasm-core.wasm', import.meta.url);
 
@@ -75,7 +76,8 @@ export class Machine {
       new Int32Array(x.memory.buffer, ptr, 8).set([d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getDay(),
         d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()]);
     };
-    x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime } }).exports;
+    const hostDos = (ah) => this.dos.int21(ah, this);
+    x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime, host_dos: hostDos } }).exports;
     x._initialize?.();
     this.x = x;
     const buf = x.memory.buffer;
@@ -86,6 +88,20 @@ export class Machine {
     this.output = '';
     this.onOutput = null;
     this._out = new Uint8Array(buf, x.pa_out(), 65536);
+    /** The DOS file system (drive C:, mounted drives, handles). Can be replaced to share drives. */
+    this.dos = new DosFs();
+  }
+
+  /** Sets the carry flag that the current INT returns (for the DOS functions in dosfs.js). */
+  setCarry(on) { this.x.pa_set_cf(on ? 1 : 0); }
+
+  /** Standard input for the program: a string or bytes (read like a redirected file, EOF at the end), or null for the keyboard. */
+  setStdin(data) {
+    if (data == null) { this.x.pa_stdin_set(-1); return; }
+    const bytes = typeof data === 'string' ? Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff) : data;
+    const n = Math.min(bytes.length, 65536);
+    new Uint8Array(this.x.memory.buffer, this.x.pa_stdin_buf(), n).set(bytes.subarray(0, n));
+    this.x.pa_stdin_set(n);
   }
 
   /** Characters the program wrote to stdout since the last call move from the core into `output`. */
@@ -103,10 +119,19 @@ export class Machine {
   reset() { this.x.pa_reset(); this.output = ''; }
 
   /** Load an assembled program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org */
-  load(bytes, org) {
+  load(bytes, org, { cmdline = '' } = {}) {
     this.output = '';
     new Uint8Array(this.x.memory.buffer, this.x.pa_load_buf(), bytes.length).set(bytes);
     if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
+    this.dos.reset(this.loadSeg);
+    if (org === 0x100) {
+      // command line in the PSP: length at 80h, the text (starting with a space) from 81h, ended by CR
+      const psp = this.loadSeg << 4;
+      const text = cmdline ? (' ' + cmdline.trim()).slice(0, 126) : '';
+      this.mem[psp + 0x80] = text.length;
+      for (let i = 0; i < text.length; i++) this.mem[psp + 0x81 + i] = text.charCodeAt(i) & 0xff;
+      this.mem[psp + 0x81 + text.length] = 0x0d;
+    }
   }
 
   /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */

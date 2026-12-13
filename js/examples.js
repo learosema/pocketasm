@@ -679,6 +679,392 @@ melody  db 64, 30, 64, 30, 65, 30, 67, 30, 67, 30, 65, 30, 64, 30, 62, 30
 `,
   },
   {
+    id: 'midi-in',
+    name: 'MIDI in monitor + AdLib synth',
+    file: 'midimon.asm',
+    code: `; MIDI in monitor and AdLib synth: shows the bytes arriving at the MPU-401 (330h) in hex, one MIDI message
+; per line, and plays the notes on the OPL2 (388h), on its 9 channels in turn.
+; Choose a device under "MIDI in" in the Run tab, then play. Press Esc to quit.
+org 100h
+bits 16
+
+start:
+        mov     dx, msg
+        mov     ah, 09h
+        int     21h
+        call    opl_init
+        mov     dx, 331h
+        mov     al, 0FFh        ; reset
+        out     dx, al
+        mov     al, 3Fh         ; UART mode: MIDI in bytes can be read from 330h
+        out     dx, al
+        dec     dx
+        in      al, dx          ; the acknowledge (FEh)
+.poll:  mov     ah, 01h         ; a key pressed?
+        int     16h
+        jz      .midi
+        xor     ah, ah
+        int     16h
+        cmp     al, 27          ; Esc: quit
+        je      .done
+.midi:  mov     dx, 331h
+        in      al, dx
+        test    al, 80h         ; status bit 7 clear: a byte is waiting at 330h
+        jnz     .idle
+        dec     dx
+        in      al, dx
+        cmp     al, 0F8h        ; skip the timing clock and active sensing, which many devices send all the time
+        je      .poll
+        cmp     al, 0FEh
+        je      .poll
+        test    al, 80h         ; a status byte starts a new line
+        jz      .data
+        call    newline
+.data:  call    print_hex
+        push    ax
+        mov     dl, ' '
+        mov     ah, 02h
+        int     21h
+        pop     ax
+        call    midi_byte
+        jmp     .poll
+.idle:  hlt                     ; nothing there: sleep until the next interrupt
+        jmp     .poll
+.done:  mov     dx, 331h
+        mov     al, 0FFh        ; reset the MPU-401 (leaves UART mode)
+        out     dx, al
+        mov     cx, 9           ; all notes off
+        xor     bx, bx
+.off:   mov     al, 0B0h
+        add     al, bl
+        mov     ah, [keyoff + bx]
+        call    opl_write
+        inc     bx
+        loop    .off
+        ret
+
+; MIDI parser: al = byte. Note on/off (any channel, also with running status) play on the OPL2.
+midi_byte:
+        test    al, 80h
+        jz      .data
+        cmp     al, 0F0h        ; system messages: no running status
+        jb      .status
+        mov     byte [status], 0
+        ret
+.status:
+        mov     [status], al
+        mov     byte [count], 0
+        ret
+.data:  mov     ah, [status]
+        and     ah, 0F0h
+        jz      .ret            ; no status yet
+        cmp     ah, 0C0h        ; program change, channel pressure: one data byte
+        je      .ret
+        cmp     ah, 0D0h
+        je      .ret
+        inc     byte [count]
+        cmp     byte [count], 1
+        jne     .second
+        mov     [data1], al
+.ret:   ret
+.second:
+        mov     byte [count], 0
+        mov     bl, [data1]     ; bl = note, al = velocity
+        cmp     ah, 80h
+        je      note_off
+        cmp     ah, 90h
+        jne     .ret
+        test    al, al          ; note on with velocity 0 = note off
+        jz      note_off
+        ; fall through
+
+; bl = MIDI note: key on the next OPL channel
+note_on:
+        mov     di, [next]
+        mov     al, 0B0h        ; key off whatever this channel played
+        add     ax, di
+        mov     ah, [keyoff + di]
+        call    opl_write
+        mov     [notes + di], bl
+        mov     al, bl          ; octave and note: al = note / 12, ah = note mod 12
+        xor     ah, ah
+        mov     cl, 12
+        div     cl
+        mov     cl, al          ; block = note / 12 - 1 (MIDI octave), 0..7
+        sub     cl, 1
+        jnc     .b1
+        xor     cl, cl
+.b1:    cmp     cl, 7
+        jbe     .b2
+        mov     cl, 7
+.b2:    mov     al, ah
+        xor     ah, ah
+        mov     si, ax
+        shl     si, 1
+        mov     dx, [fnums + si] ; F-number of the note in its octave
+        mov     al, 0A0h
+        add     ax, di
+        mov     ah, dl
+        call    opl_write       ; F-number, low 8 bits
+        shl     cl, 1
+        shl     cl, 1
+        or      cl, dh          ; block << 2 | F-number bits 8-9
+        mov     [keyoff + di], cl
+        mov     al, 0B0h
+        add     ax, di
+        mov     ah, cl
+        or      ah, 20h         ; key on
+        call    opl_write
+        inc     di              ; the next note goes to the next channel
+        cmp     di, 9
+        jb      .n
+        xor     di, di
+.n:     mov     [next], di
+        ret
+
+; bl = MIDI note: key off the channels playing it
+note_off:
+        xor     di, di
+.l:     cmp     [notes + di], bl
+        jne     .next
+        mov     byte [notes + di], 0FFh
+        mov     al, 0B0h
+        add     ax, di
+        mov     ah, [keyoff + di]
+        call    opl_write
+.next:  inc     di
+        cmp     di, 9
+        jb      .l
+        ret
+
+; the same instrument (an electric piano) on all 9 channels
+opl_init:
+        mov     al, 01h         ; waveform select on
+        mov     ah, 20h
+        call    opl_write
+        xor     bx, bx
+.ch:    mov     si, instrument
+.reg:   lodsw                   ; al = register (for operator 0), ah = value; 0 = end
+        test    al, al
+        jz      .feedback
+        add     al, [ops + bx]  ; the channel's modulator; carrier registers are listed with +3
+        call    opl_write
+        jmp     .reg
+.feedback:
+        mov     al, 0C0h
+        add     al, bl
+        mov     ah, 06h         ; feedback 3, FM
+        call    opl_write
+        inc     bx
+        cmp     bx, 9
+        jb      .ch
+        ret
+
+; al = register, ah = value
+opl_write:
+        push    ax
+        push    cx
+        push    dx
+        mov     dx, 388h
+        out     dx, al
+        mov     cx, 6           ; delays for real hardware
+.d1:    in      al, dx
+        loop    .d1
+        inc     dx
+        mov     al, ah
+        out     dx, al
+        dec     dx
+        mov     cx, 35
+.d2:    in      al, dx
+        loop    .d2
+        pop     dx
+        pop     cx
+        pop     ax
+        ret
+
+newline:
+        push    dx
+        push    ax
+        mov     dx, crlf
+        mov     ah, 09h
+        int     21h
+        pop     ax
+        pop     dx
+        ret
+
+; print al as two hex digits
+print_hex:
+        push    ax
+        push    cx
+        push    dx
+        mov     dh, al
+        mov     cl, 4
+        shr     al, cl
+        call    .digit
+        mov     al, dh
+        and     al, 0Fh
+        call    .digit
+        pop     dx
+        pop     cx
+        pop     ax
+        ret
+.digit: add     al, '0'
+        cmp     al, '9'
+        jbe     .out
+        add     al, 'A' - '9' - 1
+.out:   mov     dl, al
+        mov     ah, 02h
+        int     21h
+        ret
+
+msg     db 'MIDI in monitor + AdLib synth - play on the device chosen under "MIDI in". Esc quits.', 13, 10, '$'
+crlf    db 13, 10, '$'
+status  db 0
+count   db 0
+data1   db 0
+next    dw 0
+notes   times 9 db 0FFh     ; the note each channel plays (FFh = none)
+keyoff  times 9 db 0        ; register B0h value of each channel without the key-on bit
+ops     db 0, 1, 2, 8, 9, 10, 16, 17, 18 ; modulator operator of each channel (carrier = +3)
+; F-numbers of C, C#, D ... B for "block = octave" (frequency * 2^20 / 49716 / 2^block)
+fnums   dw 345, 365, 387, 410, 435, 460, 488, 517, 547, 580, 614, 651
+instrument:
+        db 20h, 01h, 23h, 01h   ; modulator, carrier: frequency multiple 1
+        db 40h, 1Ah, 43h, 00h   ; levels: modulator (brightness), carrier (loud)
+        db 60h, 0F4h, 63h, 0F2h ; attack 15, decay 4 / 2
+        db 80h, 55h, 83h, 0A5h  ; sustain level, release 5
+        db 0E0h, 00h, 0E3h, 00h ; sine waves
+        dw 0
+`,
+  },
+  {
+    id: 'files',
+    name: 'DOS files: write, read, list',
+    file: 'files.asm',
+    code: `; DOS files: write a text file to drive C:, read it back, then list the files. See the Files tab afterwards.
+org 100h
+bits 16
+
+start:
+        mov     ah, 3Ch         ; create (or truncate) a file: DS:DX = name, CX = attributes
+        xor     cx, cx
+        mov     dx, fname
+        int     21h
+        jc      error
+        mov     bx, ax          ; the file handle
+        mov     ah, 40h         ; write CX bytes from DS:DX
+        mov     cx, textlen
+        mov     dx, text
+        int     21h
+        mov     ah, 3Eh         ; close
+        int     21h
+
+        mov     ax, 3D00h       ; open for reading
+        mov     dx, fname
+        int     21h
+        jc      error
+        mov     bx, ax
+        mov     ah, 3Fh         ; read up to CX bytes into DS:DX; AX = bytes read
+        mov     cx, 200
+        mov     dx, buf
+        int     21h
+        mov     cx, ax
+        mov     ah, 3Eh
+        int     21h
+        mov     dx, readmsg
+        call    print
+        mov     ah, 40h         ; write what was read to standard output (handle 1)
+        mov     bx, 1
+        mov     dx, buf
+        int     21h
+
+        mov     dx, listmsg
+        call    print
+        mov     ah, 1Ah         ; the DTA receives the find results
+        mov     dx, dta
+        int     21h
+        mov     ah, 4Eh         ; find first: CX = attributes, DS:DX = pattern
+        xor     cx, cx
+        mov     dx, pattern
+.next:  int     21h
+        jc      .done           ; no more files
+        mov     si, dta + 1Eh   ; the file name (ASCIIZ)
+.name:  lodsb
+        test    al, al
+        jz      .eol
+        mov     dl, al
+        mov     ah, 02h
+        int     21h
+        jmp     .name
+.eol:   mov     dx, crlf
+        call    print
+        mov     ah, 4Fh         ; find next
+        jmp     .next
+.done:  ret
+
+error:  mov     dx, errmsg
+print:  mov     ah, 09h
+        int     21h
+        ret
+
+fname   db 'C:\\HELLO.TXT', 0
+text    db 'Hello from a DOS program!', 13, 10, 'This file is on drive C:.', 13, 10
+textend:
+textlen equ textend - text
+pattern db 'C:\\*.*', 0
+readmsg db 'Read back:', 13, 10, '$'
+listmsg db 'Files on C:', 13, 10, '$'
+errmsg  db 'File error', 13, 10, '$'
+crlf    db 13, 10, '$'
+dta:    times 43 db 0
+buf:
+`,
+  },
+  {
+    id: 'upper',
+    name: 'Standard input: upper case',
+    file: 'upper.asm',
+    code: `; A filter: copies standard input to standard output in upper case, until the end of the input.
+; Type text in "Standard input" in the Run tab (like upper < file.txt), or leave it empty and type lines;
+; Ctrl+Z (or an empty input) ends.
+org 100h
+bits 16
+
+start:
+.next:  mov     ah, 3Fh         ; read from handle 0 (standard input)
+        xor     bx, bx
+        mov     cx, 128
+        mov     dx, buf
+        int     21h
+        jc      .done
+        test    ax, ax          ; 0 bytes: end of the input
+        jz      .done
+        mov     cx, ax
+        mov     si, buf
+.conv:  mov     al, [si]
+        cmp     al, 1Ah         ; Ctrl+Z: end of file
+        je      .done
+        cmp     al, 'a'
+        jb      .keep
+        cmp     al, 'z'
+        ja      .keep
+        sub     al, 'a' - 'A'
+        mov     [si], al
+.keep:  inc     si
+        loop    .conv
+        mov     cx, si          ; write the converted bytes to handle 1 (standard output)
+        sub     cx, buf
+        mov     ah, 40h
+        mov     bx, 1
+        mov     dx, buf
+        int     21h
+        jmp     .next
+.done:  ret
+
+buf:
+`,
+  },
+  {
     id: 'qb-fill',
     name: 'QBasic routine: fill screen',
     file: 'qbfill.asm',

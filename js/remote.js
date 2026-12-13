@@ -74,6 +74,7 @@ export class RemoteMachine {
       if (s.out) { this.output += s.out; if (this.output.length > 65536) this.output = this.output.slice(-32768); }
       this.coreRunning = s.running;
       this.audioSent = s.audioSent;
+      if (s.fsVersion !== this.fsVersion) { this.fsVersion = s.fsVersion; this.onFsChange?.(); }
       this.version++;
       this._readyResolve?.(); this._readyResolve = null;
       this.onSnapshot?.();
@@ -88,12 +89,27 @@ export class RemoteMachine {
     }
   }
 
-  /** Load a program (resets the machine). Rejects if it doesn't fit into memory. */
-  async load(bytes, org) {
+  /**
+   * Load a program (resets the machine). Rejects if it doesn't fit into memory. Options: cmdline (the PSP command
+   * line), stdin (text read as standard input, like `prog < file`; empty or null = the keyboard).
+   */
+  async load(bytes, org, { cmdline = '', stdin = null } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    await this._call('load', { bytes: copy, org });
+    await this._call('load', { bytes: copy, org, cmdline, stdin });
   }
+
+  /* ------------------------------------------------------------ DOS drives (file manager) */
+
+  /** Directory listing: { entries: [{ name, dir, size, mtime }] | null, drives: ['C', 'D'?] }. dir: '' or 'GAMES\\LEVELS'. */
+  fsList(letter, dir) { return this._call('fsList', { letter, dir }); }
+  fsRead(letter, path) { return this._call('fsRead', { letter, path }); }
+  fsWrite(letter, path, data) { return this._call('fsWrite', { letter, path, data }); }
+  fsMkdir(letter, path) { return this._call('fsMkdir', { letter, path }); }
+  fsDelete(letter, path) { return this._call('fsDelete', { letter, path }); }
+  /** Mounts a host folder (FileSystemDirectoryHandle) as drive D:. Resolves to { skipped, name }. */
+  mount(handle) { return this._call('mount', { handle }); }
+  unmount() { return this._call('unmount'); }
 
   /** Instructions per virtual video frame (the CPU speed). */
   get ipf() { return this._ipf; }

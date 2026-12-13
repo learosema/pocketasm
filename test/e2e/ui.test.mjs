@@ -196,8 +196,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.equal(await page.locator('#btn-pause [aria-hidden=true], #btn-reset [aria-hidden=true], #btn-run [aria-hidden=true]').count(), 3);
         const snap = await page.locator('header').ariaSnapshot();
         assert.match(snap, /button "Run"/);
-        assert.match(await page.locator('#panel-run .bar').ariaSnapshot(), /button "(Continue|Pause)"/);
-        assert.match(await page.locator('#panel-run .bar').ariaSnapshot(), /button "Restart"/);
+        assert.match(await page.locator('#panel-run .bar:not(.io)').ariaSnapshot(), /button "(Continue|Pause)"/);
+        assert.match(await page.locator('#panel-run .bar:not(.io)').ariaSnapshot(), /button "Restart"/);
       });
     });
 
@@ -387,6 +387,140 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.evaluate(() => window.__midiInput.onmidimessage({ data: new Uint8Array([0x99]) }));
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       assert.equal(await app(page, (p) => p.machine.cpu.r[3] & 0xff), 0x99);
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+  describe('DOS files, standard input and the command line', () => {
+    let page;
+    before(async () => {
+      page = await openApp(browser, server.url, {
+        init: () => {
+          // "mount folder" picks a folder of the origin private file system (a real FileSystemDirectoryHandle)
+          window.showDirectoryPicker = async () => {
+            const root = await navigator.storage.getDirectory();
+            const dir = await root.getDirectoryHandle('mnt', { create: true });
+            const put = async (name, text) => { const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await w.write(text); await w.close(); };
+            await put('README.TXT', 'from the host');
+            await put('A long file name.txt', 'not visible to DOS');
+            return dir;
+          };
+        },
+      });
+    });
+    after(async () => { await page.context().close(); });
+
+    const runProgram = async (src) => {
+      await setSource(page, src);
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+    };
+
+    it('uploads a file to C: and previews it', async () => {
+      await page.click('[data-tab=files]');
+      await page.setInputFiles('#fs-file', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from the upload') }]);
+      await page.waitForFunction(() => /NOTES\.TXT/.test(document.querySelector('#fs-list').textContent));
+      await page.click('#fs-list button:has-text("NOTES.TXT")');
+      await page.waitForFunction(() => /hello from the upload/.test(document.querySelector('#fs-preview').textContent));
+    });
+
+    it('lets a program read uploaded files and write new ones, and shows them', async () => {
+      await runProgram(`org 100h
+  mov ax, 3D00h
+  mov dx, inname
+  int 21h
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 100
+  mov dx, buf
+  int 21h
+  mov si, ax
+  mov ah, 3Eh
+  int 21h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, outname
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, si
+  mov dx, buf
+  int 21h
+  mov ah, 3Eh
+  int 21h
+  ret
+inname db 'NOTES.TXT', 0
+outname db 'COPY.TXT', 0
+buf rb 100`);
+      await page.click('[data-tab=files]');
+      await page.waitForFunction(() => /COPY\.TXT/.test(document.querySelector('#fs-list').textContent));
+    });
+
+    it('keeps drive C: after a reload', async () => {
+      await page.waitForTimeout(800); // saved in the background
+      await page.reload();
+      await page.waitForFunction(() => window.__pocketasm);
+      await page.click('[data-tab=files]');
+      await page.waitForFunction(() => /COPY\.TXT/.test(document.querySelector('#fs-list').textContent));
+    });
+
+    it('passes the standard input box and the command line to the program', async () => {
+      await page.click('[data-tab=run]');
+      await page.fill('#cmdline', 'hello args');
+      await page.evaluate(() => { document.querySelector('#stdinbox').open = true; });
+      await page.fill('#stdin', 'piped text');
+      await runProgram(`org 100h
+  mov ah, 3Fh
+  xor bx, bx
+  mov cx, 50
+  mov dx, buf
+  int 21h
+  mov cx, ax
+  mov ah, 40h
+  mov bx, 1
+  int 21h
+  mov ah, 40h
+  mov bx, 1
+  mov cl, [80h]
+  xor ch, ch
+  mov dx, 81h
+  int 21h
+  ret
+buf rb 50`);
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'piped text hello args');
+      assert.ok(await page.locator('#console').isVisible(), 'the console shows standard output in text mode too');
+      await page.fill('#stdin', '');
+      await page.fill('#cmdline', '');
+    });
+
+    it('mounts a folder as D: (8.3 names only) and writes changes back', async () => {
+      await page.click('[data-tab=files]');
+      await page.click('#fs-mount');
+      await page.waitForFunction(() => document.querySelector('#fs-drive').value === 'D' && /README\.TXT/.test(document.querySelector('#fs-list').textContent));
+      assert.match(await page.textContent('#status'), /1 entries without a DOS 8\.3 name/);
+      await runProgram(`org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, fname
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 5
+  mov dx, text
+  int 21h
+  mov ah, 3Eh
+  int 21h
+  ret
+fname db 'D:\\RESULT.TXT', 0
+text db 'saved'`);
+      const onHost = () => page.evaluate(async () => {
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('mnt');
+        try { return await (await (await dir.getFileHandle('RESULT.TXT')).getFile()).text(); } catch { return null; }
+      });
+      // the file appears (empty) when it's created, and gets its content when the write is closed
+      let text = null;
+      for (let i = 0; i < 30 && text !== 'saved'; i++) { await page.waitForTimeout(100); text = await onHost(); }
+      assert.equal(text, 'saved');
     });
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));

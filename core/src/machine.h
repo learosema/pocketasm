@@ -82,6 +82,12 @@ public:
   void midiOut(double t, uint8_t b);
   void midiIn(uint8_t b);
 
+  /* standard input: redirected from a buffer (the UI's stdin box), or the keyboard with DOS line editing */
+  static constexpr uint32_t STDIN_CAP = 65536;
+  uint8_t stdinBuf[STDIN_CAP];
+  uint32_t stdinLen = 0, stdinPos = 0;
+  bool stdinRedirected = false;
+
   uint32_t portIn(uint32_t p, int sz);
   void portOut(uint32_t p, int sz, uint32_t v);
   bool hle(int n);
@@ -105,6 +111,9 @@ private:
   // MPU-401 (UART mode only)
   uint8_t mpuIn[256]; uint32_t mpuHead = 0, mpuLen = 0;
   bool mpuUart = false;
+  // console line editor (INT 21h/0Ah and reading CON): the line being typed, and a finished line not read yet
+  uint8_t editBuf[256]; uint32_t editLen = 0; bool editing = false;
+  uint8_t conLine[260]; uint32_t conLen = 0, conPos = 0;
   void mpuPush(uint8_t b) { if (mpuLen < 256) { mpuIn[(mpuHead + mpuLen) & 255] = b; mpuLen++; } }
 
   double pitPerInstr() const { return PIT_HZ / (ipf_ * 70); }
@@ -121,6 +130,10 @@ private:
   bool int1a(uint32_t ah);
   bool int21(uint32_t ah, uint32_t al);
   void dosChar(uint32_t c);
+  bool stdinGet(uint8_t &c) { if (stdinPos >= stdinLen) return false; c = stdinBuf[stdinPos++]; return true; }
+  int lineEdit(uint32_t max);
+  bool deviceIo(uint32_t ah, int dev);
+  bool bufferedInput();
   uint32_t keyPop();
   uint32_t scanPop() { uint32_t v = scanQ[scanHead]; scanHead = (scanHead + 1) & 255; scanLen--; return v; }
   void wr16(uint32_t a, uint32_t v) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); }

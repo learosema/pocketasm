@@ -11,9 +11,21 @@
 // Messages from the UI: {cmd, id?, ...}. Replies: {type: 'reply', id, result, error}. Unprompted: {type: 'snap'}, {type: 'stop', result}.
 
 import { Machine } from './machine.js';
+import { StoredDrive, FolderDrive } from './drives.js';
 import { MEM_SIZE } from '../x86.js';
 
 const m = new Machine();
+
+// DOS drives: C: from IndexedDB, D: a mounted host folder; changes are saved in the background
+const driveC = new StoredDrive(m.dos.drives.C);
+let driveD = null;
+let fsVersion = 0;
+m.dos.onChange = (letter, path) => {
+  fsVersion++;
+  if (letter === 'C') driveC.changed(path);
+  else if (letter === 'D' && driveD) driveD.changed(path);
+};
+const drivesReady = driveC.load();
 let frameDiv = 1;
 let running = false;
 let last = 0, lastSnap = 0, timer = 0;
@@ -41,7 +53,7 @@ function snapshot() {
       r: [...c.r], s: [...c.s], ip: c.ip, fl: c.fl, icount: c.icount, halted: c.halted, waiting: c.waitingForKey, error: c.error,
       mode: m.mode, cursorX: m.cursorX, cursorY: m.cursorY, paletteVersion: m.paletteVersion, pelMask: m.pelMask,
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
-      ipf: m.ipf, ticks: m.ticks, out, running, audioSent,
+      ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
     },
   }, [buf]);
   lastSnap = performance.now();
@@ -139,7 +151,33 @@ function startRunning() {
 }
 
 const COMMANDS = {
-  load({ bytes, org }) { running = false; m.load(bytes, org); outSent = 0; },
+  load({ bytes, org, cmdline = '', stdin = null }) {
+    running = false;
+    m.load(bytes, org, { cmdline });
+    m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
+    outSent = 0;
+  },
+  // file manager
+  fsList({ letter, dir }) { return { entries: m.dos.list(letter, dir), drives: Object.keys(m.dos.drives) }; },
+  fsRead({ letter, path }) { return m.dos.readFile(letter, path); },
+  fsWrite({ letter, path, data }) { return m.dos.writeFile(letter, path, new Uint8Array(data)); },
+  fsMkdir({ letter, path }) { return m.dos.mkdir(letter, path); },
+  fsDelete({ letter, path }) { return m.dos.remove(letter, path); },
+  async mount({ handle }) {
+    if (driveD) await driveD.flush();
+    const d = new FolderDrive(handle);
+    await d.load();
+    driveD = d;
+    m.dos.mount('D', d.drive);
+    fsVersion++;
+    return { skipped: d.skipped, name: handle.name };
+  },
+  async unmount() {
+    if (driveD) await driveD.flush();
+    driveD = null;
+    m.dos.unmount('D');
+    fsVersion++;
+  },
   speed({ ipf, frameDiv: fd }) { m.ipf = ipf; frameDiv = fd; },
   breakpoints({ list }) { m.breakpoints.clear(); for (const a of list) m.breakpoints.add(a); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
@@ -159,15 +197,19 @@ const COMMANDS = {
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
 };
 
-const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn']); // no snapshot needed afterwards
+const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsList', 'fsRead']); // no snapshot needed afterwards
 
+// Commands run in order. Until drive C: is loaded, they wait (in order); async commands (mount) are awaited.
+let queue = drivesReady.catch(() => {});
 onmessage = (e) => {
   const msg = e.data;
-  const fn = COMMANDS[msg.cmd];
-  let result, error = null;
-  try { result = fn ? fn(msg) : undefined; } catch (err) { error = err.message; }
-  if (!QUIET.has(msg.cmd)) snapshot();
-  if (msg.id !== undefined) postMessage({ type: 'reply', id: msg.id, result, error });
+  queue = queue.then(async () => {
+    const fn = COMMANDS[msg.cmd];
+    let result, error = null;
+    try { result = fn ? await fn(msg) : undefined; } catch (err) { error = err.message; }
+    if (!QUIET.has(msg.cmd)) snapshot();
+    if (msg.id !== undefined) postMessage({ type: 'reply', id: msg.id, result, error });
+  });
 };
 
 snapshot();

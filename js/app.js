@@ -11,6 +11,7 @@ import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, sni
 import { nasmToFasm } from './nasm.js';
 import { openFile, saveFile, download, rememberHandle, recallHandle, hasFileSystemAccess } from './files.js';
 import { Midi, midiSupported } from './midi.js';
+import { isDosName } from './core/dosfs.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -56,6 +57,7 @@ function showTab(name) {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
   if (name === 'export') refreshExport();
+  if (name === 'files') fsRefresh();
   if (name === 'run') updateDebug(true);
 }
 $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
@@ -215,7 +217,7 @@ async function start() {
   if (!r.ok) { showTab('code'); editor.goto(r.errors[0].line); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   stopRun();
-  try { await machine.load(r.bytes, r.org); } catch (e) { status(e.message, 'err'); return false; }
+  try { await machine.load(r.bytes, r.org, { cmdline: $('cmdline').value, stdin: $('stdin').value }); } catch (e) { status(e.message, 'err'); return false; }
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
@@ -420,7 +422,12 @@ function render() {
     }
   }
   const out = $('console');
-  if (machine.output && machine.mode === 0x13) { out.hidden = false; out.textContent = machine.output.slice(-2000); } else out.hidden = true;
+  // standard output (INT 21h) also goes to a console box, which keeps more than the screen and can be copied
+  if (machine.output) {
+    out.hidden = false;
+    const tail = machine.output.slice(-4000);
+    if (out.textContent !== tail) { out.textContent = tail; out.scrollTop = out.scrollHeight; }
+  } else out.hidden = true;
 }
 setInterval(() => { if (!running && curMode === 3 && document.querySelector('.panel.active')?.dataset.panel === 'run') render(); }, 500);
 
@@ -624,6 +631,127 @@ $('snipfile').addEventListener('change', async (e) => {
   } catch (err) { status('Import failed: ' + err.message, 'err'); }
 });
 renderSnippets();
+
+/* ------------------------------------------------------------------ files (DOS drives) */
+
+// command line and standard input for the program are remembered
+$('cmdline').value = store.get('cmdline', '');
+$('stdin').value = store.get('stdin', '');
+if ($('stdin').value) $('stdinbox').open = true;
+$('cmdline').addEventListener('input', () => store.set('cmdline', $('cmdline').value));
+$('stdin').addEventListener('input', () => store.set('stdin', $('stdin').value));
+
+let fsDrive = 'C', fsDir = '', fsSel = null;
+const fsJoin = (dir, name) => (dir ? dir + '\\' + name : name);
+const fsSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+async function fsRefresh() {
+  const res = await machine.fsList(fsDrive, fsDir);
+  if (!res.drives.includes(fsDrive)) { fsDrive = 'C'; fsDir = ''; return fsRefresh(); }
+  if (!res.entries) { fsDir = ''; return fsRefresh(); }
+  const sel = $('fs-drive');
+  sel.textContent = '';
+  for (const d of res.drives) { const o = document.createElement('option'); o.value = d; o.textContent = d + ':'; sel.append(o); }
+  sel.value = fsDrive;
+  $('fs-path').textContent = `${fsDrive}:\\${fsDir}`;
+  $('fs-up').disabled = !fsDir;
+  $('fs-mount').textContent = res.drives.includes('D') ? 'Unmount D:' : 'Mount folder…';
+  const ul = $('fs-list');
+  ul.textContent = '';
+  if (!res.entries.length) ul.innerHTML = '<li class="empty">This folder is empty.</li>';
+  for (const e of res.entries) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    const path = fsJoin(fsDir, e.name);
+    if (path === fsSel) b.className = 'sel';
+    const date = e.mtime ? new Date(e.mtime).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
+    b.innerHTML = '<span aria-hidden="true"></span><span class="fn"></span><span class="fs"></span><span class="fd"></span>';
+    b.children[0].textContent = e.dir ? '📁' : '📄';
+    b.children[1].textContent = e.name;
+    b.children[2].textContent = e.dir ? '' : fsSize(e.size);
+    b.children[3].textContent = date;
+    b.setAttribute('aria-label', e.dir ? `Folder ${e.name}` : `${e.name}, ${fsSize(e.size)}`);
+    b.addEventListener('click', () => { if (e.dir) { fsDir = path; fsSel = null; $('fs-view').hidden = true; fsRefresh(); } else fsShow(path); });
+    li.append(b);
+    ul.append(li);
+  }
+  if (fsSel && !res.entries.some((e) => fsJoin(fsDir, e.name) === fsSel)) { fsSel = null; $('fs-view').hidden = true; }
+}
+
+async function fsShow(path) {
+  fsSel = path;
+  const data = await machine.fsRead(fsDrive, path);
+  if (!data) { fsRefresh(); return; }
+  $('fs-view').hidden = false;
+  $('fs-name').textContent = `${path.split('\\').pop()} · ${fsSize(data.length)}`;
+  // text (CP437) when it looks like text, else a hex dump of the start
+  const head = data.subarray(0, 8192);
+  const binary = head.some((b) => b < 9 || (b > 13 && b < 32 && b !== 26));
+  let text = '';
+  if (!binary) for (const b of head) text += b === 13 ? '' : b === 10 || b === 9 ? String.fromCharCode(b) : CP437[b];
+  else for (let i = 0; i < Math.min(data.length, 512); i += 16) {
+    const row = [...data.subarray(i, i + 16)];
+    text += hex(i, 4) + '  ' + row.map((b) => hex(b, 2)).join(' ').padEnd(48) + ' ' + row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('') + '\n';
+  }
+  $('fs-preview').textContent = text + (data.length > head.length && !binary ? '\n…' : '');
+  fsRefresh();
+}
+
+$('fs-drive').addEventListener('change', () => { fsDrive = $('fs-drive').value; fsDir = ''; fsSel = null; $('fs-view').hidden = true; fsRefresh(); });
+$('fs-up').addEventListener('click', () => { fsDir = fsDir.includes('\\') ? fsDir.slice(0, fsDir.lastIndexOf('\\')) : ''; fsSel = null; $('fs-view').hidden = true; fsRefresh(); });
+$('fs-upload').addEventListener('click', () => $('fs-file').click());
+$('fs-file').addEventListener('change', async (e) => {
+  const files = [...e.target.files]; e.target.value = '';
+  const bad = [];
+  let n = 0;
+  for (const f of files) {
+    const name = f.name.toUpperCase();
+    if (!isDosName(name)) { bad.push(f.name); continue; }
+    if (f.size > 16 << 20) { bad.push(f.name + ' (over 16 MB)'); continue; }
+    if (await machine.fsWrite(fsDrive, fsJoin(fsDir, name), new Uint8Array(await f.arrayBuffer()))) n++;
+  }
+  status(bad.length ? `Not copied (DOS needs 8.3 names): ${bad.join(', ')}` : `Copied ${n} file${n === 1 ? '' : 's'} to ${fsDrive}:`, bad.length ? 'err' : 'ok');
+  fsRefresh();
+});
+$('fs-mkdir').addEventListener('click', async () => {
+  const name = (prompt('Name of the new folder (up to 8 characters):') || '').trim().toUpperCase();
+  if (!name) return;
+  if (!isDosName(name) || name.includes('.')) { status(`“${name}” is not a DOS folder name`, 'err'); return; }
+  if (!(await machine.fsMkdir(fsDrive, fsJoin(fsDir, name)))) status(`${name} exists already`, 'err');
+  fsRefresh();
+});
+$('fs-download').addEventListener('click', async () => {
+  if (!fsSel) return;
+  const data = await machine.fsRead(fsDrive, fsSel);
+  if (data) download(fsSel.split('\\').pop(), data);
+});
+$('fs-delete').addEventListener('click', async () => {
+  if (!fsSel || !confirm(`Delete ${fsDrive}:\\${fsSel}?`)) return;
+  await machine.fsDelete(fsDrive, fsSel);
+  fsSel = null; $('fs-view').hidden = true;
+  fsRefresh();
+});
+// mount a folder of this device as D: (File System Access API: Chromium-based browsers)
+if ('showDirectoryPicker' in window) $('fs-mount').hidden = false;
+$('fs-mount').addEventListener('click', async () => {
+  const res = await machine.fsList('C', '');
+  if (res.drives.includes('D')) { await machine.unmount(); fsDrive = 'C'; fsDir = ''; status('Unmounted D:'); fsRefresh(); return; }
+  let handle;
+  try { handle = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch { return; } // cancelled
+  status('Reading the folder…');
+  try {
+    const r = await machine.mount(handle);
+    fsDrive = 'D'; fsDir = '';
+    status(`Mounted “${r.name}” as D:` + (r.skipped ? ` (${r.skipped} entries without a DOS 8.3 name are not visible)` : ''), 'ok');
+  } catch (err) { status('Mount failed: ' + err.message, 'err'); }
+  fsRefresh();
+});
+let fsTimer = 0;
+machine.onFsChange = () => {
+  if (document.querySelector('.panel.active')?.dataset.panel !== 'files') return;
+  clearTimeout(fsTimer); fsTimer = setTimeout(fsRefresh, 300);
+};
 
 /* ------------------------------------------------------------------ export */
 
