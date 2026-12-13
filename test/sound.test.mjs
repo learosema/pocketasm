@@ -359,6 +359,16 @@ msgend:`;
     assert.deepEqual(m.takeMidiOut(), []);
   });
 
+  it('plays repeated notes as loud as the others (the MIDI example: E E F G G F E D)', () => {
+    // a repeated note re-uses its voice; on a fresh voice next to the fading one, the two oscillators interfere
+    // (before the fix, the second E measured about half as loud)
+    const { audio } = play(EXAMPLES.find((e) => e.id === 'midi').code, { seconds: 2.5 });
+    const rms = (from) => { const a = audio.slice(Math.round(from * RATE), Math.round((from + 0.1) * RATE)); return Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length); };
+    const onsets = Array.from({ length: 8 }, (_, i) => rms(i * 0.3)); // a note every 300 ms
+    const min = Math.min(...onsets), max = Math.max(...onsets);
+    assert.ok(min > 0.75 * max, `quietest note at ${(min / max * 100).toFixed(0)} % of the loudest: ${onsets.map((v) => v.toFixed(3)).join(' ')}`);
+  });
+
   it('is silent with MIDI out off', () => {
     const { audio } = play(mpu('90h, 60, 100'), { seconds: 0.3, setup: (mm) => { mm.midiMode = 'off'; } });
     assert.ok(!loud(audio));

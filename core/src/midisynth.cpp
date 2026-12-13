@@ -126,7 +126,14 @@ void MidiSynth::noteOn(int c, int note, int vel) {
   } else ins = &GENMIDI[ch[c].program];
   const int parts = (ins->flags & 4) ? 2 : 1;
   for (int p = 0; p < parts; p++) {
-    const int vi = allocate();
+    // re-use the voice that last played this note on this channel (still sounding, or fading out): starting the
+    // same pitch on a second voice next to it makes the two oscillators interfere, and the note gets quieter
+    int vi = -1;
+    for (int i = 0; i < 9; i++) {
+      const Voice &o = voice[i];
+      if (o.instr == ins && o.part == p && o.channel == c && o.note == note && (!o.on || c == 9)) { vi = i; break; }
+    }
+    if (vi < 0) vi = allocate();
     Voice &v = voice[vi];
     if (v.on) { v.on = false; setFrequency(vi, false); }
     v.on = true; v.held = false;
