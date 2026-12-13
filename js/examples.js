@@ -17,8 +17,7 @@ start:
         xor     ah, ah          ; wait for a key
         int     16h
 
-        mov     ax, 4C00h       ; exit
-        int     21h
+        ret                     ; back to DOS (a COM program can simply return)
 
 msg     db 'Hello from PocketASM!', 13, 10
         db 'Press any key...', 13, 10, '$'
@@ -80,8 +79,7 @@ start:
         int     16h
         mov     ax, 3
         int     10h
-        mov     ax, 4C00h
-        int     21h
+        ret                     ; back to DOS
 `,
   },
   {
@@ -168,8 +166,7 @@ start:
 
         mov     ax, 3
         int     10h
-        mov     ax, 4C00h
-        int     21h
+        ret                     ; back to DOS
 
 pal     times 256*3*2 db 0
 `,
@@ -241,8 +238,7 @@ start:
 
         mov     ax, 3
         int     10h
-        mov     ax, 4C00h
-        int     21h
+        ret                     ; back to DOS
 
 ; draw an 8x8 box at (px, py) with colour al
 box:

@@ -17,7 +17,7 @@
 <header>
   <h1>Pocket<span>ASM</span></h1>
   <div id="status" role="status" aria-live="polite">Ready</div>
-  <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)">▶ Run</button>
+  <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)"><span aria-hidden="true">▶</span> Run</button>
 </header>
 
 <nav id="tabs" role="tablist">
@@ -25,16 +25,17 @@
   <button role="tab" data-tab="run">Run</button>
   <button role="tab" data-tab="snippets">Snippets</button>
   <button role="tab" data-tab="export">Export</button>
-  <button role="tab" data-tab="gist">Gist</button>
 </nav>
 
 <main>
   <section id="panel-code" class="panel active" data-panel="code">
     <div class="bar">
       <button id="btn-new">New</button>
+      <button id="btn-open" title="Open a file (Ctrl+O)">Open</button>
+      <button id="btn-save" title="Save (Ctrl+S), save as… (Ctrl+Shift+S or Shift+click)">Save</button>
       <select id="examples" aria-label="Load example"><option value="">Examples…</option></select>
       <select id="syntax" aria-label="Assembler syntax"><option value="nasm">NASM</option><option value="fasm">FASM</option></select>
-      <input id="filename" aria-label="File name" value="program.asm" spellcheck="false">
+      <input id="filename" name="asm-filename" aria-label="File name" value="program.asm" spellcheck="false" autocomplete="off" autocapitalize="off">
       <span class="grow"></span>
       <button id="btn-asm" title="Assemble only">Check</button>
     </div>
@@ -45,11 +46,12 @@
 
   <section id="panel-run" class="panel" data-panel="run">
     <div class="bar">
-      <button id="btn-pause" title="Pause / continue">⏸</button>
-      <button id="btn-step" title="Step into (F11)">Step</button>
-      <button id="btn-over" title="Step over (F10)">Over</button>
-      <button id="btn-reset" title="Restart program">↺</button>
-      <select id="speed" aria-label="Speed">
+      <button id="btn-pause" title="Run / pause (F9)"><span aria-hidden="true">▶</span><span class="visually-hidden">Continue</span></button>
+      <button id="btn-step" title="Step into (F7 or F11)">Step</button>
+      <button id="btn-over" title="Step over (F8 or F10)">Over</button>
+      <button id="btn-reset" title="Restart program (Ctrl+F2)"><span aria-hidden="true">↺</span><span class="visually-hidden">Restart</span></button>
+      <select id="speed" aria-label="Speed" title="CPU speed. Slow-mo slows down the whole machine, including video and timer.">
+        <option value="slowmo">Slow-mo</option>
         <option value="2000">Slow</option>
         <option value="20000" selected>Normal</option>
         <option value="100000">Fast</option>
@@ -59,11 +61,12 @@
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas></div>
     <div id="pad" aria-label="On-screen keys"></div>
     <pre id="console" hidden></pre>
+    <div id="srcpane" class="srcpane" role="region" aria-label="Source around the current line" hidden></div>
     <div class="dbg">
       <div id="regs"></div>
       <div id="flags"></div>
       <div class="memctl">
-        <label>Memory <input id="memaddr" value="ds:0" spellcheck="false" autocapitalize="off"></label>
+        <label>Memory <input id="memaddr" name="mem-address" value="cs:100" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
         <label>Stack</label>
       </div>
       <pre id="mem"></pre>
@@ -73,7 +76,7 @@
 
   <section id="panel-snippets" class="panel" data-panel="snippets">
     <div class="bar">
-      <input id="snipsearch" type="search" placeholder="Search snippets…" aria-label="Search snippets">
+      <input id="snipsearch" name="snippet-search" type="search" autocomplete="off" placeholder="Search snippets…" aria-label="Search snippets">
       <button id="btn-snip-save" title="Save the selected text (or the whole program) as snippet">+ Save</button>
     </div>
     <ul id="sniplist"></ul>
@@ -97,32 +100,6 @@
     <p id="exportinfo" class="hint"></p>
   </section>
 
-  <section id="panel-gist" class="panel" data-panel="gist">
-    <div class="form">
-      <label>GitHub token <small>(only needed to save or to list your gists; scope: <code>gist</code>)</small>
-        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_… or github_pat_…"></label>
-      <label class="check"><input id="remember" type="checkbox"> Remember the token in this browser</label>
-      <p class="warn">⚠ A remembered token is stored unencrypted in this browser's localStorage. Anything running on this origin can read it. Use a fine-grained token that only has the Gists permission, and leave the box unchecked on shared devices.</p>
-
-      <label>Load by gist URL or id
-        <span class="row"><input id="gistid" placeholder="https://gist.github.com/user/… or id" spellcheck="false" autocapitalize="off"><button id="btn-gist-load">Load</button></span></label>
-
-      <div class="row">
-        <button id="btn-gist-list">My gists</button>
-        <span class="grow"></span>
-      </div>
-      <ul id="gistlist"></ul>
-
-      <hr>
-      <label>Description <input id="gistdesc" placeholder="What is this?"></label>
-      <label class="check"><input id="gistpublic" type="checkbox"> Public (otherwise secret: anyone with the link can read it)</label>
-      <div class="row">
-        <button id="btn-gist-save" class="primary">Save to gist</button>
-        <button id="btn-gist-new">Save as new gist</button>
-      </div>
-      <p id="gistinfo" class="hint"></p>
-    </div>
-  </section>
 </main>
 
 <script type="module" src="js/app.js"></script>

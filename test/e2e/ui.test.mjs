@@ -1,0 +1,260 @@
+// Browser tests for the UI (headless Chromium via playwright-core). Run with `npm run test:e2e`.
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { skipReason, startServer, launch, openApp, setSource, app, waitForStop } from './harness.mjs';
+
+const LOOP = `org 100h
+        mov     cx, 3
+again:  inc     ax
+        loop    again
+        ret`;
+
+const CALL = `org 100h
+        call    sub1
+        mov     bx, 1
+        ret
+sub1:   mov     dx, 7
+        ret`;
+
+describe('UI (browser)', { skip: skipReason }, () => {
+  let server, browser;
+  before(async () => { server = await startServer(); browser = await launch(); });
+  after(async () => { await browser?.close(); await server?.close(); });
+
+  describe('wide screen', () => {
+    let page;
+    before(async () => { page = await openApp(browser, server.url); });
+    after(async () => { await page.context().close(); });
+
+    it('has no password field (Chrome username autofill trigger) and no gist tab', async () => {
+      assert.equal(await page.locator('input[type=password]').count(), 0);
+      assert.equal(await page.locator('[data-tab=gist]').count(), 0);
+    });
+
+    describe('debugger', () => {
+      it('continues from a breakpoint with the play button', async () => {
+        await setSource(page, LOOP);
+        await app(page, (p) => { p.editor.breakpoints.clear(); p.editor.toggleBreakpoint(3); });
+        await page.click('#btn-run');
+        await waitForStop(page, 3);
+        const ax = () => app(page, (p) => p.machine.cpu.r[0] & 0xffff);
+        assert.equal(await ax(), 0);
+        for (let hit = 1; hit <= 2; hit++) {
+          await page.click('#btn-pause');
+          await page.waitForFunction((n) => (window.__pocketasm.machine.cpu.r[0] & 0xffff) === n, hit);
+          await waitForStop(page, 3);
+        }
+        await page.click('#btn-pause');
+        await page.waitForFunction(() => window.__pocketasm.machine.exited);
+        assert.equal(await ax(), 3);
+      });
+
+      it('starts the memory view at the entry point', async () => {
+        assert.equal(await page.inputValue('#memaddr'), 'cs:0100');
+      });
+
+      it('toggles a breakpoint on the cursor line with F2', async () => {
+        await app(page, (p) => p.editor.breakpoints.clear());
+        await setSource(page, CALL);
+        await page.evaluate(() => { const ta = window.__pocketasm.editor.ta; const i = ta.value.indexOf('mov     bx'); ta.focus(); ta.setSelectionRange(i, i); });
+        await page.keyboard.press('F2');
+        assert.ok(await app(page, (p) => p.editor.breakpoints.has(3)));
+        await page.keyboard.press('F2');
+        assert.ok(!(await app(page, (p) => p.editor.breakpoints.has(3))));
+      });
+
+      it('steps over with F8, resets with Ctrl+F2 and steps into with F7', async () => {
+        await page.click('#btn-reset');
+        await page.keyboard.press('F8');
+        await page.waitForFunction(() => window.__pocketasm.machine.cpu.ip === 0x103);
+        await page.keyboard.press('Control+F2');
+        await page.keyboard.press('F7');
+        assert.equal(await app(page, (p) => p.machine.cpu.ip), 0x107);
+      });
+
+      it('highlights the bytes of the current instruction in the memory view', async () => {
+        // mov dx, 7 = 3 bytes, marked in the hex and in the ASCII column
+        assert.equal(await page.locator('#mem mark').count(), 6);
+      });
+
+      it('hides the mini source pane on wide screens (the editor is visible)', async () => {
+        assert.ok(!(await page.locator('#srcpane').isVisible()));
+      });
+    });
+
+    describe('running', () => {
+      before(async () => {
+        let long = 'org 100h\nstart:\n';
+        for (let i = 0; i < 200; i++) long += `        nop ; line ${i}\n`;
+        await setSource(page, long + '        jmp     start\n');
+        await page.click('#btn-run');
+        await page.waitForTimeout(300);
+      });
+
+      it('lets the editor scroll while the program runs', async () => {
+        await page.evaluate(() => { document.querySelector('.ed-scroll').scrollTop = 0; });
+        await page.waitForTimeout(800);
+        assert.equal(await page.evaluate(() => document.querySelector('.ed-scroll').scrollTop), 0);
+        assert.ok(await app(page, (p) => p.editor.current) > 0, 'current line is still tracked');
+      });
+
+      it('reveals the current line again when paused', async () => {
+        await page.click('#btn-pause');
+        const line = await app(page, (p) => p.editor.current);
+        const top = await page.evaluate(() => document.querySelector('.ed-scroll').scrollTop);
+        assert.ok(top > 0 || line < 20, `line ${line}, scrollTop ${top}`);
+      });
+
+      it('applies speed changes to a running program', async () => {
+        await page.click('#btn-pause');
+        await page.selectOption('#speed', '500000');
+        assert.equal(await app(page, (p) => p.machine.ipf), 500000);
+      });
+
+      it('runs about 1/20 of a Normal frame per display frame in Slow-mo', async () => {
+        await page.selectOption('#speed', 'slowmo');
+        const ic = () => app(page, (p) => p.machine.cpu.icount);
+        const a = await ic();
+        await page.waitForTimeout(1000);
+        const perSecond = (await ic()) - a; // Normal at 60 fps would be ~1,200,000
+        assert.ok(perSecond > 10000 && perSecond < 200000, `${perSecond} instructions/s`);
+        await page.selectOption('#speed', '20000');
+        await page.click('#btn-pause');
+      });
+    });
+
+    describe('accessibility', () => {
+      it('hides button symbols from screen readers and gives the buttons text labels', async () => {
+        assert.equal(await page.locator('#btn-pause [aria-hidden=true], #btn-reset [aria-hidden=true], #btn-run [aria-hidden=true]').count(), 3);
+        const snap = await page.locator('header').ariaSnapshot();
+        assert.match(snap, /button "Run"/);
+        assert.match(await page.locator('#panel-run .bar').ariaSnapshot(), /button "(Continue|Pause)"/);
+        assert.match(await page.locator('#panel-run .bar').ariaSnapshot(), /button "Restart"/);
+      });
+    });
+
+    describe('snippets and templates', () => {
+      const insertSkeleton = async () => {
+        await page.click('[data-tab=snippets]');
+        await page.locator('#sniplist li', { hasText: 'COM program skeleton' }).click();
+        return app(page, (p) => p.editor.value);
+      };
+
+      it('inserts the COM skeleton without a second org into existing code', async () => {
+        await setSource(page, 'org 100h\n        nop\n');
+        const text = await insertSkeleton();
+        assert.equal((text.match(/^\s*org\b/gm) || []).length, 1, text);
+      });
+
+      it('inserts the full COM skeleton, ending with ret, into an empty editor', async () => {
+        await setSource(page, '');
+        const text = await insertSkeleton();
+        assert.match(text, /org 100h/);
+        assert.match(text, /\bret\b/);
+        assert.doesNotMatch(text, /4C00h/i);
+      });
+
+      it('starts a new program that ends with ret', async () => {
+        page.once('dialog', (d) => d.accept());
+        await page.click('#btn-new');
+        const text = await app(page, (p) => p.editor.value);
+        assert.match(text, /\bret\b/);
+        assert.doesNotMatch(text, /4C00h/i);
+      });
+    });
+
+    it('restores the source after a reload (soft save)', async () => {
+      await setSource(page, 'org 100h\n; soft save marker\n        ret\n');
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await page.reload();
+      await page.waitForFunction(() => window.__pocketasm);
+      assert.match(await app(page, (p) => p.editor.value), /soft save marker/);
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
+  describe('phone without the File System Access API', () => {
+    let page, dir;
+    before(async () => {
+      page = await openApp(browser, server.url, { width: 390, height: 844, noFSA: true });
+      dir = mkdtempSync(join(tmpdir(), 'pocketasm-e2e-'));
+    });
+    after(async () => { await page.context().close(); });
+
+    it('shows the source around the current line in the Run tab while paused', async () => {
+      await setSource(page, LOOP);
+      await app(page, (p) => p.editor.toggleBreakpoint(3));
+      await page.click('#btn-run');
+      await waitForStop(page, 3);
+      assert.ok(await page.locator('#srcpane').isVisible());
+      assert.match(await page.locator('#srcpane .sl.cur').innerText(), /inc\s+ax/);
+    });
+
+    it('opens a file through the file input', async () => {
+      await page.click('[data-tab=code]');
+      const file = join(dir, 'upload.asm');
+      writeFileSync(file, 'org 100h\n; uploaded file\n        ret\n');
+      page.once('dialog', (d) => d.accept());
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#btn-open')]);
+      await chooser.setFiles(file);
+      await page.waitForFunction(() => /uploaded file/.test(window.__pocketasm.editor.value));
+      assert.equal(await page.inputValue('#filename'), 'upload.asm');
+    });
+
+    it('saves by downloading the source', async () => {
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-save')]);
+      const out = join(dir, 'downloaded.asm');
+      await dl.saveAs(out);
+      assert.equal(dl.suggestedFilename(), 'upload.asm');
+      assert.match(readFileSync(out, 'utf8'), /uploaded file/);
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
+  describe('File System Access API (mocked pickers)', () => {
+    let page;
+    before(async () => {
+      page = await openApp(browser, server.url);
+      await page.evaluate(() => {
+        window.__written = [];
+        const handle = (name, text) => ({
+          name, kind: 'file',
+          getFile: async () => new File([text], name),
+          queryPermission: async () => 'granted',
+          createWritable: async () => ({ write: async (t) => window.__written.push([name, t]), close: async () => {} }),
+        });
+        window.showOpenFilePicker = async () => [handle('disk.asm', 'org 100h\n; from disk\n ret\n')];
+        window.showSaveFilePicker = async () => handle('saved-as.asm', '');
+      });
+      page.once('dialog', (d) => d.accept());
+      await page.click('#btn-open');
+      await page.waitForFunction(() => /from disk/.test(window.__pocketasm.editor.value));
+    });
+    after(async () => { await page.context().close(); });
+
+    const written = () => page.evaluate(() => window.__written);
+
+    it('writes back to the opened file with Ctrl+S', async () => {
+      await setSource(page, 'org 100h\n; edited\n ret\n');
+      await page.keyboard.press('Control+s');
+      await page.waitForFunction(() => window.__written.length === 1);
+      const [[name, text]] = await written();
+      assert.equal(name, 'disk.asm');
+      assert.match(text, /edited/);
+    });
+
+    it('saves as a new file with Ctrl+Shift+S', async () => {
+      await page.keyboard.press('Control+Shift+S');
+      await page.waitForFunction(() => window.__written.length === 2);
+      assert.equal((await written())[1][0], 'saved-as.asm');
+      assert.equal(await page.inputValue('#filename'), 'saved-as.asm');
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+});

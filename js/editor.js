@@ -51,11 +51,7 @@ export class Editor {
     this.ta.addEventListener('keydown', (e) => this.key(e));
     this.gutter.addEventListener('click', (e) => {
       const el = e.target.closest('[data-line]');
-      if (!el) return;
-      const n = +el.dataset.line;
-      if (this.breakpoints.has(n)) this.breakpoints.delete(n); else this.breakpoints.add(n);
-      this.render();
-      this.onBreakpoint && this.onBreakpoint(this.breakpoints);
+      if (el) this.toggleBreakpoint(+el.dataset.line);
     });
     this.lineH = 0;
   }
@@ -116,7 +112,28 @@ export class Editor {
     this.render();
   }
 
-  setCurrent(line) { this.current = line || 0; this.render(); if (line) this.reveal(line); }
+  toggleBreakpoint(n) {
+    if (this.breakpoints.has(n)) this.breakpoints.delete(n); else this.breakpoints.add(n);
+    this.render();
+    this.onBreakpoint && this.onBreakpoint(this.breakpoints);
+  }
+
+  /** 1-based line number of the caret. */
+  cursorLine() { return this.ta.value.slice(0, this.ta.selectionStart).split('\n').length; }
+
+  /**
+   * Mark the line that is about to execute. Only toggles classes (cheap enough to call while running).
+   * With `reveal`, scrolls it into view; while a program runs freely, callers pass false so the user can scroll.
+   */
+  setCurrent(line, reveal = true) {
+    line = line || 0;
+    if (line !== this.current) {
+      for (const el of [this.gutter.children[this.current - 1], this.hl.children[this.current - 1]]) el?.classList.remove('cur');
+      for (const el of [this.gutter.children[line - 1], this.hl.children[line - 1]]) el?.classList.add('cur');
+      this.current = line;
+    }
+    if (line && reveal) this.reveal(line);
+  }
 
   reveal(line) {
     const lh = this.lineHeight();

@@ -28,8 +28,8 @@ main { flex: 1; min-height: 0; position: relative; }
 .bar input[type=search], .bar #filename { flex: 1; min-width: 80px; }
 .grow { flex: 1; }
 .hint { color: var(--dim); font-size: 13px; margin: 0; }
-.warn { color: var(--warn); font-size: 13px; margin: 0; }
 code { font-family: var(--mono); }
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 /* editor */
 #editor { flex: 1; min-height: 160px; border: 1px solid var(--bg3); border-radius: 6px; background: var(--bg2); overflow: hidden; display: flex; }
@@ -62,6 +62,13 @@ code { font-family: var(--mono); }
 #pad { display: none; gap: 4px; flex-wrap: wrap; justify-content: center; }
 #pad button { min-width: 44px; min-height: 40px; touch-action: none; user-select: none; }
 @media (pointer: coarse) { #pad { display: flex; } }
+.srcpane { background: var(--bg2); border-radius: 6px; padding: 4px 0; font: 13px/var(--lh) var(--mono); white-space: pre; overflow-x: auto; flex: none; }
+.srcpane .sl { padding: 0 8px; }
+.srcpane .sl.cur { background: rgba(92, 200, 255, .18); }
+.srcpane .sl.bp .ln { background: #7a2530; color: #fff; }
+.srcpane .ln { display: inline-block; min-width: 3.5ch; margin-right: 1ch; padding-right: 4px; text-align: right; color: var(--dim); user-select: none; }
+.srcpane i { font-style: normal; }
+#mem mark { background: rgba(92, 200, 255, .35); color: var(--fg); border-radius: 2px; }
 #console { margin: 0; background: var(--bg2); padding: 6px 8px; border-radius: 6px; font: 13px var(--mono); white-space: pre-wrap; max-height: 20vh; overflow: auto; }
 .dbg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font: 12px/1.35 var(--mono); }
 #regs, #flags { grid-column: 1 / -1; }
@@ -75,20 +82,14 @@ code { font-family: var(--mono); }
 #mem { grid-column: 1; } #stack { grid-column: 2; }
 @media (max-width: 520px) { .dbg { grid-template-columns: 1fr; } #mem, #stack { grid-column: 1; } }
 
-/* lists, forms */
-ul#sniplist, ul#gistlist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
-#sniplist li, #gistlist li { background: var(--bg2); border-radius: 6px; padding: 8px 10px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
-#sniplist li:active, #gistlist li:active { background: var(--bg3); }
-#sniplist .nm { flex: 1; min-width: 0; } #sniplist small, #gistlist small { color: var(--dim); display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* lists */
+ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+#sniplist li { background: var(--bg2); border-radius: 6px; padding: 8px 10px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+#sniplist li:active { background: var(--bg3); }
+#sniplist .nm { flex: 1; min-width: 0; } #sniplist small { color: var(--dim); display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sniplist .del { padding: 2px 9px; min-height: 28px; }
 #sniplist .user { color: var(--ok); font-size: 11px; }
 #exportout { flex: 1; min-height: 200px; background: var(--bg2); color: var(--fg); border: 1px solid var(--bg3); border-radius: 6px; padding: 8px; font: 12px/1.4 var(--mono); resize: none; white-space: pre; }
-.form { display: flex; flex-direction: column; gap: 10px; }
-.form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--dim); }
-.form label.check { flex-direction: row; align-items: center; gap: 8px; }
-.form input:not([type=checkbox]) { width: 100%; }
-.row { display: flex; gap: 6px; align-items: center; } .row input { flex: 1; }
-hr { border: 0; border-top: 1px solid var(--bg3); width: 100%; }
 
 /* wide screens: code on the left, everything else on the right */
 @media (min-width: 900px) {
@@ -99,5 +100,6 @@ hr { border: 0; border-top: 1px solid var(--bg3); width: 100%; }
   .panel.active:not(#panel-code) { display: flex; }
   nav button[data-tab=code] { display: none; }
   #panel-run { flex: 1; }
+  .srcpane { display: none; } /* the editor is visible next to the run panel */
 }
 @media (max-width: 899px) { #panel-code:not(.active) { display: none; } }

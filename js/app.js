@@ -4,12 +4,12 @@ import { assemble } from './asm.js';
 import { Machine } from './machine.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './cpu.js';
 import { CP437 } from './cp437.js';
-import { Editor } from './editor.js';
+import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
-import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId } from './snippets.js';
+import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
-import { loadGist, listGists, saveGist, parseGistId, isAsmFile } from './gist.js';
+import { openFile, saveFile, download, rememberHandle, recallHandle, hasFileSystemAccess } from './files.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -17,6 +17,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('pocketasm.' + k, v); } catch { /* storage unavailable */ } },
   del(k) { try { localStorage.removeItem('pocketasm.' + k); } catch { /* ignore */ } },
 };
+const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const hex = (n, w) => (n >>> 0).toString(16).toUpperCase().padStart(w, '0');
 let syntax = store.get('syntax', 'nasm') === 'fasm' ? 'fasm' : 'nasm';
 const dialect = (nasmText) => (syntax === 'fasm' ? nasmToFasm(nasmText) : nasmText);
@@ -30,7 +31,18 @@ let loaded = false; // machine holds a program
 let rafId = 0;
 let prevRegs = null;
 let lastDbg = 0;
-let gistState = { id: null, filename: null };
+
+/** Button content: a decorative symbol hidden from screen readers plus a text label (visible or visually hidden). */
+function iconLabel(el, icon, label, showLabel = false) {
+  el.textContent = '';
+  const i = document.createElement('span');
+  i.setAttribute('aria-hidden', 'true'); i.textContent = icon;
+  const t = document.createElement('span');
+  t.textContent = showLabel ? ' ' + label : label;
+  if (!showLabel) t.className = 'visually-hidden';
+  el.append(i, t);
+}
+const setRunning = (on) => { running = on; iconLabel($('btn-pause'), on ? '⏸' : '▶', on ? 'Pause' : 'Continue'); };
 
 const status = (msg, cls = '') => { const s = $('status'); s.textContent = msg; s.className = cls; };
 
@@ -74,7 +86,7 @@ $('syntax').addEventListener('change', () => {
     store.set('src', editor.value);
   }
   syntax = next; store.set('syntax', syntax);
-  stopRun(); loaded = false;
+  stopRun(); loaded = false; editor.setCurrent(0);
   doAssemble(false);
 });
 $('filename').addEventListener('input', () => store.set('name', $('filename').value));
@@ -89,18 +101,65 @@ $('examples').addEventListener('change', (e) => {
 });
 $('btn-new').addEventListener('click', () => {
   if (editor.value.trim() && !confirm('Discard the current program?')) return;
-  setSource(dialect('bits 16\norg 100h\n\nstart:\n        \n        mov     ax, 4C00h\n        int     21h\n'), 'program.asm');
+  setSource(dialect('bits 16\norg 100h\n\nstart:\n        \n        ret\n'), 'program.asm');
 });
 
-function setSource(text, name) {
+// handle of the file that Save writes to (File System Access API only); null for examples, New, uploads
+let fileHandle = null, fileHandleSet = false;
+recallHandle().then((h) => { if (h && !fileHandleSet) fileHandle = h; });
+
+function setSource(text, name, handle = null) {
   editor.breakpoints.clear();
   editor.value = text;
   store.set('src', text);
   if (name) { $('filename').value = name; store.set('name', name); }
-  gistState = { id: null, filename: null };
-  stopRun(); loaded = false;
+  fileHandle = handle; fileHandleSet = true; rememberHandle(handle);
+  stopRun(); loaded = false; editor.setCurrent(0);
   doAssemble(false);
 }
+
+/* ------------------------------------------------------------------ files */
+
+async function openSource() {
+  if (editor.value.trim() && !isDefault(editor.value) && !confirm('Replace the current program with a file?')) return;
+  try {
+    const f = await openFile();
+    if (!f) return;
+    setSource(f.text, f.name, f.handle);
+    status(`Opened ${f.name}`, 'ok');
+  } catch (e) { status('Open failed: ' + e.message, 'err'); }
+}
+
+async function saveSource(saveAs = false) {
+  const name = $('filename').value.trim() || 'program.asm';
+  try {
+    const r = await saveFile({ text: editor.value, name, handle: fileHandle, saveAs });
+    if (!r) return;
+    if (r.handle) { fileHandle = r.handle; fileHandleSet = true; rememberHandle(r.handle); }
+    if (r.name !== $('filename').value) { $('filename').value = r.name; store.set('name', r.name); }
+    status(r.downloaded ? `Downloaded ${r.name}` : `Saved ${r.name}`, 'ok');
+  } catch (e) { status('Save failed: ' + e.message, 'err'); }
+}
+
+$('btn-open').addEventListener('click', openSource);
+$('btn-save').addEventListener('click', (e) => saveSource(e.shiftKey));
+if (!hasFileSystemAccess()) $('btn-save').title = 'Download the source file (Ctrl+S)';
+
+// the installed PWA can be opened with .asm files from the OS (manifest file_handlers)
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async (params) => {
+    const h = params.files?.[0];
+    if (!h) return;
+    const file = await h.getFile();
+    setSource(await file.text(), file.name, h);
+    status(`Opened ${file.name}`, 'ok');
+  });
+}
+
+// soft save: the source is stored 300 ms after each edit; also flush when the app goes to the background or closes
+const flushSource = () => { clearTimeout(saveTimer); store.set('src', editor.value); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSource(); });
+addEventListener('pagehide', flushSource);
 
 // quick keys for phone keyboards
 const QUICK = [['Tab', '        '], ['[', '['], [']', ']'], [':', ':'], [',', ','], [';', ';'], ['+', '+'], ['$', '$'], ["'", "'"], ['.', '.'], ['0x', '0x'], ['h', 'h']];
@@ -149,11 +208,14 @@ function applyBreakpoints() {
 }
 
 function start() {
+  clearTimeout(asmTimer); // assembling now; a pending background assemble would overwrite the status
   const r = doAssemble();
   if (!r.ok) { showTab('code'); editor.goto(r.errors[0].line); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   try { machine.load(r.bytes, r.org); } catch (e) { status(e.message, 'err'); return false; }
-  machine.ipf = +$('speed').value;
+  applySpeed();
+  // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
+  if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
   loaded = true;
   prevRegs = null;
   applyBreakpoints();
@@ -161,11 +223,24 @@ function start() {
   return true;
 }
 
-function stopRun() { running = false; cancelAnimationFrame(rafId); $('btn-pause').textContent = '▶'; }
+function stopRun() { setRunning(false); cancelAnimationFrame(rafId); }
+
+// Speed: Slow…Turbo set the CPU speed (instructions per video frame), so programs that sync to the retrace or the
+// timer look the same at every setting, like on a faster PC. Slow-mo keeps the Normal CPU speed but advances the
+// whole machine (video frames and timer too) 20 times slower, to watch the code execute.
+const SLOWMO = 20;
+let frameDiv = 1;
+function applySpeed() {
+  const v = $('speed').value;
+  frameDiv = v === 'slowmo' ? SLOWMO : 1;
+  machine.ipf = v === 'slowmo' ? 20000 : +v;
+}
+$('speed').value = store.get('speed', '20000');
+if (!$('speed').value) $('speed').value = '20000';
 
 function runLoop() {
   if (!running) return;
-  const res = machine.run(machine.ipf);
+  const res = machine.run(Math.ceil(machine.ipf / frameDiv));
   render();
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
@@ -178,8 +253,8 @@ function runLoop() {
 }
 
 function handleStop(res) {
-  running = false; $('btn-pause').textContent = '▶';
-  render(); updateDebug(true);
+  setRunning(false);
+  render(); updateDebug(true, true);
   const cpu = machine.cpu;
   switch (res) {
     case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}`); break;
@@ -194,8 +269,7 @@ function handleStop(res) {
 function go() {
   if (!loaded && !start()) return;
   if (machine.exited || machine.cpu.error) { if (!start()) return; }
-  running = true;
-  $('btn-pause').textContent = '⏸';
+  setRunning(true);
   status('Running…');
   $('screen').focus({ preventScroll: true });
   rafId = requestAnimationFrame(runLoop);
@@ -209,9 +283,9 @@ function runFresh() {
   go();
 }
 $('btn-run').addEventListener('click', runFresh);
-$('btn-reset').addEventListener('click', () => { stopRun(); loaded = false; if (start()) { render(); updateDebug(true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); } });
-$('btn-pause').addEventListener('click', () => { if (running) { stopRun(); status('Paused'); updateDebug(true); } else go(); });
-$('speed').addEventListener('change', () => { machine.ipf = +$('speed').value; });
+$('btn-reset').addEventListener('click', () => { stopRun(); loaded = false; if (start()) { render(); updateDebug(true, true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); } });
+$('btn-pause').addEventListener('click', () => { if (running) { stopRun(); status('Paused'); updateDebug(true, true); } else go(); });
+$('speed').addEventListener('change', () => { store.set('speed', $('speed').value); applySpeed(); });
 
 function stepInto() {
   if (!loaded && !start()) return;
@@ -230,7 +304,7 @@ function stepOver() {
   if (!cur) return finishStep(machine.stepOne());
   const res = machine.stepOver(cur.addr + cur.bytes.length);
   if (res === 'running') {
-    running = true; $('btn-pause').textContent = '⏸'; rafId = requestAnimationFrame(runLoop);
+    setRunning(true); rafId = requestAnimationFrame(runLoop);
     return;
   }
   finishStep(res);
@@ -238,7 +312,7 @@ function stepOver() {
 
 function finishStep(res) {
   render();
-  updateDebug(true);
+  updateDebug(true, true);
   if (res === 'ok') status(`Step · ${hex4(machine.cpu.s[CS])}:${hex4(machine.cpu.ip)}`);
   else if (res === 'wait') status('Waiting for a key (press one, then step again)');
   else handleStop(res);
@@ -295,28 +369,42 @@ const CAPTURE = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Spa
 function guestKey(e, down) {
   if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select')) return;
   if (e.target instanceof HTMLElement && e.target.closest('button') && e.code === 'Space') return;
-  if (e.key === 'F10' || e.key === 'F11') return;
+  if (DEBUG_KEYS.has(e.key)) return;
   if (!(running || (loaded && !machine.exited))) return;
   if (document.querySelector('.panel.active')?.dataset.panel !== 'run' && !wide()) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   machine.key(e.code, e.key, down);
   if (CAPTURE.has(e.code) || e.key.length === 1) e.preventDefault();
 }
+// Debugger keys: Turbo Debugger style (F7/F8/F9/F2/Ctrl+F2), with the Visual Studio keys F10/F11 as aliases.
+function toggleBreakpointAtCursor() {
+  const line = editor.cursorLine();
+  editor.toggleBreakpoint(line);
+  status(`${editor.breakpoints.has(line) ? 'Breakpoint set on' : 'Breakpoint removed from'} line ${line}`);
+}
+function resetProgram() { $('btn-reset').click(); }
+function toggleRun() { $('btn-pause').click(); }
+const DEBUG_KEYS = new Map([['F7', stepInto], ['F11', stepInto], ['F8', stepOver], ['F10', stepOver], ['F9', toggleRun], ['F2', toggleBreakpointAtCursor]]);
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'F11') { e.preventDefault(); stepInto(); return; }
-  if (e.key === 'F10') { e.preventDefault(); stepOver(); return; }
+  if (e.key === 'F2' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); resetProgram(); return; }
+  const action = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && DEBUG_KEYS.get(e.key);
+  if (action) { e.preventDefault(); action(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runFresh(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); saveSource(e.shiftKey); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyO') { e.preventDefault(); openSource(); return; }
   guestKey(e, true);
 });
 document.addEventListener('keyup', (e) => guestKey(e, false));
 canvas.addEventListener('pointerdown', () => canvas.focus());
 
 // on-screen keys for touch devices
+const PAD_NAMES = { ArrowLeft: 'Left arrow', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowRight: 'Right arrow' };
 const PAD = [['←', 'ArrowLeft', 'ArrowLeft'], ['↑', 'ArrowUp', 'ArrowUp'], ['↓', 'ArrowDown', 'ArrowDown'], ['→', 'ArrowRight', 'ArrowRight'],
   ['Space', 'Space', ' '], ['Enter', 'Enter', 'Enter'], ['Esc', 'Escape', 'Escape'], ['Y', 'KeyY', 'y'], ['N', 'KeyN', 'n']];
 for (const [label, code, key] of PAD) {
   const b = document.createElement('button');
-  b.textContent = label; b.type = 'button';
+  if (PAD_NAMES[code]) iconLabel(b, label, PAD_NAMES[code]); else b.textContent = label;
+  b.type = 'button';
   const down = (e) => { e.preventDefault(); machine.key(code, key, true); };
   const up = (e) => { e.preventDefault(); machine.key(code, key, false); };
   b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
@@ -329,9 +417,16 @@ const REGN = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 const SEGN = ['es', 'cs', 'ss', 'ds', 'fs', 'gs'];
 const FLAGS = [['O', OF], ['D', DF], ['I', IF], ['T', TF], ['S', SF], ['Z', ZF], ['A', AF], ['P', PF], ['C', CF]];
 
-function updateDebug(force = false) {
-  if (!force && document.querySelector('.panel.active')?.dataset.panel !== 'run') return;
+// reveal: scroll the editor to the current line. Only done when execution stops, so the code can be scrolled while it runs.
+function updateDebug(force = false, reveal = false) {
   const cpu = machine.cpu;
+  // the statement that is about to execute (only inside the loaded program)
+  const inProg = loaded && result && cpu.s[CS] === machine.loadSeg && !machine.exited;
+  const stmt = inProg ? result.stmts.find((st) => st.addr === cpu.ip && st.bytes.length) : null;
+  const line = inProg ? result.addrLine.get(cpu.ip) || 0 : 0;
+  editor.setCurrent(line, reveal);
+
+  if (!force && document.querySelector('.panel.active')?.dataset.panel !== 'run') return;
   const cur = [...cpu.r, ...cpu.s, cpu.ip, cpu.fl];
   const parts = [];
   const add = (name, val, w, i) => {
@@ -345,10 +440,7 @@ function updateDebug(force = false) {
   $('flags').innerHTML = FLAGS.map(([n, m]) => `<span class="${cpu.fl & m ? 'on' : ''}">${n}${cpu.fl & m ? 1 : 0}</span>`).join('') + `<span>fl ${hex(cpu.fl, 4)}</span>`;
   prevRegs = cur;
 
-  // source line highlight
-  let line = 0;
-  if (loaded && result && cpu.s[CS] === machine.loadSeg && !machine.exited) line = result.addrLine.get(cpu.ip) || 0;
-  editor.setCurrent(line);
+  renderSourcePane(line);
 
   // stack
   const ss = cpu.s[SS] << 4, sp = cpu.r[4] & 0xffff;
@@ -360,20 +452,40 @@ function updateDebug(force = false) {
   }
   $('stack').textContent = lines.join('\n');
 
-  // memory
+  // memory, with the bytes of the instruction at cs:ip highlighted
   const a = parseAddr($('memaddr').value);
+  const ipLin = ((cpu.s[CS] << 4) + cpu.ip) & 0xfffff;
+  const ipLen = machine.exited ? 0 : stmt ? stmt.bytes.length : 1;
+  const isIp = (lin) => lin >= ipLin && lin < ipLin + ipLen;
   const rows = [];
   for (let r = 0; r < 8; r++) {
     const off = (a.off + r * 16) & 0xffff;
     let h = '', t = '';
     for (let c = 0; c < 16; c++) {
-      const b = machine.mem[((a.seg << 4) + ((off + c) & 0xffff)) & 0xfffff];
-      h += hex(b, 2) + ' ';
-      t += b >= 32 && b < 127 ? String.fromCharCode(b) : '.';
+      const lin = ((a.seg << 4) + ((off + c) & 0xffff)) & 0xfffff;
+      const b = machine.mem[lin];
+      const ch = b >= 32 && b < 127 ? esc(String.fromCharCode(b)) : '.';
+      if (isIp(lin)) { h += `<mark>${hex(b, 2)}</mark> `; t += `<mark>${ch}</mark>`; } else { h += hex(b, 2) + ' '; t += ch; }
     }
     rows.push(`${hex4(off)} ${h}${t}`);
   }
-  $('mem').textContent = rows.join('\n');
+  $('mem').innerHTML = rows.join('\n');
+}
+
+// mini source view in the run panel (for phones, where the editor is on another tab)
+const SRC_CONTEXT = 2; // lines above and below the current one
+function renderSourcePane(line) {
+  const pane = $('srcpane');
+  if (!line) { pane.hidden = true; return; }
+  pane.hidden = false;
+  const src = editor.value.split('\n');
+  const from = Math.max(1, line - SRC_CONTEXT), to = Math.min(src.length, line + SRC_CONTEXT);
+  let html = '';
+  for (let n = from; n <= to; n++) {
+    const cls = (n === line ? ' cur' : '') + (editor.breakpoints.has(n) ? ' bp' : '');
+    html += `<div class="sl${cls}"><span class="ln">${n}</span>${highlightLine(src[n - 1]) || ' '}</div>`;
+  }
+  pane.innerHTML = html;
 }
 
 function parseAddr(text) {
@@ -391,7 +503,8 @@ function parseAddr(text) {
   const off = reg(m[2]) ?? num(m[2]);
   return { seg, off };
 }
-$('memaddr').addEventListener('input', () => updateDebug(true));
+let memAddrEdited = false;
+$('memaddr').addEventListener('input', () => { memAddrEdited = $('memaddr').value.trim() !== ''; updateDebug(true); });
 
 /* ------------------------------------------------------------------ snippets */
 
@@ -411,10 +524,10 @@ function renderSnippets() {
     nm.firstChild.textContent = s.name;
     nm.lastChild.textContent = (s.user ? 'yours · ' : '') + s.code.split('\n').find((l) => l.trim()) ?.trim().slice(0, 60);
     li.append(nm);
-    li.addEventListener('click', () => { editor.insertSnippet(s.user ? s.code : dialect(s.code)); showTab('code'); status(`Inserted “${s.name}”`); });
+    li.addEventListener('click', () => { editor.insertSnippet(snippetText(s.user ? s.code : dialect(s.code), editor.value)); showTab('code'); status(`Inserted “${s.name}”`); });
     if (s.user) {
       const d = document.createElement('button');
-      d.className = 'del'; d.textContent = '✕'; d.title = 'Delete snippet'; d.setAttribute('aria-label', 'Delete snippet');
+      d.className = 'del'; iconLabel(d, '✕', `Delete snippet “${s.name}”`); d.title = 'Delete snippet';
       d.addEventListener('click', (e) => {
         e.stopPropagation();
         if (confirm(`Delete snippet “${s.name}”?`)) { userSnippets = userSnippets.filter((u) => u.id !== s.id); saveUserSnippets(userSnippets); renderSnippets(); }
@@ -473,12 +586,6 @@ $('btn-copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('exportout').value); status('Copied', 'ok'); }
   catch { $('exportout').select(); document.execCommand && document.execCommand('copy'); status('Copied', 'ok'); }
 });
-function download(name, data, type = 'application/octet-stream') {
-  const url = URL.createObjectURL(new Blob([data], { type }));
-  const a = document.createElement('a');
-  a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
 const baseName = () => ($('filename').value.replace(/\.[^.]*$/, '') || 'program').replace(/[^\w.-]+/g, '_').slice(0, 8) || 'program';
 $('btn-dl-bin').addEventListener('click', () => {
   const r = doAssemble(false);
@@ -490,86 +597,9 @@ $('btn-dl-txt').addEventListener('click', () => {
   download(baseName() + '-' + f.id + '.txt', $('exportout').value, 'text/plain');
 });
 
-/* ------------------------------------------------------------------ gist */
-
-$('token').value = store.get('token');
-$('remember').checked = !!store.get('token');
-const token = () => $('token').value.trim();
-$('token').addEventListener('input', () => { if ($('remember').checked) store.set('token', token()); });
-$('remember').addEventListener('change', () => { if ($('remember').checked) store.set('token', token()); else store.del('token'); });
-
-const gistMsg = (m, cls = '') => { const e = $('gistinfo'); e.textContent = m; e.style.color = cls === 'err' ? 'var(--err)' : cls === 'ok' ? 'var(--ok)' : ''; };
-
-function applyGist(g, file) {
-  setSource(file.content, file.name);
-  gistState = { id: g.id, filename: file.name };
-  $('gistdesc').value = g.description;
-  $('gistpublic').checked = !!g.public;
-  $('gistid').value = g.url || g.id;
-  gistMsg(`Loaded ${file.name} from gist ${g.id.slice(0, 8)}…`, 'ok');
-}
-
-$('btn-gist-load').addEventListener('click', async () => {
-  if (!parseGistId($('gistid').value)) { gistMsg('Enter a gist URL or id', 'err'); return; }
-  gistMsg('Loading…');
-  try {
-    const g = await loadGist($('gistid').value, token());
-    const asm = g.files.filter((f) => isAsmFile(f.name));
-    const files = asm.length ? asm : g.files;
-    if (files.length === 1) { applyGist(g, files[0]); showTab('code'); return; }
-    const ul = $('gistlist'); ul.textContent = '';
-    for (const f of files) {
-      const li = document.createElement('li');
-      li.innerHTML = '<div class="nm"><span></span><small>file in this gist</small></div>';
-      li.querySelector('span').textContent = f.name;
-      li.addEventListener('click', () => { applyGist(g, f); showTab('code'); });
-      ul.append(li);
-    }
-    gistMsg(`This gist has ${files.length} files — pick one.`);
-  } catch (e) { gistMsg(e.message, 'err'); }
-});
-
-$('btn-gist-list').addEventListener('click', async () => {
-  gistMsg('Loading your gists…');
-  try {
-    const list = await listGists(token());
-    const ul = $('gistlist'); ul.textContent = '';
-    for (const g of list) {
-      const li = document.createElement('li');
-      li.innerHTML = '<div class="nm"><span></span><small></small></div>';
-      li.querySelector('span').textContent = g.description || g.files[0];
-      li.querySelector('small').textContent = `${g.files.join(', ')} · ${g.public ? 'public' : 'secret'} · ${g.updated.slice(0, 10)}`;
-      li.addEventListener('click', () => { $('gistid').value = g.id; $('btn-gist-load').click(); });
-      ul.append(li);
-    }
-    gistMsg(`${list.length} gist${list.length === 1 ? '' : 's'}`, 'ok');
-  } catch (e) { gistMsg(e.message, 'err'); }
-});
-
-async function saveToGist(asNew) {
-  const filename = $('filename').value.trim() || 'program.asm';
-  gistMsg('Saving…');
-  try {
-    const update = !asNew && gistState.id;
-    const r = await saveGist({
-      token: token(), id: update ? gistState.id : undefined,
-      description: $('gistdesc').value || 'PocketASM program', filename,
-      content: editor.value, isPublic: $('gistpublic').checked,
-    });
-    gistState = { id: r.id, filename };
-    $('gistid').value = r.url;
-    gistMsg(`${update ? 'Updated' : 'Created'} ${r.url}`, 'ok');
-  } catch (e) { gistMsg(e.message, 'err'); }
-}
-$('btn-gist-save').addEventListener('click', () => saveToGist(false));
-$('btn-gist-new').addEventListener('click', () => saveToGist(true));
-
-// ?gist=<id or url> opens a gist directly
-const qg = new URLSearchParams(location.search).get('gist');
-if (qg) { $('gistid').value = qg; $('btn-gist-load').click(); }
-
 /* ------------------------------------------------------------------ start up */
 
+store.del('token'); // remove a GitHub token remembered by the former gist feature
 doAssemble(false);
 render();
 updateDebug(true);

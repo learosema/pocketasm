@@ -1,0 +1,13 @@
+{
+  "name": "pocketasm",
+  "private": true,
+  "type": "module",
+  "description": "x86 assembler, emulator and step debugger PWA. No dependencies, no build step.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node --test test/e2e/*.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}

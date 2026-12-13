@@ -10,8 +10,7 @@ bits 16
 start:
         ; your code here
 
-        mov     ax, 4C00h       ; exit to DOS
-        int     21h
+        ret                     ; back to DOS: the PSP has int 20h at offset 0 and 0000 is on the stack
 `),
   S('qb-routine', 'QBasic CALL ABSOLUTE routine', 'template qbasic', `
 org 0
@@ -35,7 +34,8 @@ bits 16
         pop     bp
         retf    2               ; callee removes the argument
 `),
-  S('exit', 'Exit to DOS', 'dos exit', `
+  S('exit', 'Exit to DOS (from anywhere)', 'dos exit return code', `
+        ; works with any stack depth (in a COM program's main code, a plain ret is enough)
         mov     ax, 4C00h
         int     21h
 `),
@@ -335,3 +335,17 @@ export function saveUserSnippets(list) {
 }
 
 export function newSnippetId() { return 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+// Program header directives: only wanted when a snippet starts a new program.
+const HEADER = /^\s*(org|bits|use16|use32|format|cpu)\b/i;
+
+/**
+ * The text to insert for a snippet. Into an empty editor, the whole snippet (a starter template) goes in.
+ * Otherwise, header directives like `org 100h` / `bits 16` are removed, because the program already has its own.
+ */
+export function snippetText(code, editorText) {
+  if (!editorText.trim()) return code;
+  const lines = code.split('\n').filter((l) => !HEADER.test(l));
+  while (lines.length && !lines[0].trim()) lines.shift();
+  return lines.join('\n');
+}

@@ -8,10 +8,12 @@ No build step, no dependencies: static files, installable as a PWA, works offlin
 - **Assembler (NASM or FASM syntax, switchable)** for 16-bit real mode plus the 386 register set (`eax`…, `66h`/`67h` prefixes, `movzx`, `movsx`, `shld`, `bswap`, …).
 - **Emulator** with 1 MiB of memory, text mode 03h and **VGA mode 13h** (320×200×256) including the **VGA DAC** (ports `3C6`–`3C9`, 6-bit palette), retrace status `3DA`, keyboard port `60h` and a 18.2 Hz timer.
 - **BIOS/DOS services:** INT 10h (video, palette), INT 16h (keyboard), INT 21h (basic DOS calls), INT 1Ah, INT 20h, and hookable INT 8/9/1Ch.
-- **Debugger:** breakpoints (tap a line number), step into (F11), step over (F10), `int3`, registers with change highlighting, flags, stack view, memory view (`ds:0`, `a000:0`, `es:di`, …), current-line highlight.
+- **Debugger:** breakpoints (tap a line number), step into, step over, continue, `int3`, registers with change highlighting, flags, stack view, memory view (starts at the entry point, e.g. `cs:0100`; also `ds:0`, `a000:0`, `es:di`, …) with the current instruction's bytes highlighted, current-line highlight. On phones, the Run tab shows the source lines around the current instruction.
+- **Keys (Turbo Debugger style):** F7 step into, F8 step over, F9 run / pause, F2 toggle breakpoint on the cursor line, Ctrl+F2 restart, Ctrl+Enter assemble and run. F11/F10 also step into/over.
+- **Speed:** Slow…Turbo set the CPU speed (instructions per video frame), so programs synced to the retrace or timer run at the same pace, like on a faster PC. *Slow-mo* slows down the whole machine to watch the code execute.
+- **Files:** Open / Save (Ctrl+O, Ctrl+S, Ctrl+Shift+S for save as). In Chromium-based browsers and the installed PWA, Save writes back to the opened file; elsewhere Open uploads and Save downloads. The installed PWA can open `.asm` files from the OS. The current source is also kept in localStorage and restored on the next start.
 - **Export:** listing, hex dump, QBasic `DATA` lines (hex or decimal) with a `CALL ABSOLUTE` loader, QBasic base85 string (4 bytes → 5 characters, alphabet `CHR$(35)`…`CHR$(119)`), C array, `db` lines, `.COM` / `.BIN` download.
-- **GitHub gists:** load by URL or id, list your gists, create or update (only the edited file is sent).
-- **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export.
+- **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export. Header lines such as `org 100h` are only inserted into an empty editor.
 
 ## Running it
 
@@ -22,7 +24,6 @@ python3 -m http.server 8000      # then open http://localhost:8000
 ```
 
 For a phone: push the folder to GitHub Pages or Netlify (drag and drop the folder), open the URL, and use *Add to Home Screen*.
-Open `…/index.html?gist=<id or URL>` to load a gist directly.
 
 ## Language reference
 
@@ -42,7 +43,7 @@ FASM mode: `org`, `use16`, `db/dw/dd/rb/rw/rd`, `dup`, `equ` (textual), `=` cons
 
 | `org` | Where it is loaded |
 |-------|--------------------|
-| `100h` | DOS COM program: PSP at `1000:0`, `CS=DS=ES=SS=1000h`, `SP=FFFEh` |
+| `100h` | DOS COM program: PSP at `1000:0`, `CS=DS=ES=SS=1000h`, `SP=FFFEh`. A plain `ret` ends the program (`0000` on the stack → `int 20h` in the PSP) |
 | `7C00h` | boot sector style, loaded at segment `0` |
 | other | raw at `1000:org` |
 
@@ -54,28 +55,34 @@ Assemble with `org 0`, make the code position independent and end the routine wi
 (`retf 2*N` if QBasic passes N arguments). The exported loader does `DEF SEG = VARSEG(mc(0))`, POKEs the bytes and uses `CALL ABSOLUTE`.
 The base85 decoder uses `DOUBLE` arithmetic because 85^5 overflows a QBasic `LONG`.
 
-## GitHub token
-
-Loading public gists needs no token. Saving and listing need a personal access token with the `gist` scope (fine-grained: *Gists* read/write).
-The token only lives in the input field unless you tick *Remember*, in which case it is kept **unencrypted in localStorage**.
-Do not tick it on a shared device. The token is only sent to `api.github.com`.
-
 ## Tests
 
+The tests use the built-in `node:test` runner (Node 20+), no dependencies:
+
 ```sh
-node test/asm_features.mjs     # assembler features
-node test/machine_test.mjs     # machine, BIOS/DOS, VGA, debugger
-node test/export_test.mjs      # base85 round trip, examples run, snippets assemble
-node test/gist_test.mjs        # gist client with a mocked fetch
-node test/nasm_mode.mjs        # byte-for-byte comparison with real nasm (needs nasm)
-FASM=/path/to/fasm node test/fasm_mode.mjs        # examples/snippets as FASM vs real fasm and nasm
-FASM=/path/to/fasm node test/asm_vs_fasm.mjs      # ~13,400 instruction variants vs real fasm
-node test/asm_vs_nasm.mjs      # ~13,800 instruction variants vs nasm (needs nasm)
-python3 test/uc_run.py         # CPU vs Unicorn (needs pip install unicorn)
+npm test                         # or: node --test test/*.test.mjs
+node --test test/machine.test.mjs  # a single suite
 ```
+
+The differential suites compare against real tools and are **skipped** when the tool is missing:
+
+| Suite | Compares against | Needs |
+|-------|------------------|-------|
+| `nasm_mode`, `asm_vs_nasm` | examples, snippets and ~13,800 instruction variants vs nasm | `nasm` |
+| `fasm_mode`, `asm_vs_fasm` | FASM-converted sources and ~13,400 instruction variants vs fasm | `nasm`, `fasm` (or `FASM=/path/to/fasm`) |
+| `cpu_vs_unicorn` | ~4,200 CPU cases vs Unicorn | `pip install unicorn` (or `PYTHON=/path/to/venv/python`) |
+
+Browser tests for the UI (debugger, keys, speed, open/save, snippets, a11y) run in headless Chromium:
+
+```sh
+npm install                      # playwright-core (dev only; the app itself has no dependencies)
+npm run test:e2e                 # uses the system Chrome/Chromium, or CHROMIUM=/path/to/chrome
+```
+
+They start their own static server and are skipped when `playwright-core` or Chromium is missing.
 
 ## Files
 
 `index.html`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`, and `js/`:
-`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `export.js`, `gist.js`, `snippets.js`, `examples.js`, `cp437.js`.
+`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `files.js`, `export.js`, `snippets.js`, `examples.js`, `cp437.js`.
 Bump `VERSION` in `sw.js` when you change files, so installed copies update.
