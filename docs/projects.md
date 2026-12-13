@@ -56,13 +56,15 @@ debugger opens an include file when it stops in it, and breakpoints work in ever
 
 ## pasm.json
 
-All settings are optional. PocketASM writes the file when you change a setting, and reads it when you edit it.
+All settings are optional. PocketASM writes the file when you change a setting (in **⚙ Settings**), and reads it
+when you edit it.
 
 ```json
 {
   "main": "game.asm",
   "syntax": "nasm",
-  "run": { "args": "/v LEVEL1.DAT" },
+  "run": { "args": "/v LEVEL1.DAT", "stdin": "INPUT.TXT" },
+  "output": "GAME.COM",
   "drives": { "D": "assets" }
 }
 ```
@@ -71,7 +73,24 @@ All settings are optional. PocketASM writes the file when you change a setting, 
 |---------|---------|
 | `main` | the file **Run** assembles |
 | `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use that syntax) |
-| `run.args` | the command line for the program (the **Command line** box in the Run tab) |
+| `run.args` | the command line for the program |
+| `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |
+| `output` | a file name: **Run** also writes the assembled program into the project (e.g. `GAME.COM`, to run it from DOS later or keep it in git) |
 | `drives` | extra drive letters (`D`–`Z`) for folders of the project: `{ "D": "assets" }` makes `assets` drive D: |
 
-Settings of this device (theme, sound, MIDI devices, speed) are not part of a project; see **⚙**.
+**⚙ Settings** shows the same settings under *Project*. Settings of this device (theme, editor font, sound, MIDI
+devices, speed) are not part of a project.
+
+## Folders and trust
+
+When you open a folder of your device, programs first work on a **copy** of it: what they write, rename or delete stays
+in memory, and the folder doesn't change. A bar shows how many files they changed (the explorer marks them with •):
+
+- **Apply to folder** writes their changes to the folder.
+- **Discard** throws them away; the project is as it is in the folder again.
+- **Trust this folder** lets programs write to the folder directly from now on (and applies what's pending). It's the
+  same as *Programs may change the files in this folder* in **⚙ Settings**, where you can also take it back.
+
+So a program with a bug can't wipe your files. What you change yourself (in the editor and the explorer) is always
+saved to the folder. The copy is gone when you close the project or the app. Projects in the browser don't need this:
+programs write to them directly.

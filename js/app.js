@@ -81,8 +81,9 @@ const editor = new Editor($('editor'), {
   onBreakpoint: () => { saveSession(); applyBreakpoints(); },
 });
 
-$('syntax').addEventListener('change', () => {
-  const next = $('syntax').value === 'fasm' ? 'fasm' : 'nasm';
+/** The project's syntax (Settings). Switching to FASM offers to convert the open file. */
+function setSyntax(next) {
+  next = next === 'fasm' ? 'fasm' : 'nasm';
   if (next === syntax) return;
   if (next === 'fasm' && activePath && editor.value.trim() && confirm(`Convert ${baseOf(activePath)} from NASM to FASM syntax?\n\nOK converts it, Cancel only switches the assembler.`)) {
     editor.breakpoints.clear();
@@ -94,7 +95,7 @@ $('syntax').addEventListener('change', () => {
   renderSnippets();
   stopRun(); loaded = false; editor.setCurrent(0);
   doAssemble(false);
-});
+}
 
 /* ------------------------------------------------------------------ projects */
 
@@ -201,11 +202,11 @@ function renderTabs() {
   $('proj-name').textContent = project ? project.name : '';
 }
 
-/** The syntax list shows the syntax of the file Run assembles. */
+/** The syntax is the one of the file Run assembles. */
 function syncSyntax() {
   if (!project) return;
   syntax = project.syntaxOf(project.mainFile(activePath) || activePath, syntax);
-  $('syntax').value = syntax;
+  for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === syntax;
 }
 
 /** Sends the project's drives to the emulated PC (C: = the project, plus pasm.json "drives"). */
@@ -234,7 +235,7 @@ function dosPathsOf(path) {
 function projectChanged(path, source) {
   if (path === CONFIG_FILE || source === 'config') {
     if (project.configError) status(project.configError, 'err');
-    syncDrives(); syncSyntax(); syncRunSettings(); renderTabs();
+    syncDrives(); syncSyntax(); renderTabs(); if ($('settings').open) fillProjectSettings();
   } else if (source !== 'program') {
     const changes = [];
     for (const v of dosPathsOf(path)) {
@@ -264,15 +265,44 @@ machine.onFsChanges = (changes) => {
     if (path === activePath && !c.deleted && !c.dir) { const sel = editor.ta.selectionStart; editor.value = project.readText(path); editor.ta.setSelectionRange(sel, sel); }
   }
   machine.fsApply(echo);
+  if (project.untrusted) updateTrustBar();
 };
 
 let opening = 0, started = false; // for the tests: the app is settled when started && !opening
+/* untrusted folders: programs work on a copy; the bar shows what they changed */
+function updateTrustBar() {
+  const n = project?.untrusted ? project.overlay.size : 0;
+  $('trustbar').hidden = !n;
+  if (n) $('trust-text').textContent = `Programs changed ${n} file${n === 1 ? '' : 's'} or folder${n === 1 ? '' : 's'} in a copy of this folder (the folder itself is unchanged).`;
+  explorer.refreshSoon();
+}
+$('trust-apply').addEventListener('click', async () => { await project.applyOverlay(); updateTrustBar(); status('Changes written to the folder', 'ok'); });
+$('trust-discard').addEventListener('click', () => {
+  project.discardOverlay();
+  syncDrives(); // the emulated PC sees the folder as it is again
+  if (activePath && project.files.has(activePath)) editor.value = project.readText(activePath);
+  updateTrustBar();
+  status('Changes discarded');
+});
+$('trust-allow').addEventListener('click', async () => { await project.trust(true); updateTrustBar(); status(`Programs can now write to ${project.name}`, 'ok'); });
+
+/** Round 3 replaced the standard input box with a file (pasm.json "run.stdin"): an old box's text becomes STDIN.TXT. */
+function migrateStdin() {
+  const text = store.get('stdin', '');
+  if (!text || project.config.run?.stdin) return;
+  let name = 'STDIN.TXT';
+  for (let i = 2; project.exists(name); i++) name = `STDIN${i}.TXT`;
+  project.write(name, text, 'ui');
+  project.setConfig({ run: { stdin: name } });
+  store.del('stdin');
+}
+
 async function openProject(meta, opts) {
   opening++;
   try { return await openProjectNow(meta, opts); } finally { opening--; }
 }
 async function openProjectNow(meta, { ask = true } = {}) {
-  if (project) await closeProject({ toLanding: false });
+  if (project && !(await closeProject({ toLanding: false }))) return false;
   status(`Opening ${meta.name}…`);
   let p;
   try { p = await Project.open(meta, { ask }); } catch (e) { status(e.message, 'err'); await showLanding(); return false; }
@@ -286,19 +316,24 @@ async function openProjectNow(meta, { ask = true } = {}) {
   try { session = JSON.parse(store.get('session.' + project.id, '{}')); } catch { /* ignore */ }
   for (const [f, lines] of Object.entries(session.bps || {})) bpsByFile.set(f, new Set(lines));
   syncDrives();
-  syncRunSettings();
+  migrateStdin();
   for (const f of session.tabs || []) if (project.files.has(f) && isTextFile(f, project.read(f))) openTabs.push(f);
   const first = (session.active && project.files.has(session.active) && session.active) || project.mainFile() || openTabs[0];
   stopRun(); loaded = false;
   hideLanding();
   explorer.reset();
   if (first) openFile(first); else { editor.value = ''; renderTabs(); doAssemble(false); }
-  status(project.skipped ? `Opened ${project.name} (${project.skipped} hidden or very large entries not loaded)` : `Opened ${project.name}`, 'ok');
+  updateTrustBar();
+  const notes = [];
+  if (project.skipped) notes.push(`${project.skipped} hidden or very large entries not loaded`);
+  if (project.untrusted) notes.push('programs work on a copy of the folder; ⚙ to let them write to it');
+  status(`Opened ${project.name}${notes.length ? ` (${notes.join('; ')})` : ''}`, 'ok');
   if (project.configError) status(project.configError, 'err');
   return true;
 }
 
 async function closeProject({ toLanding = true } = {}) {
+  if (project?.untrusted && project.overlay.size && !confirm(`Programs changed ${project.overlay.size} files in a copy of ${project.name}. Close without writing them to the folder?`)) return false;
   if (project) {
     commitEditor(); saveSession();
     await stopRun();
@@ -306,7 +341,9 @@ async function closeProject({ toLanding = true } = {}) {
     project.onChange = null;
   }
   project = null; activePath = null; openTabs = []; loaded = false;
+  $('trustbar').hidden = true;
   if (toLanding) { store.del('lastProject'); await showLanding(); }
+  return true;
 }
 
 /* ------------------------------------------------------------------ landing screen */
@@ -473,7 +510,6 @@ function doAssemble(toast = true, refresh = true) {
   if (refresh && document.querySelector('.panel.active')?.dataset.panel === 'export') refreshExport();
   return r;
 }
-$('btn-asm').addEventListener('click', () => doAssemble());
 
 /* ------------------------------------------------------------------ running */
 
@@ -491,13 +527,21 @@ function applyBreakpoints() {
 async function start() {
   clearTimeout(asmTimer); // assembling now; a pending background assemble would overwrite the status
   commitEditor();
-  if (argsTimer) { clearTimeout(argsTimer); argsTimer = 0; project?.setConfig({ run: { args: $('cmdline').value.trim() } }); }
+  flushSettings();
   const r = doAssemble();
   if (!r.main) return false;
   if (!r.ok) { showTab('code'); openFile(r.errors[0].file || r.main, { line: r.errors[0].line }); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   stopRun();
-  try { await machine.load(r.bytes, r.org, { cmdline: $('cmdline').value, stdin: $('stdin').value }); } catch (e) { status(e.message, 'err'); return false; }
+  writeOutput(r);
+  const run = project.config.run || {};
+  let stdin = null;
+  if (run.stdin) {
+    const f = project.findPath(String(run.stdin));
+    if (!f || !project.files.has(f)) { status(`Standard input: ${run.stdin} not found (Settings)`, 'err'); return false; }
+    stdin = project.read(f);
+  }
+  try { await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin }); } catch (e) { status(e.message, 'err'); return false; }
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
@@ -607,8 +651,8 @@ function fillMidiLists() {
     if (cur.startsWith('dev:') && ![...sel.options].some((o) => o.value === cur)) { const o = document.createElement('option'); o.value = cur; o.textContent = 'Device not connected'; sel.append(o); }
     sel.value = cur;
   };
-  fill($('midiout'), [['synth', 'MIDI: OPL2'], ['off', 'MIDI: off']], midi.outputs(), store.get('midiout', 'synth'));
-  fill($('midiin'), [['', 'MIDI in: none']], midi.inputs(), store.get('midiin', ''));
+  fill($('midiout'), [['synth', 'Built-in synth (OPL2)'], ['off', 'Off']], midi.outputs(), store.get('midiout', 'synth'));
+  fill($('midiin'), [['', 'None']], midi.inputs(), store.get('midiin', ''));
 }
 midi.onDevices = fillMidiLists;
 midi.outChoice = store.get('midiout', 'synth');
@@ -953,10 +997,112 @@ $('help-close').addEventListener('click', () => $('help').close());
 function openSettings() {
   const pref = themePreference();
   for (const r of document.querySelectorAll('#theme-choice input')) r.checked = r.value === pref;
+  $('set-font').value = store.get('edfont', '14');
+  fillProjectSettings();
   if (!$('settings').open) $('settings').showModal();
 }
+
+const SOURCE_RE = /\.(asm|s|nasm|fasm)$/i;
+const option = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; };
+
+/** The project section shows pasm.json. */
+function fillProjectSettings() {
+  $('set-project').hidden = !project;
+  if (!project) return;
+  const c = project.config, files = project.allFiles();
+  for (const el of $('set-project').querySelectorAll('input, select')) el.disabled = false;
+  $('set-project-title').textContent = `Project: ${project.name}`;
+  $('set-project-hint').innerHTML = project.configError ? '' : 'Saved in <code>pasm.json</code> in the project.';
+  if (project.configError) $('set-project-hint').textContent = project.configError + ' Fix the file to change these settings here.';
+  const main = $('set-main');
+  main.textContent = '';
+  const auto = project.mainFile(null);
+  main.append(option('', `Automatic${auto && !c.main ? ` (${auto})` : ''}`));
+  for (const f of files.filter((x) => SOURCE_RE.test(x))) main.append(option(f, f));
+  main.value = c.main && project.findPath(String(c.main)) ? project.findPath(String(c.main)) : '';
+  for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === project.syntaxOf(project.mainFile(activePath) || '', syntax);
+  if (document.activeElement !== $('set-args')) $('set-args').value = c.run?.args ?? '';
+  if (document.activeElement !== $('set-output')) $('set-output').value = c.output ?? '';
+  const stdin = $('set-stdin');
+  stdin.textContent = '';
+  stdin.append(option('', 'The keyboard'));
+  for (const f of files.filter((x) => x !== CONFIG_FILE)) stdin.append(option(f, f));
+  stdin.value = c.run?.stdin && project.findPath(String(c.run.stdin)) ? project.findPath(String(c.run.stdin)) : '';
+  renderDrives();
+  $('set-trust-row').hidden = project.kind !== 'folder';
+  $('set-trust').checked = !project.untrusted;
+  // a broken pasm.json: the fields can't show it, so they're read-only until it's fixed
+  if (project.configError) for (const el of $('set-project').querySelectorAll('input, select, button')) if (el.id !== 'set-trust') el.disabled = true;
+}
+
+/** pasm.json "drives": one row per drive letter (letter, folder of the project, remove). */
+function renderDrives() {
+  const box = $('set-drives');
+  box.textContent = '';
+  const drives = project.config.drives && typeof project.config.drives === 'object' ? project.config.drives : {};
+  const folders = [...project.dirs].filter(Boolean).sort();
+  const used = new Set(Object.keys(drives).map((k) => k.replace(/:$/, '').toUpperCase()));
+  const save = (next) => { project.setConfig({ drives: undefined }); if (Object.keys(next).length) project.setConfig({ drives: next }); };
+  for (const [k, v] of Object.entries(drives)) {
+    const letter = k.replace(/:$/, '').toUpperCase();
+    const row = document.createElement('div'); row.className = 'row';
+    const ls = document.createElement('select'); ls.setAttribute('aria-label', 'Drive letter');
+    for (const l of 'DEFGHIJKLMNOPQRSTUVWXYZ') if (l === letter || !used.has(l)) ls.append(option(l, l + ':'));
+    ls.value = letter;
+    const fs = document.createElement('select'); fs.setAttribute('aria-label', `Folder for ${letter}:`);
+    for (const f of folders) fs.append(option(f, f));
+    if (!folders.includes(String(v))) fs.append(option(String(v), `${v} (not found)`));
+    fs.value = String(v);
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Remove'; x.setAttribute('aria-label', `Remove drive ${letter}:`);
+    const rebuild = (drop) => {
+      const next = {};
+      for (const [k2, v2] of Object.entries(drives)) {
+        const l2 = k2.replace(/:$/, '').toUpperCase();
+        if (l2 !== letter) next[l2] = v2; else if (!drop) next[ls.value] = fs.value;
+      }
+      save(next);
+    };
+    ls.addEventListener('change', () => rebuild(false));
+    fs.addEventListener('change', () => rebuild(false));
+    x.addEventListener('click', () => rebuild(true));
+    row.append(ls, fs, x);
+    box.append(row);
+  }
+  const add = document.createElement('button');
+  add.type = 'button'; add.textContent = '+ Add drive'; add.id = 'set-drive-add';
+  const free = [...'DEFGHIJKLMNOPQRSTUVWXYZ'].find((l) => !used.has(l));
+  add.disabled = !folders.length || !free;
+  add.addEventListener('click', () => save({ ...Object.fromEntries(Object.entries(drives).map(([k, v]) => [k.replace(/:$/, '').toUpperCase(), v])), [free]: folders[0] }));
+  box.append(add);
+  if (!folders.length) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = 'A drive shows a folder of the project: create a folder first.'; box.append(h); }
+}
+
+let argsTimer = 0;
+const saveTextSettings = () => {
+  clearTimeout(argsTimer); argsTimer = 0;
+  project?.setConfig({ run: { args: $('set-args').value.trim() }, output: $('set-output').value.trim() });
+};
+/** Typed settings are saved 500 ms after the last key; Run and closing the dialog save them right away. */
+function flushSettings() { if (argsTimer) saveTextSettings(); }
+$('set-main').addEventListener('change', () => { project?.setConfig({ main: $('set-main').value || undefined }); explorer.render(); renderTabs(); syncSyntax(); doAssemble(false); });
+$('set-syntax').addEventListener('change', (e) => setSyntax(e.target.value));
+for (const id of ['set-args', 'set-output']) $(id).addEventListener('input', () => { clearTimeout(argsTimer); argsTimer = setTimeout(saveTextSettings, 500); });
+$('set-stdin').addEventListener('change', () => project?.setConfig({ run: { stdin: $('set-stdin').value || undefined } }));
+$('set-trust').addEventListener('change', async () => { await project?.trust($('set-trust').checked); updateTrustBar(); });
+$('settings').addEventListener('close', flushSettings);
+
+// editor font size (this device)
+function applyEditorFont(px) {
+  const n = [13, 14, 16, 18].includes(+px) ? +px : 14;
+  document.documentElement.style.setProperty('--ed-font', n + 'px');
+  document.documentElement.style.setProperty('--lh', Math.round(n * 1.43) + 'px');
+  editor.lineH = 0;
+  editor.render();
+}
+applyEditorFont(store.get('edfont', '14'));
+$('set-font').addEventListener('change', () => { store.set('edfont', $('set-font').value); applyEditorFont($('set-font').value); });
 $('btn-settings').addEventListener('click', openSettings);
-$('settings-close').addEventListener('click', () => $('settings').close());
+$('settings-close').addEventListener('click', () => { flushSettings(); $('settings').close(); });
 $('theme-choice').addEventListener('change', (e) => { if (e.target.name === 'theme') setTheme(e.target.value); });
 // a click on the backdrop closes the dialog
 $('settings').addEventListener('click', (e) => { if (e.target === $('settings')) $('settings').close(); });
@@ -985,18 +1131,16 @@ function placeExplorer() { (wide() ? $('side') : $('panel-files')).append($('exp
 placeExplorer();
 matchMedia('(min-width: 900px)').addEventListener('change', placeExplorer);
 
-// the command line is a project setting (pasm.json "run": { "args" }); standard input is remembered in this browser
-let argsTimer = 0;
-function syncRunSettings() {
-  if (document.activeElement !== $('cmdline')) $('cmdline').value = project?.config.run?.args ?? '';
+/** pasm.json "output": Run also writes the assembled program into the project (e.g. to run it from another program). */
+function writeOutput(r) {
+  const out = String(project?.config.output || '').trim();
+  if (!out) return;
+  const path = project.findPath(out) ?? normalize(out.replace(/\\/g, '/'));
+  if (!path || project.dirs.has(path)) { status(`Output file: “${out}” is not a file name`, 'err'); return; }
+  const old = project.read(path);
+  if (old && old.length === r.bytes.length && old.every((b, i) => b === r.bytes[i])) return;
+  project.write(path, r.bytes, 'ui');
 }
-$('cmdline').addEventListener('input', () => {
-  clearTimeout(argsTimer);
-  argsTimer = setTimeout(() => { argsTimer = 0; project?.setConfig({ run: { args: $('cmdline').value.trim() } }); }, 500);
-});
-$('stdin').value = store.get('stdin', '');
-if ($('stdin').value) $('stdinbox').open = true;
-$('stdin').addEventListener('input', () => store.set('stdin', $('stdin').value));
 
 /** Ctrl+S: everything is saved automatically; this writes the pending changes right away. */
 async function saveNow() {

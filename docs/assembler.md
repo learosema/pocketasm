@@ -1,6 +1,6 @@
 # Assembler
 
-PocketASM assembles 16-bit x86 code in **NASM** or **FASM** syntax (the list in the Code tab). Both produce the same
+PocketASM assembles 16-bit x86 code in **NASM** or **FASM** syntax (**⚙ Settings**, or the file extension `.nasm` / `.fasm`). Both produce the same
 machine code; the built-in examples and snippets are written in NASM syntax and converted when FASM is selected.
 The result is a flat binary: what you write is what ends up in memory, starting at the `org` address.
 
