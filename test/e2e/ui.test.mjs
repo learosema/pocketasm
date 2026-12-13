@@ -110,6 +110,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
       it('reveals the current line again when paused', async () => {
         await page.click('#btn-pause');
         await page.waitForFunction(() => document.querySelector('#status').textContent === 'Paused');
+        // the editor scrolls to the current line (possibly a frame after the status changes)
+        const revealed = () => window.__pocketasm.editor.current < 20 || document.querySelector('.ed-scroll').scrollTop > 0;
+        await page.waitForFunction(revealed, null, { timeout: 2000 }).catch(() => {});
         const line = await app(page, (p) => p.editor.current);
         const top = await page.evaluate(() => document.querySelector('.ed-scroll').scrollTop);
         assert.ok(top > 0 || line < 20, `line ${line}, scrollTop ${top}`);
@@ -179,6 +182,11 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await page.click('#btn-run');
         await page.waitForFunction(() => window.__pocketasm.machine.audioSent > 4800, null, { timeout: 5000 });
         assert.equal(await app(page, (p) => p.machine.audioCtx?.state), 'running');
+        // the melody has short gaps between the notes: the audio stream must keep playing through them
+        const before = (await page.evaluate(() => window.__pocketasm.machine.audioStats())).underruns;
+        await page.waitForTimeout(3000);
+        const after = (await page.evaluate(() => window.__pocketasm.machine.audioStats())).underruns;
+        assert.ok(after - before <= 1, `${after - before} audio underruns in 3 s`);
         await page.click('#btn-pause');
       });
     });

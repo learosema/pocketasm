@@ -127,10 +127,14 @@ export class Machine {
 
   /* PC speaker audio: set the output sample rate, then call renderAudio() after running to get the new samples. */
   set audioRate(v) { this.x.pa_audio_set_rate(v); }
-  /** The samples since the last call (a view into the core's buffer: copy it before running again), or null if silent. */
-  renderAudio() {
+  /**
+   * The samples since the last call (a view into the core's buffer: copy it before running again), or null if there
+   * are none or they are all silent (unless `keepSilence`). `audioSilent` tells whether the last samples were silent.
+   */
+  renderAudio(keepSilence = false) {
     const n = this.x.pa_audio_render();
-    if (!n || this.x.pa_audio_silent()) return null;
+    this.audioSilent = !n || !!this.x.pa_audio_silent();
+    if (!n || (this.audioSilent && !keepSilence)) return null;
     return new Float32Array(this.x.memory.buffer, this.x.pa_audio_buf(), n);
   }
   /** Skip the samples not rendered yet (after a pause). */

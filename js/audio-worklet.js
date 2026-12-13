@@ -12,8 +12,10 @@ class PcSpeaker extends AudioWorkletProcessor {
     this.offset = 0;  // read position in queue[0]
     this.queued = 0;  // samples waiting
     this.playing = false;
+    this.underruns = 0; // times the queue ran dry while playing (audible gaps)
     this.port.onmessage = (e) => {
       if (e.data && e.data.port) e.data.port.onmessage = (m) => this.push(m.data);
+      if (e.data && e.data.stats) this.port.postMessage({ underruns: this.underruns, queued: this.queued });
     };
   }
 
@@ -38,7 +40,7 @@ class PcSpeaker extends AudioWorkletProcessor {
       i += n; this.offset += n; this.queued -= n;
       if (this.offset >= a.length) { this.queue.shift(); this.offset = 0; }
     }
-    if (i < out.length) { out.fill(0, i); this.playing = false; } // ran dry
+    if (i < out.length) { out.fill(0, i); this.playing = false; this.underruns++; } // ran dry
     return true;
   }
 }
