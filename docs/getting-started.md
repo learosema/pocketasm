@@ -63,7 +63,7 @@ the current program. The built-in examples and snippets are shown in the selecte
 ## Saving your work
 
 Your work is a [project](projects.md): kept in the browser, or a folder of your device. Everything is saved
-automatically; **Ctrl+S** saves right away. The PocketASM logo shows the list of projects.
+automatically; **Ctrl+S** saves right away. The project's name in the header opens the project menu (all projects, rename, download, close).
 
 PocketASM can be installed as an app (*Add to Home Screen*, or the install button in the address bar). It then works
 offline and can open `.asm` files.

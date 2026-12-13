@@ -25,7 +25,16 @@
 <body>
 <header>
   <h1><button id="btn-home" class="logo" title="Projects">Pocket<span>ASM</span></button></h1>
-  <span id="proj-name" class="proj-name"></span>
+  <details id="proj-menu" class="proj-menu" hidden>
+    <summary title="Project"><span id="proj-name"></span><span aria-hidden="true" class="caret">▾</span></summary>
+    <div class="menu-pop" role="menu">
+      <button id="pm-all" role="menuitem">All projects…</button>
+      <button id="pm-rename" role="menuitem">Rename…</button>
+      <button id="pm-download" role="menuitem">Download .zip</button>
+      <hr>
+      <button id="pm-close" role="menuitem">Close project</button>
+    </div>
+  </details>
   <div id="status" role="status" aria-live="polite">Ready</div>
   <button id="btn-sound" title="Sound on/off (PC speaker, Sound Blaster, AdLib, MIDI synth)" aria-pressed="true"><span aria-hidden="true">🔊</span><span class="visually-hidden">Sound</span></button>
   <button id="btn-settings" title="Settings"><span aria-hidden="true">⚙</span><span class="visually-hidden">Settings</span></button>

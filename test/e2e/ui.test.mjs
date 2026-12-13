@@ -524,12 +524,37 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.equal(await app(page, (p) => p.activePath), 'lib/print.inc');
     });
 
+    it('has a project menu in the header: rename, all projects (keeps the project open), close', async () => {
+      await page.click('#proj-menu summary');
+      page.once('dialog', (d) => d.accept('Game renamed'));
+      await page.click('#pm-rename');
+      await page.waitForFunction(() => document.querySelector('#proj-name').textContent === 'Game renamed');
+      assert.ok(!(await page.evaluate(() => document.body.classList.contains('landing'))), 'renaming stays in the project');
+      // the logo (or "All projects…") shows the list; the open project is still open, a click brings it back
+      await page.click('#btn-home');
+      await page.waitForFunction(() => document.body.classList.contains('landing'));
+      assert.equal(await app(page, (p) => p.project?.name), 'Game renamed');
+      await page.click('#ld-recent li:has-text("Game renamed") .open');
+      await page.waitForFunction(() => !document.body.classList.contains('landing'));
+      assert.equal(await app(page, (p) => p.activePath), 'lib/print.inc', 'same state as before, not reopened');
+      // close
+      await page.click('#proj-menu summary');
+      await page.click('#pm-close');
+      await page.waitForFunction(() => document.body.classList.contains('landing') && !window.__pocketasm.project);
+      assert.ok(await page.locator('#proj-menu').isHidden());
+      await page.reload();
+      await ready(page);
+      assert.ok(await page.evaluate(() => document.body.classList.contains('landing')), 'a closed project isn\'t reopened on start');
+      await page.click('#ld-recent li:has-text("Game renamed") .open');
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'Game renamed' && window.__pocketasm.settled);
+    });
+
     it('deletes a browser project', async () => {
       await page.click('#btn-home');
       page.once('dialog', (d) => d.accept());
-      await page.click('#ld-recent li:has-text("Game (2)") summary');
-      await page.click('#ld-recent li:has-text("Game (2)") button:has-text("Delete")');
-      await page.waitForFunction(() => !/Game \(2\)/.test(document.querySelector('#ld-recent').textContent));
+      await page.click('#ld-recent li:has-text("Game renamed") summary');
+      await page.click('#ld-recent li:has-text("Game renamed") button:has-text("Delete")');
+      await page.waitForFunction(() => !/Game renamed/.test(document.querySelector('#ld-recent').textContent));
       // after "close project", a reload shows the list instead of reopening a project
       await page.reload();
       await ready(page);
