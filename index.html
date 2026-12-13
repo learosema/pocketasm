@@ -50,7 +50,14 @@
       <button id="btn-step" title="Step into (F7 or F11)">Step</button>
       <button id="btn-over" title="Step over (F8 or F10)">Over</button>
       <button id="btn-reset" title="Restart program (Ctrl+F2)"><span aria-hidden="true">↺</span><span class="visually-hidden">Restart</span></button>
-      <button id="btn-sound" title="Sound (PC speaker) on/off" aria-pressed="true"><span aria-hidden="true">🔊</span><span class="visually-hidden">Sound</span></button>
+      <button id="btn-sound" title="Sound on/off (PC speaker, Sound Blaster, AdLib, MIDI synth)" aria-pressed="true"><span aria-hidden="true">🔊</span><span class="visually-hidden">Sound</span></button>
+      <select id="midiout" aria-label="MIDI out" title="Where the MIDI output (MPU-401 at 330h) goes. Opening the list asks for access to MIDI devices.">
+        <option value="synth">MIDI: OPL2</option>
+        <option value="off">MIDI: off</option>
+      </select>
+      <select id="midiin" aria-label="MIDI in" title="MIDI input device for the program (MPU-401 at 330h)">
+        <option value="">MIDI in: none</option>
+      </select>
       <select id="speed" aria-label="Speed" title="CPU speed. Slow-mo slows down the whole machine, including video and timer.">
         <option value="slowmo">Slow-mo</option>
         <option value="2000">Slow</option>

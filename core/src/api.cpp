@@ -72,11 +72,19 @@ EXPORT(pa_get_waiting) int pa_get_waiting() { return M.cpu.waiting; }
 EXPORT(pa_get_has_error) int pa_get_has_error() { return M.cpu.hasError; }
 
 // PC speaker audio
-EXPORT(pa_audio_set_rate) void pa_audio_set_rate(double rate) { M.speaker.setRate(rate); M.syncAudio(); }
-EXPORT(pa_audio_buf) float *pa_audio_buf() { return M.speaker.buf; }
+EXPORT(pa_audio_set_rate) void pa_audio_set_rate(double rate) { M.setAudioRate(rate); }
+EXPORT(pa_audio_buf) float *pa_audio_buf() { return M.audioBuf; }
 static bool audioSilent = true;
 /** Renders the samples since the last call into pa_audio_buf(); returns their number (0 if no rate is set). */
 EXPORT(pa_audio_render) int pa_audio_render() { return M.renderAudio(audioSilent); }
 EXPORT(pa_audio_silent) int pa_audio_silent() { return audioSilent; }
 EXPORT(pa_audio_sync) void pa_audio_sync() { M.syncAudio(); }
 EXPORT(pa_pit_now) double pa_pit_now() { return M.pitNow(); }
+
+// MIDI
+EXPORT(pa_midi_mode) void pa_midi_mode(int mode) { M.midiMode = uint8_t(mode); }
+EXPORT(pa_midi_in) void pa_midi_in(int b) { M.midiIn(uint8_t(b)); }
+EXPORT(pa_midi_out_len) uint32_t pa_midi_out_len() { return M.midiOutLen; }
+EXPORT(pa_midi_out_bytes) uint8_t *pa_midi_out_bytes() { return M.midiOutByte; }
+EXPORT(pa_midi_out_times) double *pa_midi_out_times() { return M.midiOutTime; }
+EXPORT(pa_midi_out_clear) void pa_midi_out_clear() { M.midiOutLen = 0; }

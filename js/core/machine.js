@@ -139,6 +139,25 @@ export class Machine {
   }
   /** Skip the samples not rendered yet (after a pause). */
   syncAudio() { this.x.pa_audio_sync(); }
+  /* MIDI: the MPU-401 (330h) and the DSP's MIDI commands write to MIDI out. */
+  static MIDI_MODES = ['off', 'synth', 'external'];
+  /** Where MIDI out goes: 'synth' (built-in OPL2 General MIDI, the default), 'external' (takeMidiOut()) or 'off'. */
+  get midiMode() { return this._midiMode || 'synth'; }
+  set midiMode(v) { const i = Machine.MIDI_MODES.indexOf(v); this._midiMode = i < 0 ? 'synth' : v; this.x.pa_midi_mode(i < 0 ? 1 : i); }
+  /** A byte from a MIDI input device (read by the program from 330h, or with the DSP's MIDI read commands). */
+  midiIn(b) { this.x.pa_midi_in(b & 0xff); }
+  /** In 'external' mode: the MIDI bytes written since the last call, as [{ t: PIT time, b: byte }]. */
+  takeMidiOut() {
+    const n = this.x.pa_midi_out_len();
+    if (!n) return [];
+    const buf = this.x.memory.buffer;
+    const bytes = new Uint8Array(buf, this.x.pa_midi_out_bytes(), n), times = new Float64Array(buf, this.x.pa_midi_out_times(), n);
+    const out = [];
+    for (let i = 0; i < n; i++) out.push({ t: times[i], b: bytes[i] });
+    this.x.pa_midi_out_clear();
+    return out;
+  }
+
   /** PIT time in PIT clocks (1.193182 MHz). */
   get pitTime() { return this.x.pa_pit_now(); }
 

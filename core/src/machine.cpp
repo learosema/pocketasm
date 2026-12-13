@@ -59,6 +59,7 @@ void defaultPalette(uint8_t *p) {
 Machine::Machine() {
   cpu.mem = mem;
   cpu.bus = this;
+  sb.attach(this, &dma, &pic, mem);
   std::memset(bpMap, 0, sizeof bpMap);
   reset();
 }
@@ -121,6 +122,13 @@ void Machine::reset() {
   nextTick = icountAt(irq0Next);
   nextEvent = 0;
   speaker.reset(0, port61, pit.ch[2]);
+  dma.reset();
+  sb.reset(0);
+  opl.reset();
+  synth.reset();
+  mpuHead = mpuLen = 0; mpuUart = false;
+  midiOutLen = 0;
+  audioPos = 0;
 }
 
 /** Load an assembled program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org */
@@ -136,6 +144,10 @@ bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
     // PSP: INT 20h at offset 0, empty command line, return address 0000 on the stack
     mem[seg << 4] = 0xcd; mem[(seg << 4) + 1] = 0x20;
     mem[(seg << 4) + 0x80] = 0; mem[(seg << 4) + 0x81] = 0x0d;
+    // environment (PSP:2Ch) at 0F00:0000 with the Sound Blaster settings, then the program's path
+    static const char env[] = "BLASTER=A220 I7 D1 T3\0COMSPEC=C:\\COMMAND.COM\0\0\1\0C:\\PROGRAM.COM";
+    std::memcpy(mem + 0xf000, env, sizeof env);
+    wr16((seg << 4) + 0x2c, 0x0f00);
     cpu.r[4] = 0xfffe;
     mem[(seg << 4) + 0xfffe] = 0; mem[(seg << 4) + 0xffff] = 0;
   } else {
@@ -215,6 +227,8 @@ bool Machine::events() {
   const double now = pitNow();
   if (pit.changed0) { pit.changed0 = false; irq0Next = pit.ch[0].nextRise(now); }
   if (now >= irq0Next) { pic.raise(0); irq0Next = pit.ch[0].nextRise(now); }
+  const double sbNext = sb.nextEvent();
+  if (now >= sbNext) sb.advance(now);
   if (scanLen && !(pic.irr & 2) && !pic.inService(1)) {
     if (pic.masked(1) || !(cpu.fl & IF)) lastScan = scanPop(); // no IRQ: the byte just appears at port 60h
     else pic.raise(1);
@@ -232,7 +246,9 @@ bool Machine::events() {
   }
   // the instruction at which the next edge is due (rounded up, so that the PIT time has really reached it then)
   nextTick = irq0Next >= PIT_NEVER ? NEVER : __builtin_ceil(icountAt(irq0Next) + 1e-6);
-  const double soon = cpu.icount + 256;
+  double soon = cpu.icount + 256;
+  const double sbAt = sb.nextEvent();
+  if (sbAt < 1e299) { const double i = __builtin_ceil(icountAt(sbAt) + 1e-6); if (i < soon) soon = i; }
   nextEvent = nextTick < soon ? nextTick : soon;
   if (nextEvent <= cpu.icount) nextEvent = cpu.icount + 1; // always make progress
   return delivered;
@@ -265,6 +281,14 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
       return (port61 & 0x0f) | ((uint64_t(now / 18) & 1) ? 0x10 : 0) | (pit.ch[2].out(now) ? 0x20 : 0);
     }
     case 0x64: return 0x1c | (scanLen ? 1 : 0);
+    case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08:
+      sb.advance(pitNow()); return dma.read(p);
+    case 0x81: case 0x82: case 0x83: case 0x87: return dma.ch[Dma::pageChannel(p)].page;
+    case 0x388: case 0x228: return opl.status(pitNow());
+    case 0x389: case 0x229: return 0xff;
+    case 0x22a: case 0x22c: case 0x22e: return sb.read(p, pitNow());
+    case 0x330: { if (!mpuLen) return 0xfe; const uint8_t b = mpuIn[mpuHead]; mpuHead = (mpuHead + 1) & 255; mpuLen--; return b; }
+    case 0x331: return 0x3f | (mpuLen ? 0 : 0x80); // bit 6 = 0: ready for data/commands; bit 7 = 0: data to read
     case 0x3c6: return pelMask;
     case 0x3c7: return 0;
     case 0x3c8: return dacWriteIdx;
@@ -306,6 +330,19 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
       speaker.change(now, port61, pit.ch[2]);
       break;
     }
+    case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
+    case 0x08: case 0x09: case 0x0a: case 0x0b: case 0x0c: case 0x0d: case 0x0e: case 0x0f:
+      sb.advance(pitNow()); dma.write(p, v); cpu.irqWindow = 1; break;
+    case 0x81: case 0x82: case 0x83: case 0x87: dma.ch[Dma::pageChannel(p)].page = uint8_t(v); break;
+    case 0x388: case 0x228: opl.writeIndex(uint8_t(v)); break;
+    case 0x389: case 0x229: opl.writeData(pitNow(), uint8_t(v)); break;
+    case 0x226: case 0x22c: sb.write(p, v, pitNow()); break;
+    case 0x330: midiOut(pitNow(), uint8_t(v)); break;
+    case 0x331: // MPU-401 command: only reset (FFh) and UART mode (3Fh) matter; every command is acknowledged with FEh
+      if (mpuUart && v != 0xff) break;
+      if (v == 0xff) { const bool wasUart = mpuUart; mpuUart = false; mpuHead = mpuLen = 0; if (!wasUart) mpuPush(0xfe); }
+      else { if (v == 0x3f) mpuUart = true; mpuPush(0xfe); }
+      break;
     case 0x3c6: pelMask = v; break;
     case 0x3c7: dacReadIdx = v; dacReadPhase = 0; break;
     case 0x3c8: dacWriteIdx = v; dacPhase = 0; break;
@@ -523,6 +560,64 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
 void Machine::dosChar(uint32_t c) {
   putChar(c);
   if (outLen < OUT_CAP) out[outLen++] = uint8_t(c);
+}
+
+/* ------------------------------------------------------------ MIDI and audio */
+
+void Machine::midiOut(double t, uint8_t b) {
+  switch (midiMode) {
+    case MIDI_SYNTH: synth.write(t, b); break;
+    case MIDI_EXTERNAL:
+      if (midiOutLen < MIDI_OUT_CAP) { midiOutTime[midiOutLen] = t; midiOutByte[midiOutLen] = b; midiOutLen++; }
+      break;
+    default: break;
+  }
+}
+
+void Machine::midiIn(uint8_t b) { mpuPush(b); sb.midiIn(b); }
+
+void Machine::setAudioRate(double rate) {
+  audioRate = rate;
+  audioStep = rate > 0 ? PIT_HZ / rate : 0;
+  opl.setLive(rate > 0);
+  synth.setLive(rate > 0);
+  syncAudio();
+}
+
+void Machine::syncAudio() {
+  const double now = pitNow();
+  sb.advance(now);
+  speaker.sync(now);
+  sb.sync(now);
+  opl.render(audioBuf, 0, now, audioStep, 0);   // apply the register writes up to now, without sound
+  synth.render(audioBuf, 0, now, audioStep, 0);
+  audioPos = now;
+}
+
+/** Mixes all sound sources for the time since the last call into audioBuf. Returns the number of samples. */
+int Machine::renderAudio(bool &silent) {
+  silent = true;
+  if (audioStep <= 0) return 0;
+  const double now = pitNow();
+  sb.advance(now);
+  if (now <= audioPos) return 0;
+  int n = int((now - audioPos) / audioStep);
+  if (n > AUDIO_BUF) { audioPos = now - AUDIO_BUF * audioStep; n = AUDIO_BUF; } // fell behind: skip ahead
+  if (n <= 0) return 0;
+  std::memset(audioBuf, 0, sizeof(float) * n);
+  speaker.render(audioBuf, n, audioPos, audioStep);
+  sb.render(audioBuf, n, audioPos, audioStep, audioRate);
+  opl.render(audioBuf, n, audioPos, audioStep, 0.6f);
+  synth.render(audioBuf, n, audioPos, audioStep, 0.6f);
+  for (int i = 0; i < n; i++) {
+    float x = audioBuf[i];
+    if (x > 1e-4f || x < -1e-4f) silent = false;
+    // soft limit against clipping when several sources play loudly
+    if (x > 1) x = 1; else if (x < -1) x = -1;
+    audioBuf[i] = x - x * x * x / 3 * 0.5f;
+  }
+  audioPos += n * audioStep;
+  return n;
 }
 
 /* ------------------------------------------------------------ running */

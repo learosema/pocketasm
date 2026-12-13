@@ -329,6 +329,356 @@ melody  dw C4, 250, D4, 250, E4, 250, F4, 250, G4, 500, G4, 500
 `,
   },
   {
+    id: 'adlib',
+    name: 'AdLib FM melody (OPL2)',
+    file: 'adlib.asm',
+    code: `; AdLib / Sound Blaster FM: play a melody with an FM instrument on OPL2 channel 0.
+org 100h
+bits 16
+
+start:
+        mov     dx, msg
+        mov     ah, 09h
+        int     21h
+        mov     si, instrument  ; register, value pairs for channel 0
+.inst:  lodsw                   ; al = register, ah = value (0 = end)
+        test    al, al
+        jz      .play
+        call    opl_write
+        jmp     .inst
+.play:  mov     si, melody
+.note:  lodsw                   ; ax = block and F-number of the note (0 = end)
+        test    ax, ax
+        jz      .done
+        mov     bx, ax
+        mov     al, 0A0h        ; F-number, low 8 bits
+        mov     ah, bl
+        call    opl_write
+        mov     al, 0B0h        ; key on + block + F-number bits 8-9
+        mov     ah, bh
+        or      ah, 20h
+        call    opl_write
+        lodsw                   ; duration in ms
+        mov     cx, ax
+        call    wait_ms
+        mov     al, 0B0h        ; key off: the note fades out with the release rate
+        mov     ah, bh
+        call    opl_write
+        mov     cx, 40
+        call    wait_ms
+        jmp     .note
+.done:  ret
+
+; al = register, ah = value
+opl_write:
+        push    ax
+        push    cx
+        push    dx
+        mov     dx, 388h
+        out     dx, al          ; register index
+        mov     cx, 6           ; a real OPL2 needs a short delay after the index...
+.d1:    in      al, dx
+        loop    .d1
+        inc     dx
+        mov     al, ah
+        out     dx, al          ; value
+        dec     dx
+        mov     cx, 35          ; ... and a longer one after the value
+.d2:    in      al, dx
+        loop    .d2
+        pop     dx
+        pop     cx
+        pop     ax
+        ret
+
+; in: cx = milliseconds
+wait_ms:
+        push    ax
+        push    dx
+        mov     ax, 1000
+        mul     cx              ; dx:ax = microseconds
+        mov     cx, dx
+        mov     dx, ax
+        mov     ah, 86h         ; BIOS: wait cx:dx microseconds
+        int     15h
+        pop     dx
+        pop     ax
+        ret
+
+msg     db 'AdLib FM: playing a melody on the OPL2...', 13, 10, '$'
+
+; channel 0 (operators 0 and 3): an electric piano-like FM sound
+instrument:
+        db 01h, 20h             ; enable waveform select
+        db 20h, 01h             ; modulator: frequency multiple 1
+        db 23h, 01h             ; carrier: frequency multiple 1
+        db 40h, 1Ah             ; modulator level (lower = brighter)
+        db 43h, 00h             ; carrier level: loud
+        db 60h, 0F4h            ; modulator: attack 15, decay 4
+        db 63h, 0F2h            ; carrier: attack 15, decay 2
+        db 80h, 55h             ; modulator: sustain level 5, release 5
+        db 83h, 0A5h            ; carrier: sustain level 10, release 5
+        db 0C0h, 06h            ; feedback 3, FM
+        dw 0
+
+; block 4 and F-number = frequency * 2^20 / 49716 / 2^4, packed as F-number + block * 1024
+C4 equ 345 + 4 * 1024
+D4 equ 388 + 4 * 1024
+E4 equ 435 + 4 * 1024
+F4 equ 460 + 4 * 1024
+G4 equ 517 + 4 * 1024
+melody  dw E4, 300, E4, 300, F4, 300, G4, 300, G4, 300, F4, 300, E4, 300, D4, 300
+        dw C4, 300, C4, 300, D4, 300, E4, 300, E4, 450, D4, 150, D4, 600
+        dw 0
+`,
+  },
+  {
+    id: 'sb-dma',
+    name: 'Sound Blaster DMA playback',
+    file: 'sbdma.asm',
+    code: `; Sound Blaster: play a tone through DMA channel 1 (auto-init), with an IRQ 7 after every block.
+org 100h
+bits 16
+
+BUFLEN  equ 1100                ; samples in the DMA buffer (a multiple of the wave's period, 25)
+
+start:
+        mov     dx, 226h        ; DSP reset: write 1, then 0; the DSP answers AAh
+        mov     al, 1
+        out     dx, al
+        xor     al, al
+        out     dx, al
+        call    dsp_read
+        cmp     al, 0AAh
+        jne     no_sb
+        ; fill the buffer with a sawtooth wave: 25 samples per period = 441 Hz at 11025 Hz
+        mov     di, buffer
+        mov     cx, BUFLEN
+        xor     bl, bl
+.fill:  mov     al, bl
+        mov     ah, 6
+        mul     ah              ; 0..144
+        add     al, 56
+        stosb
+        inc     bl
+        cmp     bl, 25
+        jb      .next
+        xor     bl, bl
+.next:  loop    .fill
+        ; IRQ 7 (INT 0Fh): save the old vector, install ours, unmask IRQ 7 at the PIC
+        mov     ax, 350Fh
+        int     21h
+        mov     word [old_irq], bx
+        mov     word [old_irq+2], es
+        mov     ax, 250Fh
+        mov     dx, irq_handler
+        int     21h
+        in      al, 21h
+        and     al, 7Fh
+        out     21h, al
+        ; DMA channel 1: buffer address (page:offset of the linear address), length, auto-init
+        mov     al, 5
+        out     0Ah, al         ; mask channel 1
+        xor     al, al
+        out     0Ch, al         ; clear the address flip-flop
+        mov     al, 59h         ; single mode, auto-init, read (memory -> Sound Blaster), channel 1
+        out     0Bh, al
+        mov     ax, cs
+        mov     dx, ax
+        shl     ax, 4
+        shr     dx, 12
+        add     ax, buffer      ; dx:ax = linear address
+        adc     dx, 0
+        out     02h, al         ; address, low byte
+        mov     al, ah
+        out     02h, al         ; high byte
+        mov     al, dl
+        out     83h, al         ; page
+        mov     ax, BUFLEN - 1
+        out     03h, al         ; length - 1
+        mov     al, ah
+        out     03h, al
+        mov     al, 1
+        out     0Ah, al         ; unmask channel 1
+        ; DSP: speaker on, 11025 Hz, block size = half the buffer, start auto-init 8-bit output
+        mov     al, 0D1h
+        call    dsp_write
+        mov     al, 40h         ; time constant = 256 - 1000000 / rate
+        call    dsp_write
+        mov     al, 256 - 1000000 / 11025
+        call    dsp_write
+        mov     al, 48h         ; block size - 1: low byte, then high byte
+        call    dsp_write
+        mov     ax, BUFLEN / 2 - 1
+        call    dsp_write
+        mov     al, ah
+        call    dsp_write
+        mov     al, 1Ch         ; auto-init 8-bit DMA output
+        call    dsp_write
+        mov     dx, playing
+        mov     ah, 09h
+        int     21h
+.wait:  hlt                     ; sleep until the next interrupt
+        cmp     word [irqs], 40 ; 40 blocks of 50 ms = 2 s
+        jb      .wait
+        mov     al, 0DAh        ; leave auto-init mode after the current block
+        call    dsp_write
+        mov     al, 0D3h        ; speaker off
+        call    dsp_write
+        ; restore IRQ 7
+        cli
+        in      al, 21h
+        or      al, 80h
+        out     21h, al
+        sti
+        push    ds
+        lds     dx, [old_irq]
+        mov     ax, 250Fh
+        int     21h
+        pop     ds
+        mov     dx, done
+        mov     ah, 09h
+        int     21h
+        ret
+no_sb:  mov     dx, nosb
+        mov     ah, 09h
+        int     21h
+        ret
+
+irq_handler:
+        push    ax
+        push    dx
+        inc     word [cs:irqs]
+        mov     dx, 22Eh        ; acknowledge the IRQ at the DSP
+        in      al, dx
+        mov     al, 20h         ; EOI at the PIC
+        out     20h, al
+        pop     dx
+        pop     ax
+        iret
+
+; write al to the DSP (waits until it accepts data)
+dsp_write:
+        push    dx
+        push    ax
+        mov     dx, 22Ch
+.busy:  in      al, dx
+        test    al, 80h
+        jnz     .busy
+        pop     ax
+        out     dx, al
+        pop     dx
+        ret
+
+; read a byte from the DSP into al (waits until one is available)
+dsp_read:
+        push    dx
+        mov     dx, 22Eh
+.wait:  in      al, dx
+        test    al, 80h
+        jz      .wait
+        mov     dx, 22Ah
+        in      al, dx
+        pop     dx
+        ret
+
+irqs    dw 0
+old_irq dd 0
+playing db 'Playing a 441 Hz sawtooth through DMA...', 13, 10, '$'
+done    db 'Done.', 13, 10, '$'
+nosb    db 'No Sound Blaster found.', 13, 10, '$'
+buffer:                         ; BUFLEN bytes of free memory after the program (a COM program owns its 64 KiB segment)
+`,
+  },
+  {
+    id: 'midi',
+    name: 'MIDI melody (MPU-401)',
+    file: 'midi.asm',
+    code: `; MIDI: send a melody with drums to the MPU-401 (UART mode at 330h). It plays on the built-in OPL2
+; General MIDI synth, or on a MIDI device chosen under "MIDI" in the Run tab.
+org 100h
+bits 16
+
+start:
+        mov     dx, msg
+        mov     ah, 09h
+        int     21h
+        mov     dx, 331h
+        mov     al, 0FFh        ; reset
+        out     dx, al
+        mov     al, 3Fh         ; UART mode: every byte written to 330h goes to MIDI out
+        out     dx, al
+        mov     al, 0C0h        ; program change on channel 1 ...
+        call    midi
+        mov     al, 0           ; ... to 0: acoustic grand piano
+        call    midi
+        mov     si, melody
+.note:  lodsb                   ; al = note (0 = end)
+        test    al, al
+        jz      .done
+        mov     bl, al
+        mov     al, 90h         ; note on, channel 1: note, velocity
+        call    midi
+        mov     al, bl
+        call    midi
+        mov     al, 100
+        call    midi
+        mov     al, 99h         ; note on, channel 10 (drums): closed hi-hat
+        call    midi
+        mov     al, 42
+        call    midi
+        mov     al, 80
+        call    midi
+        lodsb                   ; duration in 10 ms
+        mov     ah, 10
+        mul     ah
+        mov     cx, ax
+        call    wait_ms
+        mov     al, 80h         ; note off
+        call    midi
+        mov     al, bl
+        call    midi
+        xor     al, al
+        call    midi
+        jmp     .note
+.done:  ret
+
+; send al to the MPU-401 (waits until it is ready)
+midi:
+        push    dx
+        push    ax
+        mov     dx, 331h
+.busy:  in      al, dx
+        test    al, 40h         ; bit 6 set: not ready for data
+        jnz     .busy
+        pop     ax
+        dec     dx
+        out     dx, al
+        pop     dx
+        ret
+
+; in: cx = milliseconds
+wait_ms:
+        push    ax
+        push    dx
+        mov     ax, 1000
+        mul     cx              ; dx:ax = microseconds
+        mov     cx, dx
+        mov     dx, ax
+        mov     ah, 86h         ; BIOS: wait cx:dx microseconds
+        int     15h
+        pop     dx
+        pop     ax
+        ret
+
+msg     db 'Sending a melody to the MPU-401...', 13, 10, '$'
+; MIDI note numbers (60 = middle C) and durations in 10 ms
+melody  db 64, 30, 64, 30, 65, 30, 67, 30, 67, 30, 65, 30, 64, 30, 62, 30
+        db 60, 30, 60, 30, 62, 30, 64, 30, 64, 45, 62, 15, 62, 60
+        db 0
+`,
+  },
+  {
     id: 'qb-fill',
     name: 'QBasic routine: fill screen',
     file: 'qbfill.asm',

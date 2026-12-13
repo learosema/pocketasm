@@ -298,6 +298,78 @@ timer_done:
         mov     ax, [es:6Ch]    ; low word of the ticks since midnight (18.2 per second)
         pop     es
 `),
+  S('sb-reset', 'Sound Blaster: reset and detect the DSP', 'sound blaster dsp', `
+        mov     dx, 226h        ; DSP reset: write 1, then 0
+        mov     al, 1
+        out     dx, al
+        xor     al, al
+        out     dx, al
+        mov     dx, 22Eh
+.sbwait: in     al, dx          ; bit 7: a byte is ready at 22Ah
+        test    al, 80h
+        jz      .sbwait
+        mov     dx, 22Ah
+        in      al, dx          ; AAh: a Sound Blaster answered
+`),
+  S('sb-write', 'Sound Blaster: write to the DSP', 'sound blaster dsp function', `
+; in: al = command or data byte
+dsp_write:
+        push    dx
+        push    ax
+        mov     dx, 22Ch
+.busy:  in      al, dx          ; bit 7 set: the DSP is busy
+        test    al, 80h
+        jnz     .busy
+        pop     ax
+        out     dx, al
+        pop     dx
+        ret
+`),
+  S('opl-write', 'AdLib: write an OPL2 register', 'sound adlib opl fm function', `
+; in: al = register, ah = value
+opl_write:
+        push    ax
+        push    cx
+        push    dx
+        mov     dx, 388h
+        out     dx, al          ; register index
+        mov     cx, 6           ; short delay for real hardware
+.d1:    in      al, dx
+        loop    .d1
+        inc     dx
+        mov     al, ah
+        out     dx, al          ; value
+        dec     dx
+        mov     cx, 35          ; longer delay after the value
+.d2:    in      al, dx
+        loop    .d2
+        pop     dx
+        pop     cx
+        pop     ax
+        ret
+`),
+  S('mpu-uart', 'MIDI: MPU-401 UART mode and send a byte', 'sound midi mpu function', `
+        mov     dx, 331h
+        mov     al, 0FFh        ; reset
+        out     dx, al
+        mov     al, 3Fh         ; UART mode: bytes written to 330h go to MIDI out
+        out     dx, al
+        jmp     short mpu_done
+; in: al = MIDI byte
+midi_out:
+        push    dx
+        push    ax
+        mov     dx, 331h
+.busy:  in      al, dx          ; bit 6 set: not ready
+        test    al, 40h
+        jnz     .busy
+        pop     ax
+        dec     dx
+        out     dx, al
+        pop     dx
+        ret
+mpu_done:
+`),
   S('copy', 'Copy memory (rep movsw)', 'memory string', `
         ; ds:si -> es:di, cx words
         cld
