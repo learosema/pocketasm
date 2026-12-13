@@ -48,8 +48,8 @@ the frames gets faster.
 
 ## Files, input and the command line
 
-- The **Files** tab shows drive C:, which programs can read and write with the DOS file functions. Upload files there,
-  or mount a folder of your device as drive D: (in Chromium-based browsers). See [BIOS and DOS](bios-dos.md#files).
+- The project is drive C:: programs read and write its files with the DOS file functions. Add files in the explorer
+  (the **Files** tab). See [Projects](projects.md) and [BIOS and DOS](bios-dos.md#files).
 - **Command line** (Run tab) is passed to the program like arguments in DOS (in the PSP at offset 80h).
 - **Standard input** (Run tab) is read by the program like a redirected file (`prog < input.txt`). When it's empty,
   standard input is the keyboard.
@@ -61,9 +61,8 @@ the current program. The built-in examples and snippets are shown in the selecte
 
 ## Saving your work
 
-Your program is kept in the browser and restored the next time. **Save** (Ctrl+S) writes it to a file: in
-Chromium-based browsers and the installed app back to the file you opened, elsewhere as a download. **Open** (Ctrl+O)
-loads a file.
+Your work is a [project](projects.md): kept in the browser, or a folder of your device. Everything is saved
+automatically; **Ctrl+S** saves right away. The PocketASM logo shows the list of projects.
 
 PocketASM can be installed as an app (*Add to Home Screen*, or the install button in the address bar). It then works
 offline and can open `.asm` files.

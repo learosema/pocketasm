@@ -255,17 +255,51 @@ const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz'
 export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'rb', 'rw', 'rd', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
+/* ------------------------------------------------------------------ includes */
+
+const INCLUDE_RE = /^\s*(?:%include|include)\s+(['"])(.+?)\1\s*(?:;.*)?$/i;
+
+/**
+ * Replaces `%include "file"` (NASM) and `include 'file'` (FASM) lines with the lines of that file, recursively.
+ * `opts.include(name, fromFile)` returns { file, text } or null; `fromFile` is null for the main source.
+ * Returns { lines, origin: [{ file, line }] (file null = main source), error: { line, msg } | null }.
+ */
+export function expandIncludes(src, opts = {}) {
+  const lines = [], origin = [];
+  let error = null;
+  const walk = (text, file, stack) => {
+    text.split(/\r?\n/).forEach((l, i) => {
+      const m = INCLUDE_RE.exec(l);
+      if (!m || error) { lines.push(l); origin.push({ file, line: i + 1 }); return; }
+      // the include line itself stays (as an empty line) so that line numbers keep pointing at it
+      lines.push(''); origin.push({ file, line: i + 1 });
+      const fail = (msg) => { error ??= { line: lines.length, msg }; };
+      if (!opts.include) return fail('include is not available here (open a project to use include files)');
+      if (stack.length > 16) return fail('includes nested too deeply');
+      const got = opts.include(m[2], file);
+      if (!got) return fail(`include file '${m[2]}' not found`);
+      if (stack.includes(got.file)) return fail(`'${got.file}' includes itself`);
+      walk(got.text, got.file, [...stack, got.file]);
+    });
+  };
+  walk(src, null, []);
+  return { lines, origin, error };
+}
+
 /* ------------------------------------------------------------------ assembler */
 
 class Assembler {
   run(src, opts = {}) {
     this.nasm = opts.syntax === 'nasm';
     fasmPrefixOrder = !this.nasm;
-    this.rawLines = src.split(/\r?\n/);
+    const inc = expandIncludes(src, opts);
+    this.rawLines = inc.lines;
+    this.origin = inc.origin;
+    if (inc.error) return this.locate(this.fail(inc.error.line, inc.error.msg));
     try {
       this.lines = this.preprocess(src);
     } catch (e) {
-      if (e.nasmLine) return this.fail(e.nasmLine, e.message);
+      if (e.nasmLine) return this.locate(this.fail(e.nasmLine, e.message));
       throw e;
     }
     this.sizeMemo = new Map();
@@ -298,19 +332,36 @@ class Assembler {
     const org = this.org ?? 0;
     const bytes = [];
     for (const s of this.stmts) for (const b of s.bytes) bytes.push(b);
-    const addrLine = new Map();
-    for (const s of this.stmts) if (s.bytes.length && !addrLine.has(s.addr)) addrLine.set(s.addr, s.line);
-    return {
+    const listing = this.makeListing();
+    const res = this.locate({
       ok: this.errors.length === 0,
       errors: this.errors,
       org,
       bytes: Uint8Array.from(bytes),
       stmts: this.stmts,
       symbols: this.syms,
-      addrLine,
+      addrLine: null,
       passes: pass,
-      listing: this.makeListing(),
+      listing,
+    });
+    // address -> line (of the main file; statements from included files carry `file`)
+    res.addrLine = new Map();
+    for (const s of res.stmts) if (s.bytes.length && !res.addrLine.has(s.addr) && !s.file) res.addrLine.set(s.addr, s.line);
+    return res;
+  }
+
+  /** Line numbers so far count the lines of the main file and its includes together: map them back to { file, line }. */
+  locate(res) {
+    const map = (o) => {
+      const at = this.origin[o.line - 1];
+      if (!at) return;
+      o.line = at.line;
+      if (at.file) o.file = at.file; else delete o.file;
     };
+    for (const e of res.errors) map(e);
+    for (const s of res.stmts) map(s);
+    if (this.origin.some((o) => o.file)) res.errors.sort((a, b) => (a.file || '').localeCompare(b.file || '') || a.line - b.line);
+    return res;
   }
 
   fail(line, msg) {
@@ -552,7 +603,7 @@ class Assembler {
       }
       case 'use16': case 'bits': case 'cpu': case 'format': case 'public': case 'align_ignored': return true;
       case 'use32': return err('32-bit code segments are not supported (use16 only)');
-      case 'include': return err('include is not supported');
+      case 'include': return err("include needs a file name in quotes: include 'file.inc'");
       case 'label': {
         const name = rest.trim().split(/\s+/)[0];
         if (!name) err('label name expected');

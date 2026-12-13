@@ -2,7 +2,7 @@
 
 ## Examples
 
-The **Examples…** list in the Code tab loads a complete program:
+**Start from an example** in the list of projects (the PocketASM logo) creates a project with one of these programs:
 
 | Example | Shows |
 |---------|-------|

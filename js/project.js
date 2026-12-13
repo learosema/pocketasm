@@ -1,0 +1,464 @@
+// project.js - a project is a folder of files (VS Code style): its source files, data files for the programs, and an
+// optional pasm.json with the project's settings.
+//
+// Two kinds of project:
+//   'browser'  the files live in this browser (IndexedDB). Works everywhere.
+//   'folder'   a folder of this device (File System Access API, Chromium). Changes are written back to the folder.
+//
+// The project lives on the main thread: the editor, the explorer and the assembler (include files) read it directly.
+// The emulated PC sees the project as DOS drive C: (only files and folders with valid 8.3 names; see dosDrives()).
+// Paths here are the real names, components joined with '/', no leading '/'; '' is the root.
+
+import { isDosName } from './core/dosfs.js';
+
+export const CONFIG_FILE = 'pasm.json';
+const DB = 'pocketasm-projects';
+const FLUSH_MS = 300;
+const MAX_FILES = 4096, MAX_BYTES = 64 << 20; // limits when reading a folder
+const SKIP_DIRS = new Set(['node_modules']);  // and every name starting with '.', e.g. .git
+
+const enc = new TextEncoder(), dec = new TextDecoder();
+export const encodeText = (s) => enc.encode(s);
+export const decodeText = (b) => dec.decode(b);
+export const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+export const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
+export const joinPath = (dir, name) => (dir ? `${dir}/${name}` : name);
+const TEXT_EXT = /\.(asm|inc|s|nasm|fasm|mac|txt|md|json|bat|cfg|ini|csv|bas|c|h|js|html|css)$/i;
+
+/** Should the editor open this file? Known text extensions, or a file without NUL bytes in its first 4 KB. */
+export function isTextFile(path, data) {
+  if (TEXT_EXT.test(path)) return true;
+  if (/\.(com|exe|bin|img|dat|pal|raw|mid|voc|wav|png|gif|bmp|pcx|zip)$/i.test(path)) return false;
+  const n = Math.min(data?.length ?? 0, 4096);
+  for (let i = 0; i < n; i++) if (data[i] === 0) return false;
+  return true;
+}
+
+/** Valid file or folder name on all systems we write to. */
+export const isValidName = (name) => !!name && name !== '.' && name !== '..' && !/[\\/:*?"<>|\0]/.test(name) && name.trim() === name;
+
+/* ------------------------------------------------------------------ IndexedDB */
+
+let dbPromise = null;
+function db() {
+  dbPromise ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB, 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore('projects', { keyPath: 'id' });
+      req.result.createObjectStore('files'); // key: [projectId, path]
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => { dbPromise = null; reject(req.error); };
+  });
+  return dbPromise;
+}
+async function tx(stores, mode, fn) {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const t = d.transaction(stores, mode);
+    let result;
+    Promise.resolve(fn(t)).then((r) => { result = r; });
+    t.oncomplete = () => resolve(result);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  });
+}
+const reqP = (req) => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+
+/* ------------------------------------------------------------------ the list of projects */
+
+/** All known projects, most recently opened first: [{ id, name, kind, handle?, created, opened, trusted? }]. */
+export async function listProjects() {
+  try {
+    const all = await tx('projects', 'readonly', (t) => reqP(t.objectStore('projects').getAll()));
+    return all.sort((a, b) => (b.opened || 0) - (a.opened || 0));
+  } catch { return []; }
+}
+export const getProject = (id) => tx('projects', 'readonly', (t) => reqP(t.objectStore('projects').get(id))).catch(() => null);
+export const saveMeta = (meta) => tx('projects', 'readwrite', (t) => { t.objectStore('projects').put(meta); });
+
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `p${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`);
+
+/** Creates a browser project with these files ({ path: Uint8Array | string }). Resolves to its meta. */
+export async function createBrowserProject(name, files = {}) {
+  const meta = { id: newId(), name, kind: 'browser', created: Date.now(), opened: Date.now() };
+  await tx(['projects', 'files'], 'readwrite', (t) => {
+    t.objectStore('projects').put(meta);
+    const fs = t.objectStore('files');
+    const dirs = new Set();
+    for (const [path, content] of Object.entries(files)) {
+      for (let d = parentOf(path); d && !dirs.has(d); d = parentOf(d)) dirs.add(d);
+      fs.put({ data: typeof content === 'string' ? encodeText(content) : content, mtime: Date.now() }, [meta.id, path]);
+    }
+    for (const d of dirs) fs.put({ dir: true }, [meta.id, d]);
+  });
+  return meta;
+}
+
+/** Adds (or finds) a device folder in the list. Resolves to its meta. */
+export async function addFolderProject(handle) {
+  for (const p of await listProjects()) {
+    if (p.kind === 'folder' && p.handle && (await p.handle.isSameEntry?.(handle).catch(() => false))) {
+      p.opened = Date.now(); p.handle = handle; await saveMeta(p); return p;
+    }
+  }
+  const meta = { id: newId(), name: handle.name, kind: 'folder', handle, created: Date.now(), opened: Date.now() };
+  await saveMeta(meta);
+  return meta;
+}
+
+/** Removes a project from the list. A browser project's files are deleted with it; a folder stays on the device. */
+export async function removeProject(id) {
+  await tx(['projects', 'files'], 'readwrite', (t) => {
+    t.objectStore('projects').delete(id);
+    t.objectStore('files').delete(IDBKeyRange.bound([id, ''], [id, '￿']));
+  });
+}
+
+/** Does reopening this folder need a permission prompt (which needs a click)? */
+export async function needsPermission(meta) {
+  if (meta.kind !== 'folder' || !meta.handle?.queryPermission) return false;
+  try { return (await meta.handle.queryPermission({ mode: 'readwrite' })) !== 'granted'; } catch { return true; }
+}
+
+/* ------------------------------------------------------------------ backends */
+
+class BrowserBackend {
+  constructor(id) { this.id = id; }
+  async load(p) {
+    const rows = await tx('files', 'readonly', (t) => new Promise((resolve) => {
+      const out = [];
+      const req = t.objectStore('files').openCursor(IDBKeyRange.bound([this.id, ''], [this.id, '￿']));
+      req.onsuccess = () => { const c = req.result; if (!c) { resolve(out); return; } out.push([c.key[1], c.value]); c.continue(); };
+      req.onerror = () => resolve(out);
+    }));
+    for (const [path, v] of rows) {
+      if (v.dir) p.dirs.add(path); else p.files.set(path, { data: v.data, mtime: v.mtime || 0 });
+    }
+  }
+  async persist(p, paths) {
+    await tx('files', 'readwrite', (t) => {
+      const s = t.objectStore('files');
+      for (const path of paths) {
+        const f = p.files.get(path);
+        if (f) s.put({ data: f.data, mtime: f.mtime }, [this.id, path]);
+        else if (p.dirs.has(path)) s.put({ dir: true }, [this.id, path]);
+        else s.delete([this.id, path]);
+      }
+    });
+  }
+}
+
+class FolderBackend {
+  constructor(handle) { this.handle = handle; }
+  async load(p) {
+    let files = 0, bytes = 0;
+    const walk = async (dir, path) => {
+      for await (const [name, h] of dir.entries()) {
+        if (name.startsWith('.') || (h.kind === 'directory' && SKIP_DIRS.has(name))) { p.skipped++; continue; }
+        const sub = joinPath(path, name);
+        if (h.kind === 'directory') { p.dirs.add(sub); await walk(h, sub); continue; }
+        const file = await h.getFile();
+        if (files >= MAX_FILES || bytes + file.size > MAX_BYTES) { p.skipped++; continue; }
+        files++; bytes += file.size;
+        p.files.set(sub, { data: new Uint8Array(await file.arrayBuffer()), mtime: file.lastModified });
+      }
+    };
+    await walk(this.handle, '');
+  }
+  async dirHandle(path, create) {
+    let h = this.handle;
+    for (const part of path ? path.split('/') : []) h = await h.getDirectoryHandle(part, { create });
+    return h;
+  }
+  async persist(p, paths) {
+    for (const path of [...paths].sort((a, b) => a.length - b.length)) { // parents first
+      try {
+        const f = p.files.get(path);
+        if (f) {
+          const fh = await (await this.dirHandle(parentOf(path), true)).getFileHandle(baseOf(path), { create: true });
+          const w = await fh.createWritable();
+          await w.write(f.data);
+          await w.close();
+        } else if (p.dirs.has(path)) {
+          await this.dirHandle(path, true);
+        } else {
+          await (await this.dirHandle(parentOf(path), false)).removeEntry(baseOf(path), { recursive: true });
+        }
+      } catch (e) { p.onError?.(`Couldn't write ${path}: ${e.message}`); }
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ a project */
+
+export class Project {
+  constructor(meta, backend) {
+    this.meta = meta;
+    this.backend = backend;
+    this.files = new Map(); // path -> { data: Uint8Array, mtime }
+    this.dirs = new Set(['']);
+    this.skipped = 0;       // folder entries not loaded (hidden, node_modules, over the limits)
+    this.config = {};
+    this.configError = null;
+    this.dirty = new Set();
+    this.timer = 0;
+    this.saving = Promise.resolve();
+    /** Called with (path, source) after a change; source: 'ui' | 'editor' | 'program'. */
+    this.onChange = null;
+    this.onError = null;
+  }
+
+  get id() { return this.meta.id; }
+  get name() { return this.meta.name; }
+  get kind() { return this.meta.kind; }
+
+  /** Opens a project from its meta. For a folder, asks for permission if needed (call from a click). */
+  static async open(meta, { ask = true } = {}) {
+    let backend;
+    if (meta.kind === 'folder') {
+      const h = meta.handle;
+      if (h.queryPermission && (await h.queryPermission({ mode: 'readwrite' })) !== 'granted') {
+        if (!ask || (await h.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error(`No access to the folder ${meta.name}`);
+      }
+      backend = new FolderBackend(h);
+    } else backend = new BrowserBackend(meta.id);
+    const p = new Project(meta, backend);
+    await backend.load(p);
+    for (const path of p.files.keys()) for (let d = parentOf(path); d && !p.dirs.has(d); d = parentOf(d)) p.dirs.add(d);
+    p.readConfig();
+    meta.opened = Date.now();
+    await saveMeta(meta).catch(() => {});
+    return p;
+  }
+
+  /* -------------------------------------------------------------- files */
+
+  exists(path) { return this.files.has(path) || this.dirs.has(path); }
+  read(path) { return this.files.get(path)?.data ?? null; }
+  readText(path) { const d = this.read(path); return d ? decodeText(d) : null; }
+
+  /** Direct children of a folder: [{ name, path, dir, size, mtime }], folders first. */
+  list(dir = '') {
+    const out = [];
+    const pre = dir ? dir + '/' : '';
+    for (const d of this.dirs) if (d && d.startsWith(pre) && !d.slice(pre.length).includes('/')) out.push({ name: d.slice(pre.length), path: d, dir: true });
+    for (const [p, f] of this.files) if (p.startsWith(pre) && !p.slice(pre.length).includes('/')) out.push({ name: p.slice(pre.length), path: p, dir: false, size: f.data.length, mtime: f.mtime });
+    return out.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) : a.dir ? -1 : 1));
+  }
+
+  /** All files, sorted: [path]. */
+  allFiles() { return [...this.files.keys()].sort(); }
+
+  /** Finds a path case-insensitively (DOS programs and include lines don't care about case). */
+  findPath(path) {
+    if (this.exists(path)) return path;
+    const lc = path.toLowerCase();
+    for (const p of this.files.keys()) if (p.toLowerCase() === lc) return p;
+    for (const p of this.dirs) if (p.toLowerCase() === lc) return p;
+    return null;
+  }
+
+  write(path, data, source = 'ui') {
+    if (typeof data === 'string') data = encodeText(data);
+    if (this.dirs.has(path)) throw new Error(`${path} is a folder`);
+    for (let d = parentOf(path); d && !this.dirs.has(d); d = parentOf(d)) { this.dirs.add(d); this.markDirty(d); }
+    this.files.set(path, { data, mtime: Date.now() });
+    this.markDirty(path);
+    if (path === CONFIG_FILE) this.readConfig();
+    this.onChange?.(path, source);
+  }
+
+  mkdir(path, source = 'ui') {
+    if (this.exists(path)) return;
+    for (let d = path; d && !this.dirs.has(d); d = parentOf(d)) { this.dirs.add(d); this.markDirty(d); }
+    this.onChange?.(path, source);
+  }
+
+  /** Deletes a file, or a folder with everything in it. */
+  remove(path, source = 'ui') {
+    if (!path) return;
+    if (this.files.delete(path)) this.markDirty(path);
+    else if (this.dirs.has(path)) {
+      for (const k of [...this.files.keys()]) if (k.startsWith(path + '/')) { this.files.delete(k); this.markDirty(k); }
+      for (const k of [...this.dirs]) if (k === path || k.startsWith(path + '/')) { this.dirs.delete(k); this.markDirty(k); }
+    } else return;
+    if (path === CONFIG_FILE) this.readConfig();
+    this.onChange?.(path, source);
+  }
+
+  /** Renames or moves a file or folder. */
+  rename(from, to, source = 'ui') {
+    if (!this.exists(from) || this.exists(to)) throw new Error(this.exists(to) ? `${to} already exists` : `${from} not found`);
+    if (this.files.has(from)) {
+      const f = this.files.get(from);
+      this.remove(from, source);
+      this.write(to, f.data, source);
+      return;
+    }
+    this.mkdir(to, source);
+    for (const k of [...this.dirs]) if (k.startsWith(from + '/')) this.mkdir(to + k.slice(from.length), source);
+    for (const [k, f] of [...this.files]) if (k.startsWith(from + '/')) this.write(to + k.slice(from.length), f.data, source);
+    this.remove(from, source);
+  }
+
+  markDirty(path) {
+    this.dirty.add(path);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), FLUSH_MS);
+  }
+
+  /** Writes pending changes now. */
+  flush() {
+    clearTimeout(this.timer);
+    if (!this.dirty.size) return this.saving;
+    const paths = [...this.dirty];
+    this.dirty.clear();
+    this.saving = this.saving.then(() => this.backend.persist(this, paths)).catch((e) => this.onError?.(e.message));
+    return this.saving;
+  }
+
+  /* -------------------------------------------------------------- settings (pasm.json) */
+
+  readConfig() {
+    const text = this.readText(CONFIG_FILE);
+    this.configError = null;
+    if (text == null || !text.trim()) { this.config = {}; return; }
+    try {
+      const c = JSON.parse(text);
+      this.config = c && typeof c === 'object' && !Array.isArray(c) ? c : {};
+    } catch (e) { this.configError = `${CONFIG_FILE}: ${e.message}`; }
+  }
+
+  /** Changes settings and writes pasm.json (keys set to undefined or '' are removed). */
+  setConfig(patch) {
+    const c = structuredClone(this.config);
+    const apply = (dst, src) => {
+      for (const [k, v] of Object.entries(src)) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) { dst[k] = dst[k] && typeof dst[k] === 'object' ? dst[k] : {}; apply(dst[k], v); if (!Object.keys(dst[k]).length) delete dst[k]; }
+        else if (v === undefined || v === '' || v === null) delete dst[k];
+        else dst[k] = v;
+      }
+    };
+    apply(c, patch);
+    this.write(CONFIG_FILE, JSON.stringify(c, null, 2) + '\n', 'ui');
+  }
+
+  /** The file Run assembles: pasm.json "main", else `fallback` (the open file), else the first .asm file. */
+  mainFile(fallback = null) {
+    const m = this.config.main && this.findPath(String(this.config.main));
+    if (m && this.files.has(m)) return m;
+    if (fallback && /\.(asm|s|nasm|fasm)$/i.test(fallback) && this.files.has(fallback)) return fallback;
+    return this.allFiles().find((p) => /\.asm$/i.test(p) && !p.includes('/')) || this.allFiles().find((p) => /\.asm$/i.test(p)) || null;
+  }
+
+  /** Syntax for a file: .fasm and .nasm decide, else pasm.json "syntax" (or `fallback`). */
+  syntaxOf(path, fallback = 'nasm') {
+    if (/\.fasm$/i.test(path || '')) return 'fasm';
+    if (/\.nasm$/i.test(path || '')) return 'nasm';
+    const s = String(this.config.syntax || '').toLowerCase();
+    return s === 'fasm' || s === 'nasm' ? s : fallback;
+  }
+
+  /** Resolves an include file name for the assembler: relative to the including file, then to the project root. */
+  resolveInclude(name, fromFile, mainPath) {
+    const rel = name.replace(/\\/g, '/').replace(/^\.\//, '');
+    const base = parentOf(fromFile ?? mainPath ?? '');
+    for (const cand of [joinPath(base, rel), rel]) {
+      const p = this.findPath(normalize(cand));
+      if (p && this.files.has(p)) return { file: p, text: this.readText(p) };
+    }
+    return null;
+  }
+
+  /* -------------------------------------------------------------- the DOS view */
+
+  /**
+   * The drives the emulated PC sees: C: = the project, plus pasm.json "drives" ({ "D": "assets" }, folders of the project).
+   * Only files and folders whose path consists of valid 8.3 names are visible. Returns
+   * { letters: { C: { root, files: [{ path, data, mtime }], dirs: [path] } }, problems: [text] }.
+   */
+  dosDrives() {
+    const letters = { C: this.dosView('') }, problems = [];
+    const drives = this.config.drives;
+    if (drives && typeof drives === 'object') {
+      for (const [k, v] of Object.entries(drives)) {
+        const letter = k.replace(/:$/, '').toUpperCase();
+        const root = normalize(String(v).replace(/\\/g, '/'));
+        if (!/^[D-Z]$/.test(letter)) { problems.push(`drives: ${k} is not a drive letter D-Z`); continue; }
+        const dir = this.findPath(root);
+        if (!dir || !this.dirs.has(dir)) { problems.push(`drives: folder '${v}' for ${letter}: not found`); continue; }
+        letters[letter] = this.dosView(dir);
+      }
+    }
+    return { letters, problems };
+  }
+
+  dosView(root) {
+    const pre = root ? root + '/' : '';
+    const toDos = (p) => {
+      const parts = p.slice(pre.length).split('/');
+      return parts.every(isDosName) ? parts.map((s) => s.toUpperCase()).join('\\') : null;
+    };
+    const files = [], dirs = [], seen = new Set();
+    for (const d of [...this.dirs].sort()) {
+      if (!d || !d.startsWith(pre)) continue;
+      const dos = toDos(d);
+      if (dos && !seen.has(dos)) { seen.add(dos); dirs.push(dos); }
+    }
+    for (const p of [...this.files.keys()].sort()) {
+      if (!p.startsWith(pre)) continue;
+      const dos = toDos(p);
+      if (!dos || seen.has(dos) || (dos.includes('\\') && !seen.has(dos.slice(0, dos.lastIndexOf('\\'))))) continue;
+      seen.add(dos);
+      const f = this.files.get(p);
+      files.push({ path: dos, data: f.data, mtime: f.mtime });
+    }
+    return { root, files, dirs };
+  }
+
+  /** The project path of a DOS path on a drive view (rooted at `root`): an existing file whose name matches, or a new name. */
+  hostPath(root, dosPath) {
+    const parts = dosPath.split('\\');
+    let cur = root;
+    for (const part of parts) {
+      const next = joinPath(cur, part);
+      cur = this.findPath(next) ?? next;
+    }
+    return cur;
+  }
+}
+
+/** Removes '.' and '..' components. */
+export function normalize(path) {
+  const out = [];
+  for (const part of path.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') out.pop(); else out.push(part);
+  }
+  return out.join('/');
+}
+
+/** Before projects (round 2), drive C: was one IndexedDB database. Resolves to { 'DIR/FILE.EXT': Uint8Array } (for the migration). */
+export function readOldDriveC() {
+  return new Promise((resolve) => {
+    const out = {};
+    let req;
+    try { req = indexedDB.open('pocketasm-drives', 1); } catch { resolve(out); return; }
+    req.onupgradeneeded = () => { req.transaction.abort(); }; // it didn't exist: don't create it
+    req.onerror = () => resolve(out);
+    req.onsuccess = () => {
+      const d = req.result;
+      try {
+        const cur = d.transaction('driveC', 'readonly').objectStore('driveC').openCursor();
+        cur.onsuccess = () => {
+          const c = cur.result;
+          if (!c) { d.close(); resolve(out); return; }
+          if (!c.value.dir && c.value.data) out[String(c.key).replace(/\\/g, '/')] = c.value.data;
+          c.continue();
+        };
+        cur.onerror = () => { d.close(); resolve(out); };
+      } catch { d.close(); resolve(out); }
+    };
+  });
+}

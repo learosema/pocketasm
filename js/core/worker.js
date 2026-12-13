@@ -11,21 +11,44 @@
 // Messages from the UI: {cmd, id?, ...}. Replies: {type: 'reply', id, result, error}. Unprompted: {type: 'snap'}, {type: 'stop', result}.
 
 import { Machine } from './machine.js';
-import { StoredDrive, FolderDrive } from './drives.js';
+import { Drive, ATTR } from './dosfs.js';
 import { MEM_SIZE } from '../x86.js';
 
 const m = new Machine();
 
-// DOS drives: C: from IndexedDB, D: a mounted host folder; changes are saved in the background
-const driveC = new StoredDrive(m.dos.drives.C);
-let driveD = null;
+// DOS drives: the project's drives (C: and pasm.json "drives") come from the UI, which owns the project; what a program
+// changes on them goes back to the UI ({type: 'fs'}), which saves it.
 let fsVersion = 0;
+let uiChange = false; // changes the UI makes aren't reported back
+const pendingFs = new Map();
 m.dos.onChange = (letter, path) => {
   fsVersion++;
-  if (letter === 'C') driveC.changed(path);
-  else if (letter === 'D' && driveD) driveD.changed(path);
+  if (!uiChange) pendingFs.set(`${letter}:${path}`, { letter, path });
 };
-const drivesReady = driveC.load();
+function sendFsChanges() {
+  if (!pendingFs.size) return;
+  const changes = [];
+  for (const { letter, path } of pendingFs.values()) {
+    const d = m.dos.drives[letter];
+    if (!d) continue;
+    const f = d.files.get(path);
+    changes.push(f ? { letter, path, data: f.data.slice(0, f.size) } : d.dirs.has(path) ? { letter, path, dir: true } : { letter, path, deleted: true });
+  }
+  pendingFs.clear();
+  if (changes.length) postMessage({ type: 'fs', changes });
+}
+/** Applies a change from the UI: { letter, path, data } (write), { dir: true } (mkdir) or { deleted: true }. */
+function applyFs({ letter, path, data, dir, deleted }) {
+  const d = m.dos.drives[letter];
+  if (!d) return;
+  for (let p = d.parent(path); p && !d.dirs.has(p); p = d.parent(p)) d.dirs.add(p);
+  if (deleted) {
+    d.files.delete(path);
+    for (const k of [...d.files.keys()]) if (k.startsWith(path + '\\')) d.files.delete(k);
+    for (const k of [...d.dirs]) if (k === path || k.startsWith(path + '\\')) d.dirs.delete(k);
+  } else if (dir) d.dirs.add(path);
+  else d.put(path, new Uint8Array(data), ATTR.ARCHIVE);
+}
 let frameDiv = 1;
 let running = false;
 let last = 0, lastSnap = 0, timer = 0;
@@ -42,6 +65,7 @@ const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (paus
 let fontSent = -1; // font RAM version the UI has
 
 function snapshot() {
+  sendFsChanges();
   const buf = free.pop() || new ArrayBuffer(MEM_SIZE);
   new Uint8Array(buf).set(m.mem);
   const c = m.cpu;
@@ -163,27 +187,20 @@ const COMMANDS = {
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
   },
-  // file manager
-  fsList({ letter, dir }) { return { entries: m.dos.list(letter, dir), drives: Object.keys(m.dos.drives) }; },
-  fsRead({ letter, path }) { return m.dos.readFile(letter, path); },
-  fsWrite({ letter, path, data }) { return m.dos.writeFile(letter, path, new Uint8Array(data)); },
-  fsMkdir({ letter, path }) { return m.dos.mkdir(letter, path); },
-  fsDelete({ letter, path }) { return m.dos.remove(letter, path); },
-  async mount({ handle }) {
-    if (driveD) await driveD.flush();
-    const d = new FolderDrive(handle);
-    await d.load();
-    driveD = d;
-    m.dos.mount('D', d.drive);
-    fsVersion++;
-    return { skipped: d.skipped, name: handle.name };
-  },
-  async unmount() {
-    if (driveD) await driveD.flush();
-    driveD = null;
-    m.dos.unmount('D');
+  // the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } replaces all of them
+  setDrives({ letters }) {
+    sendFsChanges(); // a program's last changes still go to the UI first
+    for (const l of Object.keys(m.dos.drives)) m.dos.unmount(l);
+    for (const [letter, v] of Object.entries(letters)) {
+      const d = new Drive();
+      for (const p of v.dirs) d.dirs.add(p);
+      for (const f of v.files) d.put(f.path, f.data, ATTR.ARCHIVE, f.mtime);
+      m.dos.mount(letter, d);
+    }
+    if (!m.dos.drives.C) m.dos.mount('C', new Drive());
     fsVersion++;
   },
+  fsApply({ changes }) { uiChange = true; try { for (const c of changes) applyFs(c); } finally { uiChange = false; } fsVersion++; },
   speed({ ipf, frameDiv: fd }) { m.ipf = ipf; frameDiv = fd; },
   breakpoints({ list }) { m.breakpoints.clear(); for (const a of list) m.breakpoints.add(a); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
@@ -203,10 +220,10 @@ const COMMANDS = {
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
 };
 
-const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsList', 'fsRead']); // no snapshot needed afterwards
+const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply']); // no snapshot needed afterwards
 
-// Commands run in order. Until drive C: is loaded, they wait (in order); async commands (mount) are awaited.
-let queue = drivesReady.catch(() => {});
+// Commands run in order (a command may be async: it's awaited before the next one runs).
+let queue = Promise.resolve();
 onmessage = (e) => {
   const msg = e.data;
   queue = queue.then(async () => {

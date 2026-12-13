@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { skipReason, startServer, launch, openApp, setSource, app, waitForStop } from './harness.mjs';
+import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready } from './harness.mjs';
 import { EXAMPLES } from '../../js/examples.js';
 
 const LOOP = `org 100h
@@ -307,21 +307,13 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.match(text, /\bret\b/);
         assert.doesNotMatch(text, /4C00h/i);
       });
-
-      it('starts a new program that ends with ret', async () => {
-        page.once('dialog', (d) => d.accept());
-        await page.click('#btn-new');
-        const text = await app(page, (p) => p.editor.value);
-        assert.match(text, /\bret\b/);
-        assert.doesNotMatch(text, /4C00h/i);
-      });
     });
 
     it('restores the source after a reload (soft save)', async () => {
       await setSource(page, 'org 100h\n; soft save marker\n        ret\n');
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
       await page.reload();
-      await page.waitForFunction(() => window.__pocketasm);
+      await ready(page);
       assert.match(await app(page, (p) => p.editor.value), /soft save marker/);
     });
 
@@ -393,19 +385,23 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.match(await page.locator('#srcpane .sl.cur').innerText(), /inc\s+ax/);
     });
 
-    it('opens a file through the file input', async () => {
-      await page.click('[data-tab=code]');
+    it('adds a file from the device to the project and opens it', async () => {
+      await page.click('[data-tab=files]');
       const file = join(dir, 'upload.asm');
       writeFileSync(file, 'org 100h\n; uploaded file\n        ret\n');
-      page.once('dialog', (d) => d.accept());
-      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#btn-open')]);
-      await chooser.setFiles(file);
+      await page.setInputFiles('#ex-file', file);
+      await page.waitForFunction(() => /upload\.asm/.test(document.querySelector('#ex-tree').textContent));
+      await page.click('#ex-tree button:has-text("upload.asm")');
       await page.waitForFunction(() => /uploaded file/.test(window.__pocketasm.editor.value));
-      assert.equal(await page.inputValue('#filename'), 'upload.asm');
+      assert.equal(await app(page, (p) => p.activePath), 'upload.asm');
+      assert.ok(await page.locator('#panel-code').isVisible(), 'the editor comes to the front');
     });
 
-    it('saves by downloading the source', async () => {
-      const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-save')]);
+    it('downloads a file of the project', async () => {
+      // tapping a file opened it in the editor; back in Files, its actions show
+      await page.click('[data-tab=files]');
+      assert.match(await page.textContent('#ex-name'), /upload\.asm/);
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#ex-download')]);
       const out = join(dir, 'downloaded.asm');
       await dl.saveAs(out);
       assert.equal(dl.suggestedFilename(), 'upload.asm');
@@ -415,47 +411,222 @@ describe('UI (browser)', { skip: skipReason }, () => {
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
 
-  describe('File System Access API (mocked pickers)', () => {
+  describe('projects', () => {
     let page;
-    before(async () => {
-      page = await openApp(browser, server.url);
-      await page.evaluate(() => {
-        window.__written = [];
-        const handle = (name, text) => ({
-          name, kind: 'file',
-          getFile: async () => new File([text], name),
-          queryPermission: async () => 'granted',
-          createWritable: async () => ({ write: async (t) => window.__written.push([name, t]), close: async () => {} }),
-        });
-        window.showOpenFilePicker = async () => [handle('disk.asm', 'org 100h\n; from disk\n ret\n')];
-        window.showSaveFilePicker = async () => handle('saved-as.asm', '');
-      });
-      page.once('dialog', (d) => d.accept());
-      await page.click('#btn-open');
-      await page.waitForFunction(() => /from disk/.test(window.__pocketasm.editor.value));
-    });
+    before(async () => { page = await openApp(browser, server.url); });
     after(async () => { await page.context().close(); });
 
-    const written = () => page.evaluate(() => window.__written);
-
-    it('writes back to the opened file with Ctrl+S', async () => {
-      await setSource(page, 'org 100h\n; edited\n ret\n');
-      await page.keyboard.press('Control+s');
-      await page.waitForFunction(() => window.__written.length === 1);
-      const [[name, text]] = await written();
-      assert.equal(name, 'disk.asm');
-      assert.match(text, /edited/);
+    it('opens a first project "Scratch" with the first example on a fresh start', async () => {
+      assert.equal(await app(page, (p) => p.project.name), 'Scratch');
+      assert.match(await app(page, (p) => p.editor.value), /Hello from PocketASM/);
+      assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['main.asm', 'pasm.json']);
+      assert.equal(await page.textContent('#proj-name'), 'Scratch');
     });
 
-    it('saves as a new file with Ctrl+Shift+S', async () => {
-      await page.keyboard.press('Control+Shift+S');
-      await page.waitForFunction(() => window.__written.length === 2);
-      assert.equal((await written())[1][0], 'saved-as.asm');
-      assert.equal(await page.inputValue('#filename'), 'saved-as.asm');
+    it('goes to the list of projects with the logo, and creates a new project that ends with ret', async () => {
+      await page.click('#btn-home');
+      await page.waitForFunction(() => document.body.classList.contains('landing'));
+      assert.match(await page.textContent('#ld-recent'), /Scratch/);
+      page.once('dialog', (d) => d.accept('Game'));
+      await page.click('#ld-new');
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'Game' && window.__pocketasm.settled);
+      const text = await app(page, (p) => p.editor.value);
+      assert.match(text, /\bret\b/);
+      assert.doesNotMatch(text, /4C00h/i);
+      assert.equal(await app(page, (p) => JSON.parse(p.project.readText('pasm.json')).main), 'main.asm');
+    });
+
+    it('assembles include files, shows their errors, and stops at a breakpoint inside one', async () => {
+      await app(page, (p) => {
+        p.project.write('lib/print.inc', 'print:\n  mov ah, 9\n  int 21h\n  ret\n');
+        p.openFile('main.asm');
+      });
+      await setSource(page, 'org 100h\n  mov dx, msg\n  call print\n  ret\n%include "lib/print.inc"\nmsg db "hi$"\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok && window.__pocketasm.result.bytes.length === 15);
+      // a breakpoint on "int 21h" in the include file: the debugger opens that file when it stops there
+      await app(page, (p) => { p.openFile('lib/print.inc'); p.editor.toggleBreakpoint(3); p.openFile('main.asm'); });
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.activePath === 'lib/print.inc' && window.__pocketasm.editor.current === 3);
+      assert.ok(await page.locator('.edtab.active:has-text("print.inc")').count());
+      await page.click('#btn-pause'); // continue to the end
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.equal(await app(page, (p) => p.machine.output), 'hi');
+      // an error in the include file is reported with its name and line
+      await app(page, (p) => p.openFile('lib/print.inc'));
+      await setSource(page, 'print:\n  mov ah, 9\n  bogus\n  ret\n');
+      await page.waitForFunction(() => /^Line 3: /.test(document.querySelector('#errors').textContent));
+      await app(page, (p) => p.openFile('main.asm'));
+      await page.waitForFunction(() => /lib\/print\.inc, line 3/.test(document.querySelector('#errors').textContent));
+      await app(page, (p) => p.openFile('lib/print.inc'));
+      await setSource(page, 'print:\n  mov ah, 9\n  int 21h\n  ret\n');
+    });
+
+    it('creates, renames and deletes files in the explorer', async () => {
+      page.once('dialog', (d) => d.accept('notes.txt'));
+      await page.click('#ex-newfile');
+      await page.waitForFunction(() => window.__pocketasm.activePath === 'notes.txt');
+      page.once('dialog', (d) => d.accept('todo.txt'));
+      await page.click('#ex-rename');
+      await page.waitForFunction(() => window.__pocketasm.project.files.has('todo.txt') && !window.__pocketasm.project.files.has('notes.txt'));
+      page.once('dialog', (d) => d.accept());
+      await page.click('#ex-delete');
+      await page.waitForFunction(() => !window.__pocketasm.project.files.has('todo.txt'));
+      assert.ok(!(await page.locator('.edtab:has-text("todo.txt")').count()), 'its tab is closed');
+    });
+
+    it('starts a project from an example and keeps the list in order', async () => {
+      await page.click('#btn-home');
+      await page.click('#ld-examples button:has-text("Palette bars")');
+      await page.waitForFunction(() => /Palette bars/.test(window.__pocketasm.project?.name || '') && window.__pocketasm.settled);
+      await page.click('#btn-home');
+      await page.waitForFunction(() => document.querySelectorAll('#ld-recent .open').length === 3);
+      const names = await page.locator('#ld-recent .open b').allTextContents();
+      assert.deepEqual(names.slice(0, 3), ['Palette bars (mode 13h)', 'Game', 'Scratch']);
+    });
+
+    it('downloads a project as .zip and imports it again', async () => {
+      const [dl] = await Promise.all([page.waitForEvent('download'), (async () => {
+        await page.click('#ld-recent li:has-text("Game") summary');
+        await page.click('#ld-recent li:has-text("Game") button:has-text("Download .zip")');
+      })()]);
+      const zip = join(mkdtempSync(join(tmpdir(), 'pocketasm-zip-')), 'Game.zip');
+      await dl.saveAs(zip);
+      await page.setInputFiles('#ld-file', zip);
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'Game (2)' && window.__pocketasm.settled);
+      assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['lib/print.inc', 'main.asm', 'pasm.json']);
+      assert.match(await app(page, (p) => p.project.readText('lib/print.inc')), /int 21h/);
+    });
+
+    it('reopens the last project after a reload, with its open files', async () => {
+      await app(page, (p) => p.openFile('lib/print.inc'));
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await page.reload();
+      await ready(page);
+      assert.equal(await app(page, (p) => p.project.name), 'Game (2)');
+      assert.equal(await app(page, (p) => p.activePath), 'lib/print.inc');
+    });
+
+    it('deletes a browser project', async () => {
+      await page.click('#btn-home');
+      page.once('dialog', (d) => d.accept());
+      await page.click('#ld-recent li:has-text("Game (2)") summary');
+      await page.click('#ld-recent li:has-text("Game (2)") button:has-text("Delete")');
+      await page.waitForFunction(() => !/Game \(2\)/.test(document.querySelector('#ld-recent').textContent));
+      // after "close project", a reload shows the list instead of reopening a project
+      await page.reload();
+      await ready(page);
+      assert.ok(await page.evaluate(() => document.body.classList.contains('landing')));
     });
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
+
+  it('moves the program and drive C: of an older version into a project "Scratch"', async () => {
+    const page = await openApp(browser, server.url, {
+      init: () => {
+        localStorage.setItem('pocketasm.src', 'org 100h\n; my old program\n  ret\n');
+        localStorage.setItem('pocketasm.name', 'game.asm');
+        localStorage.setItem('pocketasm.bps', '[2]');
+        // round 2 kept drive C: in this database
+        const req = indexedDB.open('pocketasm-drives', 1);
+        req.onupgradeneeded = () => {
+          const s = req.result.createObjectStore('driveC');
+          s.put({ data: new TextEncoder().encode('high scores'), attr: 32, mtime: 0 }, 'SCORES.DAT');
+          s.put({ dir: true }, 'LEVELS');
+          s.put({ data: new Uint8Array([1, 2, 3]), attr: 32, mtime: 0 }, 'LEVELS\\ONE.LVL');
+        };
+      },
+    });
+    // (IndexedDB handles the init script's request before the app's, so the old database is there when the app looks)
+    await page.waitForFunction(() => window.__pocketasm.project?.name === 'Scratch');
+    const files = await app(page, (p) => p.project.allFiles());
+    for (const f of ['game.asm', 'SCORES.DAT', 'LEVELS/ONE.LVL', 'pasm.json']) assert.ok(files.includes(f), `${f} in ${files}`);
+    assert.match(await app(page, (p) => p.editor.value), /my old program/);
+    assert.deepEqual(await app(page, (p) => [...p.editor.breakpoints]), [2]);
+    await page.context().close();
+  });
+
+  describe('a folder of the device as project', () => {
+    let page;
+    const onHost = (path) => page.evaluate(async (path) => {
+      let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('proj');
+      const parts = path.split('/');
+      try {
+        for (const d of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(d);
+        return await (await (await dir.getFileHandle(parts.at(-1))).getFile()).text();
+      } catch { return null; }
+    }, path);
+    before(async () => {
+      page = await openApp(browser, server.url, {
+        init: () => {
+          // "Open folder" picks a folder of the origin private file system (a real FileSystemDirectoryHandle)
+          window.showDirectoryPicker = async () => {
+            const root = await navigator.storage.getDirectory();
+            const dir = await root.getDirectoryHandle('proj', { create: true });
+            const put = async (d, name, text) => { const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(text); await w.close(); };
+            await put(dir, 'game.asm', 'org 100h\n; on disk\n  ret\n');
+            await put(dir, 'A long file name.txt', 'not visible to DOS');
+            await put(await dir.getDirectoryHandle('.git', { create: true }), 'HEAD', 'ref');
+            return dir;
+          };
+        },
+      });
+      await page.click('#btn-home');
+      await page.click('#ld-folder');
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'proj' && window.__pocketasm.settled);
+    });
+    after(async () => { await page.context().close(); });
+
+    it('lists the files (without .git), dims the ones DOS can\'t see, and opens the .asm file', async () => {
+      assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['A long file name.txt', 'game.asm']);
+      assert.equal(await app(page, (p) => p.activePath), 'game.asm');
+      assert.ok(await page.locator('#ex-tree button.nodos:has-text("A long file name.txt")').count());
+    });
+
+    it('writes edits back to the folder', async () => {
+      await setSource(page, 'org 100h\n; edited in PocketASM\n  ret\n');
+      await page.keyboard.press('Control+s');
+      let text = null;
+      for (let i = 0; i < 30 && !/edited/.test(text || ''); i++) { await page.waitForTimeout(100); text = await onHost('game.asm'); }
+      assert.match(text, /edited in PocketASM/);
+    });
+
+    it('writes what a program creates on C: into the folder, also via a pasm.json drive', async () => {
+      await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
+      await setSource(page, `org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, fname
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 5
+  mov dx, text
+  int 21h
+  mov ah, 3Eh
+  int 21h
+  ret
+fname db 'D:\\RESULT.TXT', 0
+text db 'saved'`);
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      await page.waitForFunction(() => window.__pocketasm.project.readText('data/RESULT.TXT') === 'saved');
+      let text = null;
+      for (let i = 0; i < 30 && text !== 'saved'; i++) { await page.waitForTimeout(100); text = await onHost('data/RESULT.TXT'); }
+      assert.equal(text, 'saved');
+      assert.match(await onHost('pasm.json'), /"D": "data"/);
+    });
+
+    it('reopens the folder after a reload', async () => {
+      await page.reload();
+      await ready(page);
+      assert.equal(await app(page, (p) => p.project?.name), 'proj');
+      assert.equal(await app(page, (p) => p.project.kind), 'folder');
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
   describe('MIDI (mocked Web MIDI device)', () => {
     let page;
     before(async () => {
@@ -527,38 +698,23 @@ describe('UI (browser)', { skip: skipReason }, () => {
   });
   describe('DOS files, standard input and the command line', () => {
     let page;
-    before(async () => {
-      page = await openApp(browser, server.url, {
-        init: () => {
-          // "mount folder" picks a folder of the origin private file system (a real FileSystemDirectoryHandle)
-          window.showDirectoryPicker = async () => {
-            const root = await navigator.storage.getDirectory();
-            const dir = await root.getDirectoryHandle('mnt', { create: true });
-            const put = async (name, text) => { const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await w.write(text); await w.close(); };
-            await put('README.TXT', 'from the host');
-            await put('A long file name.txt', 'not visible to DOS');
-            return dir;
-          };
-        },
-      });
-    });
+    before(async () => { page = await openApp(browser, server.url); });
     after(async () => { await page.context().close(); });
 
     const runProgram = async (src) => {
+      await app(page, (p) => p.openFile('main.asm'));
       await setSource(page, src);
       await page.click('#btn-run');
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
     };
 
-    it('uploads a file to C: and previews it', async () => {
-      await page.click('[data-tab=files]');
-      await page.setInputFiles('#fs-file', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from the upload') }]);
-      await page.waitForFunction(() => /NOTES\.TXT/.test(document.querySelector('#fs-list').textContent));
-      await page.click('#fs-list button:has-text("NOTES.TXT")');
-      await page.waitForFunction(() => /hello from the upload/.test(document.querySelector('#fs-preview').textContent));
+    it('adds a file to the project, which a program sees on C:', async () => {
+      await page.setInputFiles('#ex-file', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from the upload') }]);
+      await page.waitForFunction(() => /notes\.txt/.test(document.querySelector('#ex-tree').textContent));
+      assert.match(await page.getAttribute('#ex-tree button:has-text("notes.txt")', 'title'), /C:\\NOTES\.TXT/);
     });
 
-    it('lets a program read uploaded files and write new ones, and shows them', async () => {
+    it('lets a program read the project\'s files and write new ones, and shows them', async () => {
       await runProgram(`org 100h
   mov ax, 3D00h
   mov dx, inname
@@ -586,16 +742,15 @@ describe('UI (browser)', { skip: skipReason }, () => {
 inname db 'NOTES.TXT', 0
 outname db 'COPY.TXT', 0
 buf rb 100`);
-      await page.click('[data-tab=files]');
-      await page.waitForFunction(() => /COPY\.TXT/.test(document.querySelector('#fs-list').textContent));
+      await page.waitForFunction(() => /COPY\.TXT/.test(document.querySelector('#ex-tree').textContent));
+      assert.equal(await app(page, (p) => p.project.readText('COPY.TXT')), 'hello from the upload');
     });
 
-    it('keeps drive C: after a reload', async () => {
-      await page.waitForTimeout(800); // saved in the background
+    it('keeps the files after a reload', async () => {
+      await page.waitForTimeout(500); // saved in the background
       await page.reload();
-      await page.waitForFunction(() => window.__pocketasm);
-      await page.click('[data-tab=files]');
-      await page.waitForFunction(() => /COPY\.TXT/.test(document.querySelector('#fs-list').textContent));
+      await ready(page);
+      assert.equal(await app(page, (p) => p.project.readText('COPY.TXT')), 'hello from the upload');
     });
 
     it('passes the standard input box and the command line to the program', async () => {
@@ -623,38 +778,9 @@ buf rb 100`);
 buf rb 50`);
       await page.waitForFunction(() => window.__pocketasm.machine.output === 'piped text hello args');
       assert.ok(await page.locator('#console').isVisible(), 'the console shows standard output in text mode too');
+      assert.equal(await app(page, (p) => p.project.config.run.args), 'hello args', 'the command line is a project setting (pasm.json)');
       await page.fill('#stdin', '');
       await page.fill('#cmdline', '');
-    });
-
-    it('mounts a folder as D: (8.3 names only) and writes changes back', async () => {
-      await page.click('[data-tab=files]');
-      await page.click('#fs-mount');
-      await page.waitForFunction(() => document.querySelector('#fs-drive').value === 'D' && /README\.TXT/.test(document.querySelector('#fs-list').textContent));
-      assert.match(await page.textContent('#status'), /1 entries without a DOS 8\.3 name/);
-      await runProgram(`org 100h
-  mov ah, 3Ch
-  xor cx, cx
-  mov dx, fname
-  int 21h
-  mov bx, ax
-  mov ah, 40h
-  mov cx, 5
-  mov dx, text
-  int 21h
-  mov ah, 3Eh
-  int 21h
-  ret
-fname db 'D:\\RESULT.TXT', 0
-text db 'saved'`);
-      const onHost = () => page.evaluate(async () => {
-        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('mnt');
-        try { return await (await (await dir.getFileHandle('RESULT.TXT')).getFile()).text(); } catch { return null; }
-      });
-      // the file appears (empty) when it's created, and gets its content when the write is closed
-      let text = null;
-      for (let i = 0; i < 30 && text !== 'saved'; i++) { await page.waitForTimeout(100); text = await onHost(); }
-      assert.equal(text, 'saved');
     });
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
