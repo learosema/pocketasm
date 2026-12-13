@@ -193,6 +193,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
         const a = await cell(18, 0, 9, 16);
         assert.equal(a[2], '...#.....');
         assert.equal(a[7], '#######..');
+        // shown below 2x (720 canvas pixels in a ~600 px wide box): scaled smoothly, so no pixel columns get dropped
+        assert.ok(await page.evaluate(() => { const c = document.querySelector('#screen'); return c.clientWidth < 1440 && c.classList.contains('smooth'); }));
       });
 
       it('shows a glyph the program redefines with INT 10h AX=1100h', async () => {
@@ -324,6 +326,54 @@ describe('UI (browser)', { skip: skipReason }, () => {
     });
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
+  describe('settings and themes', () => {
+    const theme = (p) => p.evaluate(() => document.documentElement.dataset.theme);
+    const bg = (p) => p.evaluate(() => getComputedStyle(document.body).backgroundColor);
+
+    it('switches the theme in the settings dialog and keeps it after a reload', async () => {
+      const page = await openApp(browser, server.url);
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+      await page.click('#btn-settings');
+      assert.ok(await page.evaluate(() => document.querySelector('#settings').open));
+      assert.ok(await page.isChecked('#theme-choice input[value=system]'));
+      await page.check('#theme-choice input[value=light]');
+      assert.equal(await theme(page), 'light');
+      assert.equal(await bg(page), 'rgb(243, 244, 247)');
+      assert.equal(await page.getAttribute('meta[name=theme-color]', 'content'), 'rgb(255, 255, 255)', 'browser UI follows the header');
+      await page.keyboard.press('Escape');
+      assert.ok(!(await page.evaluate(() => document.querySelector('#settings').open)));
+      await page.reload();
+      await page.waitForFunction(() => window.__pocketasm);
+      assert.equal(await theme(page), 'light');
+      await page.click('#btn-settings');
+      await page.check('#theme-choice input[value=blue]');
+      assert.equal(await bg(page), 'rgb(0, 0, 128)');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('follows the OS colour scheme while "System" is chosen', async () => {
+      const page = await openApp(browser, server.url);
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+      await page.context().close();
+    });
+
+    it('applies the stored theme before the first paint (no flash of the dark theme)', async () => {
+      const ctx = await browser.newContext({ serviceWorkers: 'block' });
+      await ctx.addInitScript(() => localStorage.setItem('pocketasm.theme', 'light'));
+      const page = await ctx.newPage();
+      // app.js can't run (its module request fails), so only the inline script in <head> can have set the theme
+      await page.route('**/js/app.js', (r) => r.abort());
+      await page.goto(server.url);
+      assert.equal(await theme(page), 'light');
+      await ctx.close();
+    });
   });
 
   describe('phone without the File System Access API', () => {
