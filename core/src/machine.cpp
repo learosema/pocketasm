@@ -2,6 +2,7 @@
 // BIOS/DOS services
 #include "machine.h"
 #include "util.h"
+#include "font_data.h"
 #include <cstring>
 
 // The host's local date and time: year, month (1-12), day, weekday (0 = Sunday), hours, minutes, seconds, milliseconds.
@@ -17,6 +18,11 @@ namespace {
 constexpr uint32_t TEXT_BASE = 0xb8000;
 constexpr uint32_t VGA_BASE = 0xa0000;
 constexpr double NEVER = 1e300;
+
+// video BIOS ROM at C000: the VGA fonts (INT 10h AX=1130h returns pointers into it)
+constexpr uint32_t VBIOS_SEG = 0xc000;
+constexpr uint32_t F16_OFF = 0x0100, F14_OFF = 0x1100, F8_OFF = 0x1f00, F8HI_OFF = 0x2300, ALT_OFF = 0x2700;
+constexpr uint32_t F8LO_SYS = 0xfa6e; // F000:FA6E, the system BIOS's 8x8 font (characters 0-127)
 
 // BIOS INT 8 handler (IRQ 0), real code at F000:E000 so that programs can chain to it:
 // increments the tick counter at 0040:006C (midnight rollover sets 0040:0070), calls INT 1Ch, sends the EOI.
@@ -94,8 +100,21 @@ void Machine::reset() {
   wr16(0x413, 640);     // conventional memory in KiB
   mem[0x449] = 3;       // video mode
   wr16(0x44a, 80);      // columns
+  wr16(0x44c, 4000);    // bytes per page
   wr16(0x463, 0x3d4);   // CRTC port
   mem[0x484] = 24;      // rows - 1
+  mem[0x485] = 16;      // scan lines per character
+  // video BIOS ROM with the fonts; INT 1Fh -> characters 128-255 (8x8), INT 43h -> the graphics font
+  mem[0xc0000] = 0x55; mem[0xc0001] = 0xaa; mem[0xc0002] = 0x40;
+  std::memcpy(mem + (VBIOS_SEG << 4) + F16_OFF, FONT_8X16, sizeof FONT_8X16);
+  std::memcpy(mem + (VBIOS_SEG << 4) + F14_OFF, FONT_8X14, sizeof FONT_8X14);
+  std::memcpy(mem + (VBIOS_SEG << 4) + F8_OFF, FONT_8X8, sizeof FONT_8X8);
+  std::memcpy(mem + (uint32_t(BIOS_SEG) << 4) + F8LO_SYS, FONT_8X8, 1024);
+  setVector(0x1f, VBIOS_SEG, F8HI_OFF);
+  setVector(0x43, VBIOS_SEG, F8_OFF);
+  std::memset(fontRam, 0, sizeof fontRam);
+  loadFont(0, FONT_8X16, 16, 0, 256);
+  charMapSel = 0;
 
   exited = 0;
   exitCode = 0;
@@ -169,41 +188,141 @@ bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
 /* ------------------------------------------------------------ text screen */
 
 void Machine::clearText() {
-  for (uint32_t i = 0; i < 4000; i += 2) { mem[TEXT_BASE + i] = 0x20; mem[TEXT_BASE + i + 1] = 0x07; }
+  const uint32_t n = rows() * cols() * 2;
+  for (uint32_t i = 0; i < n; i += 2) { mem[TEXT_BASE + i] = 0x20; mem[TEXT_BASE + i + 1] = 0x07; }
   cursorX = 0; cursorY = 0;
 }
 
+/** Teletype output (INT 10h AH=0Eh, DOS console output). In mode 13h the character is drawn with colour textAttr. */
 void Machine::putChar(uint32_t ch) {
   ch &= 0xff;
+  const uint32_t nc = cols(), nr = rows();
   if (ch == 7) return;
   if (ch == 8) { if (cursorX > 0) cursorX--; return; }
   if (ch == 13) { cursorX = 0; return; }
   if (ch == 10) { cursorY++; }
   else {
-    uint32_t o = TEXT_BASE + (cursorY * 80 + cursorX) * 2;
-    if (o + 1 < MEM_SIZE) { mem[o] = uint8_t(ch); mem[o + 1] = uint8_t(textAttr); }
-    if (++cursorX >= 80) { cursorX = 0; cursorY++; }
+    if (mode == 0x13) drawGlyph(ch, cursorX, cursorY, textAttr);
+    else {
+      uint32_t o = TEXT_BASE + (cursorY * nc + cursorX) * 2;
+      if (o + 1 < MEM_SIZE) { mem[o] = uint8_t(ch); mem[o + 1] = uint8_t(textAttr); }
+    }
+    if (++cursorX >= nc) { cursorX = 0; cursorY++; }
   }
-  if (cursorY >= 25) {
-    std::memmove(mem + TEXT_BASE, mem + TEXT_BASE + 160, 3840);
-    for (uint32_t i = 3840; i < 4000; i += 2) { mem[TEXT_BASE + i] = 0x20; mem[TEXT_BASE + i + 1] = uint8_t(textAttr); }
-    cursorY = 24;
+  if (cursorY >= nr) {
+    scrollWindow(true, 1, mode == 0x13 ? 0 : textAttr, 0, 0, int(nr) - 1, int(nc) - 1);
+    cursorY = nr - 1;
   }
 }
 
+/** INT 10h AH=06h/07h and the teletype's scrolling. Rows and columns are character cells; fill is the attribute (text) or colour (mode 13h). */
+void Machine::scrollWindow(bool up, int lines, uint32_t fill, int top, int left, int bottom, int right) {
+  const int nc = int(cols()), nr = int(rows());
+  if (bottom >= nr) bottom = nr - 1;
+  if (right >= nc) right = nc - 1;
+  if (top < 0 || left < 0 || top > bottom || left > right) return;
+  const int height = bottom - top + 1;
+  if (lines <= 0 || lines > height) lines = height;
+  const bool gfx = mode == 0x13;
+  const int ch = gfx ? int(charHeight()) : 1;
+  const int width = right - left + 1;
+  auto line = [&](int row, int s) -> uint8_t * { // start of scan line s of a character row inside the window (null if off screen)
+    if (!gfx) return mem + TEXT_BASE + (row * nc + left) * 2;
+    const int y = row * ch + s;
+    return y < 200 ? mem + VGA_BASE + y * 320 + left * 8 : nullptr;
+  };
+  const int bytes = gfx ? width * 8 : width * 2;
+  auto copyRow = [&](int dst, int src) {
+    for (int s = 0; s < ch; s++) { uint8_t *d = line(dst, s), *q = line(src, s); if (d && q) std::memmove(d, q, size_t(bytes)); }
+  };
+  auto clearRow = [&](int row) {
+    for (int s = 0; s < ch; s++) {
+      uint8_t *d = line(row, s);
+      if (!d) continue;
+      if (gfx) std::memset(d, int(fill), size_t(bytes));
+      else for (int x = 0; x < width; x++) { d[x * 2] = 0x20; d[x * 2 + 1] = uint8_t(fill); }
+    }
+  };
+  if (up) {
+    for (int y = top; y <= bottom - lines; y++) copyRow(y, y + lines);
+    for (int y = bottom - lines + 1; y <= bottom; y++) clearRow(y);
+  } else {
+    for (int y = bottom; y >= top + lines; y--) copyRow(y, y - lines);
+    for (int y = top; y < top + lines; y++) clearRow(y);
+  }
+}
+
+/** Mode 13h: draw a character cell with the graphics font (INT 43h), foreground `color` on black. */
+void Machine::drawGlyph(uint32_t ch, uint32_t col, uint32_t row, uint32_t color) {
+  const uint32_t h = charHeight();
+  if (col >= 40 || !h || (row + 1) * h > 200) return;
+  for (uint32_t y = 0; y < h; y++) {
+    const uint8_t bits = vecByte(0x43, (ch & 0xff) * h + y);
+    uint8_t *p = mem + VGA_BASE + (row * h + y) * 320 + col * 8;
+    for (int x = 0; x < 8; x++) p[x] = bits & (0x80 >> x) ? uint8_t(color) : 0;
+  }
+}
+
+/** Mode 13h: which character is drawn in a cell (non-zero pixels = foreground), like INT 10h AH=08h on a real BIOS. 0 if none matches. */
+uint32_t Machine::readGlyph(uint32_t col, uint32_t row) {
+  const uint32_t h = charHeight();
+  if (col >= 40 || !h || h > 32 || (row + 1) * h > 200) return 0;
+  uint8_t cell[32];
+  for (uint32_t y = 0; y < h; y++) {
+    const uint8_t *p = mem + VGA_BASE + (row * h + y) * 320 + col * 8;
+    uint8_t bits = 0;
+    for (int x = 0; x < 8; x++) if (p[x]) bits |= uint8_t(0x80 >> x);
+    cell[y] = bits;
+  }
+  for (uint32_t c = 0; c < 256; c++) {
+    uint32_t y = 0;
+    while (y < h && vecByte(0x43, c * h + y) == cell[y]) y++;
+    if (y == h) return c;
+  }
+  return 0;
+}
+
+/** Copies glyphs (`height` bytes each) into a block of the character generator RAM. */
+void Machine::loadFont(uint32_t block, const uint8_t *src, uint32_t height, uint32_t first, uint32_t count) {
+  uint8_t *dst = fontRam + (block & 7) * FONT_BLOCK;
+  if (height > 32) height = 32;
+  for (uint32_t c = 0; c < count && first + c < 256; c++) std::memcpy(dst + (first + c) * 32, src + c * height, height);
+  fontVersion++;
+}
+
+/** Text mode: a font with `height` scan lines per character was activated (AX=111xh): 400 / height rows. */
+void Machine::setTextRows(uint32_t height) {
+  if (mode == 0x13 || height < 1 || height > 32) return;
+  uint32_t nr = 400 / height;
+  if (nr > 50) nr = 50; // the text page (B800:0000, 32 KB) holds 80x50 comfortably; more rows aren't useful
+  mem[0x485] = uint8_t(height);
+  mem[0x484] = uint8_t(nr - 1);
+  wr16(0x44c, nr * 160);
+  if (cursorY >= nr) cursorY = nr - 1;
+  fontVersion++;
+}
+
 void Machine::setMode(uint32_t m) {
+  const bool keep = m & 0x80; // bit 7: don't clear the screen
   m &= 0x7f;
   if (m == 0x13) {
     mode = 0x13;
-    std::memset(mem + VGA_BASE, 0, 64000);
+    if (!keep) std::memset(mem + VGA_BASE, 0, 64000);
+    wr16(0x44a, 40); mem[0x484] = 24; mem[0x485] = 8; wr16(0x44c, 64000);
+    setVector(0x43, VBIOS_SEG, F8_OFF);
+    cursorX = 0; cursorY = 0;
   } else {
     mode = 3;
-    clearText();
+    wr16(0x44a, 80); mem[0x484] = 24; mem[0x485] = 16; wr16(0x44c, 4000);
+    loadFont(0, FONT_8X16, 16, 0, 256);
+    charMapSel = 0;
+    if (!keep) clearText();
+    cursorX = 0; cursorY = 0;
   }
   mem[0x449] = uint8_t(mode);
-  wr16(0x44a, mode == 0x13 ? 40 : 80);
   defaultPalette(pal);
   paletteVersion++;
+  fontVersion++;
 }
 
 /* ------------------------------------------------------------ keyboard, timer, interrupts */
@@ -442,33 +561,21 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
     case 0x00: setMode(al); break;
     case 0x02: cursorY = (r[2] >> 8) & 0xff; cursorX = r[2] & 0xff; break;
     case 0x03: cpu.setReg(2, 2, (cursorY << 8) | cursorX); cpu.setReg(1, 2, 0x0607); break;
-    case 0x06: case 0x07: { // scroll window
-      int lines = int(al), attr = int((r[3] >> 8) & 0xff);
-      int top = int((r[1] >> 8) & 0xff), left = int(r[1] & 0xff), bottom = int((r[2] >> 8) & 0xff), right = int(r[2] & 0xff);
-      int n = lines == 0 ? 99 : lines;
-      bool up = ah == 6;
-      for (int k = 0; k < n && k <= bottom - top + 1; k++) {
-        for (int y = up ? top : bottom; up ? y <= bottom : y >= top; y += up ? 1 : -1) {
-          int src = up ? y + 1 : y - 1;
-          for (int x = left; x <= right; x++) {
-            uint32_t o = TEXT_BASE + uint32_t(y * 80 + x) * 2;
-            if (o + 1 >= MEM_SIZE) continue;
-            if (lines != 0 && src >= top && src <= bottom) { uint32_t s = TEXT_BASE + uint32_t(src * 80 + x) * 2; mem[o] = mem[s]; mem[o + 1] = mem[s + 1]; }
-            else { mem[o] = 0x20; mem[o + 1] = uint8_t(attr); }
-          }
-        }
-        if (lines == 0) break;
-      }
+    case 0x06: case 0x07: // scroll window: AL lines (0 = clear), BH fill attribute/colour, CH/CL top left, DH/DL bottom right
+      scrollWindow(ah == 6, int(al), (r[3] >> 8) & 0xff, int((r[1] >> 8) & 0xff), int(r[1] & 0xff), int((r[2] >> 8) & 0xff), int(r[2] & 0xff));
       break;
-    }
-    case 0x08: { uint32_t o = TEXT_BASE + (cursorY * 80 + cursorX) * 2; cpu.setReg(0, 2, (mem[o + 1] << 8) | mem[o]); break; }
-    case 0x09: case 0x0a: {
-      uint32_t cnt = r[1] & 0xffff;
-      int attr = ah == 9 ? int(r[3] & 0xff) : -1;
+    case 0x08: // read character (and attribute) at the cursor
+      if (mode == 0x13) cpu.setReg(0, 2, readGlyph(cursorX, cursorY));
+      else { uint32_t o = TEXT_BASE + (cursorY * cols() + cursorX) * 2; if (o + 1 < MEM_SIZE) cpu.setReg(0, 2, (mem[o + 1] << 8) | mem[o]); }
+      break;
+    case 0x09: case 0x0a: { // write character CX times (09h: with attribute BL; in mode 13h both use colour BL). The cursor doesn't move.
+      const uint32_t cnt = r[1] & 0xffff, nc = cols(), nr = rows();
       for (uint32_t i = 0; i < cnt; i++) {
-        uint32_t o = TEXT_BASE + (cursorY * 80 + ((cursorX + i) % 80)) * 2;
-        if (o + 1 >= MEM_SIZE) break;
-        mem[o] = uint8_t(al); if (attr >= 0) mem[o + 1] = uint8_t(attr);
+        const uint32_t x = cursorX + i, col = x % nc, row = cursorY + x / nc;
+        if (row >= nr) break;
+        if (mode == 0x13) { drawGlyph(al, col, row, r[3] & 0xff); continue; }
+        uint32_t o = TEXT_BASE + (row * nc + col) * 2;
+        mem[o] = uint8_t(al); if (ah == 9) mem[o + 1] = uint8_t(r[3]);
       }
       break;
     }
@@ -478,9 +585,13 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
     case 0x0d:
       if (mode == 0x13) { uint32_t x = r[1] & 0xffff, y = r[2] & 0xffff; cpu.setReg(0, 1, x < 320 && y < 200 ? mem[VGA_BASE + y * 320 + x] : 0); }
       break;
-    case 0x0e: putChar(al); break;
-    case 0x0f: cpu.setReg(0, 2, (80 << 8) | mode); cpu.setReg(3, 1, 0); break;
+    case 0x0e: // teletype; in mode 13h BL is the colour
+      if (mode == 0x13) { const uint32_t save = textAttr; textAttr = r[3] & 0xff; putChar(al); textAttr = save; }
+      else putChar(al);
+      break;
+    case 0x0f: cpu.setReg(0, 2, (cols() << 8) | mode); cpu.setReg(3, 1, 0); break;
     case 0x10: int10Palette(al); break;
+    case 0x11: int10Font(al); break;
     case 0x13: { // write string: AL=mode, BL=attr, CX=len, DH/DL=row/col, ES:BP=string
       uint32_t len = r[1] & 0xffff;
       uint32_t saveX = cursorX, saveY = cursorY;
@@ -498,6 +609,55 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
     default: break;
   }
   return true;
+}
+
+/** INT 10h AH=11h: character generator (fonts). */
+void Machine::int10Font(uint32_t al) {
+  uint32_t *r = cpu.r;
+  const uint32_t bl = r[3] & 0xff, bh = (r[3] >> 8) & 0xff;
+  const uint32_t es = cpu.s[ES], bp = r[5] & 0xffff;
+  auto gfxRows = [&](uint32_t height) { // AL=21h..24h: BL = rows (0: DL, 1: 14, 2: 25, 3: 43)
+    static const uint8_t ROWS[4] = {0, 14, 25, 43};
+    uint32_t nr = bl == 0 ? (r[2] & 0xff) : bl < 4 ? ROWS[bl] : 25;
+    if (nr < 1) nr = 1;
+    mem[0x485] = uint8_t(height); mem[0x484] = uint8_t(nr - 1);
+    if (cursorY >= nr) cursorY = nr - 1;
+  };
+  switch (al) {
+    case 0x00: case 0x10: { // user font: ES:BP table, CX glyphs from DX, BH bytes per glyph, BL block (10h: and activate)
+      const uint32_t h = bh ? bh : 16, cnt = r[1] & 0xffff, first = r[2] & 0xffff;
+      const uint32_t src = ((es << 4) + bp) & 0xfffff;
+      if (h > 32 || src + cnt * h > MEM_SIZE) break;
+      loadFont(bl, mem + src, h, first, cnt);
+      if (al == 0x10) setTextRows(h);
+      break;
+    }
+    case 0x01: case 0x11: loadFont(bl, FONT_8X14, 14, 0, 256); if (al == 0x11) setTextRows(14); break;
+    case 0x02: case 0x12: loadFont(bl, FONT_8X8, 8, 0, 256); if (al == 0x12) setTextRows(8); break;
+    case 0x04: case 0x14: loadFont(bl, FONT_8X16, 16, 0, 256); if (al == 0x14) setTextRows(16); break;
+    case 0x03: charMapSel = uint8_t(bl); fontVersion++; break;
+    case 0x20: setVector(0x1f, es, bp); break;
+    case 0x21: setVector(0x43, es, bp); gfxRows(r[1] & 0xff); break;
+    case 0x22: setVector(0x43, VBIOS_SEG, F14_OFF); gfxRows(14); break;
+    case 0x23: setVector(0x43, VBIOS_SEG, F8_OFF); gfxRows(8); break;
+    case 0x24: setVector(0x43, VBIOS_SEG, F16_OFF); gfxRows(16); break;
+    case 0x30: { // font information: BH selects the pointer returned in ES:BP; CX = scan lines per char, DL = rows - 1
+      uint32_t seg = VBIOS_SEG, off = 0;
+      switch (bh) {
+        case 0: seg = mem[0x1f * 4 + 2] | (mem[0x1f * 4 + 3] << 8); off = mem[0x1f * 4] | (mem[0x1f * 4 + 1] << 8); break;
+        case 1: seg = mem[0x43 * 4 + 2] | (mem[0x43 * 4 + 3] << 8); off = mem[0x43 * 4] | (mem[0x43 * 4 + 1] << 8); break;
+        case 2: off = F14_OFF; break;
+        case 3: off = F8_OFF; break;
+        case 4: off = F8HI_OFF; break;
+        case 6: off = F16_OFF; break;
+        default: off = ALT_OFF; break; // 9-dot alternate tables: empty (the renderer duplicates column 8 itself)
+      }
+      cpu.s[ES] = uint16_t(seg); cpu.setReg(5, 2, off);
+      cpu.setReg(1, 2, charHeight()); cpu.setReg(2, 1, rows() - 1);
+      break;
+    }
+    default: break;
+  }
 }
 
 void Machine::int10Palette(uint32_t al) {

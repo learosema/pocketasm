@@ -43,6 +43,11 @@ public:
   int32_t exitCode = 0;
   char stopReason[64] = {};
   uint32_t paletteVersion = 0;
+  // character generator RAM (plane 2 on a real VGA): 8 blocks of 256 glyphs × 32 bytes; block n at n × 8 KB
+  static constexpr uint32_t FONT_BLOCK = 0x2000;
+  uint8_t fontRam[8 * FONT_BLOCK];
+  uint32_t fontVersion = 0;  // increases when fontRam or the text geometry changes
+  uint8_t charMapSel = 0;    // sequencer register 3: which blocks attribute bit 3 selects (INT 10h AX=1103h)
   uint32_t pelMask = 0xff;
   uint32_t loadSeg = 0x1000, loadBase = 0;
   uint8_t stopOnInt3 = 1;
@@ -122,6 +127,22 @@ private:
   void clearText();
   void putChar(uint32_t ch);
   void setMode(uint32_t m);
+  /* text output: the geometry comes from the BIOS data area (columns 44Ah, rows - 1 484h, scan lines per char 485h) */
+  uint32_t cols() const { return mem[0x44a]; }
+  uint32_t rows() const { return mem[0x484] + 1u; }
+  uint32_t charHeight() const { return mem[0x485]; }
+  /** Byte `i` of the table an interrupt vector points to (segment:offset arithmetic, so the offset wraps at 64 KB). */
+  uint8_t vecByte(uint32_t vec, uint32_t i) const {
+    const uint32_t seg = mem[vec * 4 + 2] | (mem[vec * 4 + 3] << 8), off = mem[vec * 4] | (mem[vec * 4 + 1] << 8);
+    return mem[((seg << 4) + ((off + i) & 0xffff)) & 0xfffff];
+  }
+  void setVector(uint32_t vec, uint32_t seg, uint32_t off) { wr16(vec * 4, off); wr16(vec * 4 + 2, seg); }
+  void setTextRows(uint32_t height);
+  void loadFont(uint32_t block, const uint8_t *src, uint32_t height, uint32_t first, uint32_t count);
+  void drawGlyph(uint32_t ch, uint32_t col, uint32_t row, uint32_t color);
+  uint32_t readGlyph(uint32_t col, uint32_t row);
+  void scrollWindow(bool up, int lines, uint32_t fill, int top, int left, int bottom, int right);
+  void int10Font(uint32_t al);
   bool events();
   bool canWake() const;
   void idleUntil(double limit);

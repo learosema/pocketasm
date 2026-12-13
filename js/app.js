@@ -5,6 +5,7 @@ import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
 import { CP437 } from './cp437.js';
+import { TextRenderer, TEXT_W, TEXT_H } from './screen.js';
 import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
@@ -226,7 +227,7 @@ async function start() {
   loaded = true;
   prevRegs = null;
   applyBreakpoints();
-  textCache = null;
+  textRenderer.state = '';
   return true;
 }
 
@@ -388,10 +389,9 @@ $('btn-over').addEventListener('click', stepOver);
 
 const canvas = $('screen');
 const ctx = canvas.getContext('2d', { alpha: false });
-let img13 = null;
-let textCache = null;
+let img13 = null, imgText = null;
+const textRenderer = new TextRenderer();
 let curMode = 0;
-const GLYPH_FONT = '16px "DejaVu Sans Mono", Menlo, Consolas, "Courier New", monospace';
 
 function render() {
   const mode = machine.mode;
@@ -400,28 +400,15 @@ function render() {
     machine.renderMode13(img13);
     ctx.putImageData(img13, 0, 0);
   } else {
-    if (curMode !== 3 || !textCache) { canvas.width = 640; canvas.height = 400; curMode = 3; textCache = new Int32Array(2000 * 2).fill(-1); ctx.font = GLYPH_FONT; ctx.textBaseline = 'top'; }
-    const m = machine.mem;
-    const pv = machine.paletteVersion;
-    const force = textCache.pv !== pv;
-    textCache.pv = pv;
-    const cx = machine.cursorX | 0, cy = machine.cursorY | 0;
-    const blink = (performance.now() >> 9) & 1;
-    ctx.font = GLYPH_FONT; ctx.textBaseline = 'top';
-    for (let i = 0; i < 2000; i++) {
-      const ch = m[0xb8000 + i * 2], at = m[0xb8000 + i * 2 + 1];
-      const cur = blink && i === cy * 80 + cx ? 1 : 0;
-      if (!force && textCache[i * 2] === ch && textCache[i * 2 + 1] === (at | (cur << 8))) continue;
-      textCache[i * 2] = ch; textCache[i * 2 + 1] = at | (cur << 8);
-      const x = (i % 80) * 8, y = Math.floor(i / 80) * 16;
-      ctx.fillStyle = machine.textColor((at >> 4) & 7);
-      ctx.fillRect(x, y, 8, 16);
-      if (ch !== 0x20 && ch !== 0) {
-        ctx.fillStyle = machine.textColor(at & 15);
-        ctx.fillText(CP437[ch], x, y, 8);
-      }
-      if (cur) { ctx.fillStyle = machine.textColor(at & 15); ctx.fillRect(x, y + 14, 8, 2); }
+    if (curMode !== 3) {
+      canvas.width = TEXT_W; canvas.height = TEXT_H; curMode = 3;
+      imgText = ctx.createImageData(TEXT_W, TEXT_H); textRenderer.state = '';
     }
+    const blink = (performance.now() >> 9) & 1;
+    const m = machine;
+    if (textRenderer.render(imgText, { mem: m.mem, pal: m.pal, fontRam: m.fontRam, rows: m.textRows, charHeight: m.charHeight,
+      charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, fontVersion: m.fontVersion,
+      paletteVersion: m.paletteVersion })) ctx.putImageData(imgText, 0, 0);
   }
   const out = $('console');
   // standard output (INT 21h) also goes to a console box, which keeps more than the screen and can be copied

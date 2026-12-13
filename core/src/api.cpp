@@ -45,6 +45,10 @@ EXPORT(pa_get_mode) uint32_t pa_get_mode() { return M.mode; }
 EXPORT(pa_get_cursor) uint32_t pa_get_cursor() { return (M.cursorY << 8) | M.cursorX; }
 EXPORT(pa_get_palette_version) uint32_t pa_get_palette_version() { return M.paletteVersion; }
 EXPORT(pa_get_pel_mask) uint32_t pa_get_pel_mask() { return M.pelMask; }
+EXPORT(pa_font_ram) uint8_t *pa_font_ram() { return M.fontRam; }
+EXPORT(pa_get_font_version) uint32_t pa_get_font_version() { return M.fontVersion; }
+/** Text geometry: character map select (sequencer reg 3) << 16 | rows << 8 | scan lines per character. */
+EXPORT(pa_get_text_geom) uint32_t pa_get_text_geom() { return (uint32_t(M.charMapSel) << 16) | ((M.mem[0x484] + 1u) << 8) | M.mem[0x485]; }
 EXPORT(pa_get_exited) int pa_get_exited() { return M.exited; }
 EXPORT(pa_get_exit_code) int pa_get_exit_code() { return M.exitCode; }
 EXPORT(pa_get_load_seg) uint32_t pa_get_load_seg() { return M.loadSeg; }

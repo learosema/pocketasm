@@ -39,11 +39,16 @@ const PIT_HZ = 1193182; // keep streaming (silence too) this long after the last
 
 const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (pause, keys) get through
 
+let fontSent = -1; // font RAM version the UI has
+
 function snapshot() {
   const buf = free.pop() || new ArrayBuffer(MEM_SIZE);
   new Uint8Array(buf).set(m.mem);
   const c = m.cpu;
   const out = m.output.slice(outSent);
+  const fontVersion = m.fontVersion;
+  const font = fontVersion !== fontSent ? m.fontRam.slice() : null; // only when it changed
+  fontSent = fontVersion;
   outSent = m.output.length;
   if (outSent > 1 << 20) { m.output = m.output.slice(-4096); outSent = m.output.length; }
   postMessage({
@@ -54,6 +59,7 @@ function snapshot() {
       mode: m.mode, cursorX: m.cursorX, cursorY: m.cursorY, paletteVersion: m.paletteVersion, pelMask: m.pelMask,
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
+      font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel,
     },
   }, [buf]);
   lastSnap = performance.now();

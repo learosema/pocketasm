@@ -32,6 +32,7 @@ export class RemoteMachine {
     this.cpu = new RemoteCPU();
     this.mem = new Uint8Array(MEM_SIZE);
     this.pal = new Uint8Array(768);
+    this.fontRam = new Uint8Array(0x10000); this.fontVersion = 0; this.textRows = 25; this.charHeight = 16; this.charMapSel = 0;
     this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
     this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = 0x1000; this.ticks = 0;
     this.output = '';
@@ -70,7 +71,8 @@ export class RemoteMachine {
       c.r.set(s.r); c.s.set(s.s);
       c.ip = s.ip; c.fl = s.fl; c.icount = s.icount; c.halted = s.halted; c.waiting = s.waiting; c.error = s.error;
       this.pal = s.pal;
-      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks']) this[k] = s[k];
+      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel']) this[k] = s[k];
+      if (s.font) this.fontRam = s.font;
       if (s.out) { this.output += s.out; if (this.output.length > 65536) this.output = this.output.slice(-32768); }
       this.coreRunning = s.running;
       this.audioSent = s.audioSent;
@@ -180,7 +182,7 @@ export class RemoteMachine {
 
   /* ------------------------------------------------------------ rendering (from the mirrored state) */
 
-  size() { return this.mode === 0x13 ? { width: 320, height: 200 } : { width: 640, height: 400 }; }
+  size() { return this.mode === 0x13 ? { width: 320, height: 200 } : { width: 720, height: 400 }; }
 
   renderMode13(img) {
     const d = new Uint32Array(img.data.buffer);
@@ -195,13 +197,5 @@ export class RemoteMachine {
     }
     const p = this.pal32, m = this.mem, mask = this.pelMask;
     for (let i = 0; i < 64000; i++) d[i] = p[m[0xa0000 + i] & mask];
-  }
-
-  /** Text attribute colours come from the DAC (EGA attribute mapping). */
-  textColor(i) {
-    const map = [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63];
-    const k = map[i & 15];
-    const e = (v) => (v << 2) | (v >> 4);
-    return `rgb(${e(this.pal[k * 3])},${e(this.pal[k * 3 + 1])},${e(this.pal[k * 3 + 2])})`;
   }
 }
