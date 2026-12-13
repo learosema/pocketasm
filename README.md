@@ -1,16 +1,17 @@
 # PocketASM
 
 An x86 assembler, emulator and step debugger that runs entirely in the browser, built for programming on the go.
-No build step, no dependencies: static files, installable as a PWA, works offline after the first visit.
+Static files, installable as a PWA, works offline after the first visit. The emulator core is C++ compiled to WebAssembly;
+the built `.wasm` is committed, so a plain checkout runs without any toolchain.
 
 ## Features
 
 - **Assembler (NASM or FASM syntax, switchable)** for 16-bit real mode plus the 386 register set (`eax`…, `66h`/`67h` prefixes, `movzx`, `movsx`, `shld`, `bswap`, …).
-- **Emulator** with 1 MiB of memory, text mode 03h and **VGA mode 13h** (320×200×256) including the **VGA DAC** (ports `3C6`–`3C9`, 6-bit palette), retrace status `3DA`, keyboard port `60h` and a 18.2 Hz timer.
+- **Emulator** (C++ → WebAssembly, running in a Web Worker so the UI stays responsive at any speed) with 1 MiB of memory, text mode 03h and **VGA mode 13h** (320×200×256) including the **VGA DAC** (ports `3C6`–`3C9`, 6-bit palette), retrace status `3DA`, keyboard port `60h` and a 18.2 Hz timer.
 - **BIOS/DOS services:** INT 10h (video, palette), INT 16h (keyboard), INT 21h (basic DOS calls), INT 1Ah, INT 20h, and hookable INT 8/9/1Ch.
 - **Debugger:** breakpoints (tap a line number), step into, step over, continue, `int3`, registers with change highlighting, flags, stack view, memory view (starts at the entry point, e.g. `cs:0100`; also `ds:0`, `a000:0`, `es:di`, …) with the current instruction's bytes highlighted, current-line highlight. On phones, the Run tab shows the source lines around the current instruction.
 - **Keys (Turbo Debugger style):** F7 step into, F8 step over, F9 run / pause, F2 toggle breakpoint on the cursor line, Ctrl+F2 restart, Ctrl+Enter assemble and run. F11/F10 also step into/over.
-- **Speed:** Slow…Turbo set the CPU speed (instructions per video frame), so programs synced to the retrace or timer run at the same pace, like on a faster PC. *Slow-mo* slows down the whole machine to watch the code execute.
+- **Speed:** Slow…Turbo set the CPU speed (instructions per video frame), so programs synced to the retrace or timer run at the same pace, like on a faster PC. *Slow-mo* slows down the whole machine to watch the code execute. The machine is paced by real time (70 virtual video frames per second), independent of the display's refresh rate.
 - **Files:** Open / Save (Ctrl+O, Ctrl+S, Ctrl+Shift+S for save as). In Chromium-based browsers and the installed PWA, Save writes back to the opened file; elsewhere Open uploads and Save downloads. The installed PWA can open `.asm` files from the OS. The current source is also kept in localStorage and restored on the next start.
 - **Export:** listing, hex dump, QBasic `DATA` lines (hex or decimal) with a `CALL ABSOLUTE` loader, QBasic base85 string (4 bytes → 5 characters, alphabet `CHR$(35)`…`CHR$(119)`), C array, `db` lines, `.COM` / `.BIN` download.
 - **Snippets:** built-in snippets (COM skeleton, mode 13h, DAC, retrace, interrupts, …) and your own, with JSON import/export. Header lines such as `org 100h` are only inserted into an empty editor.
@@ -24,6 +25,19 @@ python3 -m http.server 8000      # then open http://localhost:8000
 ```
 
 For a phone: push the folder to GitHub Pages or Netlify (drag and drop the folder), open the URL, and use *Add to Home Screen*.
+
+## Building the emulator core
+
+Only needed when you change `core/src/*.cpp`. Needs [emsdk](https://emscripten.org/docs/getting_started/downloads.html)
+(the version in `core/EMSDK_VERSION`; no root needed) and CMake:
+
+```sh
+source /path/to/emsdk/emsdk_env.sh
+npm run build:core               # core/ -> build/core -> js/core/pocketasm-core.wasm
+```
+
+Commit the rebuilt `js/core/pocketasm-core.wasm` together with the C++ change. The build is reproducible;
+CI rebuilds it (`npm run check:core`) and fails if the committed file is out of date.
 
 ## Language reference
 
@@ -70,7 +84,7 @@ The differential suites compare against real tools and are **skipped** when the 
 |-------|------------------|-------|
 | `nasm_mode`, `asm_vs_nasm` | examples, snippets and ~13,800 instruction variants vs nasm | `nasm` |
 | `fasm_mode`, `asm_vs_fasm` | FASM-converted sources and ~13,400 instruction variants vs fasm | `nasm`, `fasm` (or `FASM=/path/to/fasm`) |
-| `cpu_vs_unicorn` | ~4,200 CPU cases vs Unicorn | `pip install unicorn` (or `PYTHON=/path/to/venv/python`) |
+| `cpu_vs_unicorn` | ~4,200 CPU cases vs Unicorn (runs the wasm core) | `pip install unicorn` (or `PYTHON=/path/to/venv/python`) |
 
 Browser tests for the UI (debugger, keys, speed, open/save, snippets, a11y) run in headless Chromium:
 
@@ -84,5 +98,9 @@ They start their own static server and are skipped when `playwright-core` or Chr
 ## Files
 
 `index.html`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`, and `js/`:
-`asm.js` + `nasm.js` (assembler), `cpu.js`, `machine.js`, `editor.js`, `app.js`, `files.js`, `export.js`, `snippets.js`, `examples.js`, `cp437.js`.
+`asm.js` + `nasm.js` (assembler), `editor.js`, `app.js`, `remote.js` (the UI's view of the emulator), `x86.js` (shared constants),
+`files.js`, `export.js`, `snippets.js`, `examples.js`, `cp437.js`.
+
+Emulator: `core/src/` (C++: `cpu.cpp`, `machine.cpp`, `api.cpp`, built with `core/CMakeLists.txt`) →
+`js/core/pocketasm-core.wasm`, loaded by `js/core/machine.js` (a synchronous JS facade, also used by the Node tests) and run by `js/core/worker.js`.
 Bump `VERSION` in `sw.js` when you change files, so installed copies update.

@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { base85Encode, base85Decode, qbasicBase85 } from '../js/export.js';
 import { assemble } from '../js/asm.js';
-import { Machine } from '../js/machine.js';
+import { Machine } from '../js/core/machine.js';
 import { EXAMPLES } from '../js/examples.js';
 import { BUILTIN_SNIPPETS, snippetText } from '../js/snippets.js';
 import { snippetProgram } from './helpers.mjs';

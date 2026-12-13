@@ -2,8 +2,10 @@
   "name": "pocketasm",
   "private": true,
   "type": "module",
-  "description": "x86 assembler, emulator and step debugger PWA. No dependencies, no build step.",
+  "description": "x86 assembler, emulator and step debugger PWA. The emulator core is C++ compiled to WebAssembly; the built .wasm is committed, so the app runs from a plain checkout.",
   "scripts": {
+    "build:core": "emcmake cmake -S core -B build/core -DCMAKE_BUILD_TYPE=Release && cmake --build build/core",
+    "check:core": "npm run build:core && git diff --exit-code --stat -- js/core/pocketasm-core.wasm",
     "test": "node --test test/*.test.mjs",
     "test:e2e": "node --test test/e2e/*.test.mjs"
   },

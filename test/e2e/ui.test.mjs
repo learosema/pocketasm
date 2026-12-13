@@ -72,7 +72,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await page.waitForFunction(() => window.__pocketasm.machine.cpu.ip === 0x103);
         await page.keyboard.press('Control+F2');
         await page.keyboard.press('F7');
-        assert.equal(await app(page, (p) => p.machine.cpu.ip), 0x107);
+        // the machine runs in a worker: wait for the step's result to arrive
+        await page.waitForFunction(() => window.__pocketasm.machine.cpu.ip === 0x107);
       });
 
       it('highlights the bytes of the current instruction in the memory view', async () => {
@@ -86,6 +87,10 @@ describe('UI (browser)', { skip: skipReason }, () => {
     });
 
     describe('running', () => {
+      // the play/pause button toggles; these bring it into a known state
+      const isRunning = async () => (await page.innerText('#btn-pause')).includes('Pause');
+      const ensureRunning = async () => { if (!(await isRunning())) await page.click('#btn-pause'); await page.waitForFunction(() => window.__pocketasm.machine.coreRunning); };
+      const ensurePaused = async () => { if (await isRunning()) await page.click('#btn-pause'); await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning); };
       before(async () => {
         let long = 'org 100h\nstart:\n';
         for (let i = 0; i < 200; i++) long += `        nop ; line ${i}\n`;
@@ -103,6 +108,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('reveals the current line again when paused', async () => {
         await page.click('#btn-pause');
+        await page.waitForFunction(() => document.querySelector('#status').textContent === 'Paused');
         const line = await app(page, (p) => p.editor.current);
         const top = await page.evaluate(() => document.querySelector('.ed-scroll').scrollTop);
         assert.ok(top > 0 || line < 20, `line ${line}, scrollTop ${top}`);
@@ -114,15 +120,45 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.equal(await app(page, (p) => p.machine.ipf), 500000);
       });
 
-      it('runs about 1/20 of a Normal frame per display frame in Slow-mo', async () => {
-        await page.selectOption('#speed', 'slowmo');
+      it('paces the machine by real time: Normal runs about 1.4 million instructions per second', async () => {
+        await page.selectOption('#speed', '20000');
+        await ensureRunning();
+        await page.waitForTimeout(200);
         const ic = () => app(page, (p) => p.machine.cpu.icount);
         const a = await ic();
         await page.waitForTimeout(1000);
-        const perSecond = (await ic()) - a; // Normal at 60 fps would be ~1,200,000
+        const perSecond = (await ic()) - a; // 20,000 instructions × 70 virtual frames, whatever the display's refresh rate
+        assert.ok(perSecond > 1_000_000 && perSecond < 1_800_000, `${perSecond} instructions/s`);
+      });
+
+      it('keeps the UI responsive at Turbo (the machine runs in a worker)', async () => {
+        await page.selectOption('#speed', '500000');
+        await ensureRunning();
+        const maxGap = await page.evaluate(() => new Promise((resolve) => {
+          let last = performance.now(), max = 0;
+          const t0 = last;
+          const tick = () => {
+            const now = performance.now();
+            max = Math.max(max, now - last); last = now;
+            if (now - t0 < 1000) setTimeout(tick, 0); else resolve(max);
+          };
+          setTimeout(tick, 0);
+        }));
+        assert.ok(maxGap < 100, `main thread blocked for ${maxGap.toFixed(0)} ms`);
+        assert.ok(await app(page, (p) => p.machine.cpu.icount) > 0);
+      });
+
+      it('runs the whole machine 20 times slower in Slow-mo, paced by real time', async () => {
+        await page.selectOption('#speed', 'slowmo');
+        await ensureRunning();
+        await page.waitForTimeout(200); // let snapshots from before the switch (at Turbo) pass
+        const ic = () => app(page, (p) => p.machine.cpu.icount);
+        const a = await ic();
+        await page.waitForTimeout(1000);
+        const perSecond = (await ic()) - a; // 20,000 × 70 / 20 = 70,000; Normal would be 1,400,000
         assert.ok(perSecond > 10000 && perSecond < 200000, `${perSecond} instructions/s`);
         await page.selectOption('#speed', '20000');
-        await page.click('#btn-pause');
+        await ensurePaused();
       });
     });
 

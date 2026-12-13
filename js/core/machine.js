@@ -1,0 +1,148 @@
+// core/machine.js - the emulated PC. A thin JavaScript facade over the C++ core compiled to WebAssembly
+// (core/src/*.cpp -> js/core/pocketasm-core.wasm). Works in Node, in workers and on the main thread.
+//
+// Registers, memory and the palette are typed-array views straight into the wasm memory, so
+// `machine.cpu.r[0]`, `machine.mem[0xa0000]` etc. read and write the core's state without copying.
+
+import { MEM_SIZE, keyToScancode, keyToAscii } from '../x86.js';
+
+const WASM_URL = new URL('./pocketasm-core.wasm', import.meta.url);
+
+async function loadBytes() {
+  if (WASM_URL.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
+    const { readFile } = await import('node:fs/promises');
+    return readFile(WASM_URL);
+  }
+  const res = await fetch(WASM_URL);
+  if (!res.ok) throw new Error(`Could not load the emulator core (${res.status})`);
+  return res.arrayBuffer();
+}
+
+// compiled once; every Machine gets its own instance (and memory)
+const wasmModule = await WebAssembly.compile(await loadBytes());
+
+const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running'];
+
+function cString(buf, ptr) {
+  const b = new Uint8Array(buf, ptr, 256);
+  let s = '';
+  for (let i = 0; i < b.length && b[i]; i++) s += String.fromCharCode(b[i]);
+  return s;
+}
+
+/** Breakpoints by linear address. A Set whose changes go to the core's breakpoint bitmap. */
+class Breakpoints extends Set {
+  constructor(x) { super(); this.x = x; }
+  add(a) { if (this.x) this.x.pa_bp_set(a, 1); return super.add(a); }
+  delete(a) { if (this.x) this.x.pa_bp_set(a, 0); return super.delete(a); }
+  clear() { if (this.x) this.x.pa_bp_clear(); super.clear(); }
+}
+
+class CPU {
+  constructor(x) {
+    this.x = x;
+    const buf = x.memory.buffer;
+    this.r = new Uint32Array(buf, x.pa_regs(), 8); // eax ecx edx ebx esp ebp esi edi
+    this.s = new Uint16Array(buf, x.pa_segs(), 6); // es cs ss ds fs gs
+  }
+  get ip() { return this.x.pa_get_ip(); }
+  set ip(v) { this.x.pa_set_ip(v); }
+  get fl() { return this.x.pa_get_fl(); }
+  set fl(v) { this.x.pa_set_fl(v); }
+  get icount() { return this.x.pa_get_icount(); }
+  set icount(v) { this.x.pa_set_icount(v); }
+  get halted() { return !!this.x.pa_get_halted(); }
+  set halted(v) { this.x.pa_set_halted(v ? 1 : 0); }
+  get waiting() { return !!this.x.pa_get_waiting(); }
+  get error() { return this.x.pa_get_has_error() ? cString(this.x.memory.buffer, this.x.pa_error()) : null; }
+  get sp() { return this.r[4] & 0xffff; }
+  set sp(v) { this.r[4] = (this.r[4] & 0xffff0000) | (v & 0xffff); }
+  linIP() { return ((this.s[1] << 4) + this.ip) & 0xfffff; }
+  reset() { this.x.pa_cpu_reset(); }
+  /** Executes one instruction, without the machine around it (interrupt stubs are not handled). */
+  exec() { this.x.pa_cpu_exec(); }
+  step() { this.x.pa_cpu_step(); }
+  intr(n) { this.x.pa_cpu_intr(n); }
+}
+
+export class Machine {
+  constructor() {
+    let x = null;
+    const hostTime = (ptr) => {
+      const d = new Date();
+      new Int32Array(x.memory.buffer, ptr, 8).set([d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getDay(),
+        d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()]);
+    };
+    x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime } }).exports;
+    x._initialize?.();
+    this.x = x;
+    const buf = x.memory.buffer;
+    this.mem = new Uint8Array(buf, x.pa_mem(), MEM_SIZE);
+    this.pal = new Uint8Array(buf, x.pa_pal(), 768);
+    this.cpu = new CPU(x);
+    this.breakpoints = new Breakpoints(x);
+    this.output = '';
+    this.onOutput = null;
+    this._out = new Uint8Array(buf, x.pa_out(), 65536);
+  }
+
+  /** Characters the program wrote to stdout since the last call move from the core into `output`. */
+  _drain() {
+    const n = this.x.pa_get_out_len();
+    if (!n) return '';
+    let s = '';
+    for (let i = 0; i < n; i++) s += String.fromCharCode(this._out[i]);
+    this.x.pa_clear_out();
+    this.output += s;
+    if (this.onOutput) for (let i = 0; i < n; i++) this.onOutput(this._out[i]);
+    return s;
+  }
+
+  reset() { this.x.pa_reset(); this.output = ''; }
+
+  /** Load an assembled program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org */
+  load(bytes, org) {
+    this.output = '';
+    new Uint8Array(this.x.memory.buffer, this.x.pa_load_buf(), bytes.length).set(bytes);
+    if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
+  }
+
+  /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */
+  key(code, key, down) { this.x.pa_key(keyToScancode(code), keyToAscii(key), down ? 1 : 0); }
+  /** Key event with a scan code and ASCII value (used by the worker). */
+  keyRaw(scancode, ascii, down) { this.x.pa_key(scancode, ascii, down ? 1 : 0); }
+
+  /**
+   * Executes up to `budget` instructions. Returns 'ok' | 'breakpoint' | 'until' | 'exit' | 'error' | 'halt' | 'wait'.
+   * After stopping in front of a breakpoint (or a step-over target), the next run() executes that instruction
+   * instead of stopping at the same address again, so "continue" works directly.
+   */
+  run(budget) { const r = RESULTS[this.x.pa_run(budget)]; this._drain(); return r; }
+  /** Executes exactly one instruction (a `rep` string instruction counts as one). */
+  stepOne() { const r = RESULTS[this.x.pa_step_one()]; this._drain(); return r; }
+  /** Step over calls and interrupts. Returns 'running' if a subroutine was entered: run() then stops with 'until' after it. */
+  stepOver(nextAddr) { const r = RESULTS[this.x.pa_step_over(nextAddr)]; this._drain(); return r; }
+
+  get until() { return this.x.pa_until_active() ? true : null; }
+  set until(v) { if (v) this.x.pa_set_until(v.cs, v.ip, v.sp); else this.x.pa_clear_until(); }
+
+  get ipf() { return this.x.pa_get_ipf(); }
+  /** Instructions per virtual video frame. Changing it rescales the pending timer tick, so it applies at once. */
+  set ipf(v) { this.x.pa_set_ipf(v); }
+  get ticks() { return this.x.pa_get_ticks(); }
+  get nextTick() { return this.x.pa_get_next_tick(); }
+  get mode() { return this.x.pa_get_mode(); }
+  get cursorX() { return this.x.pa_get_cursor() & 0xff; }
+  get cursorY() { return this.x.pa_get_cursor() >> 8; }
+  get paletteVersion() { return this.x.pa_get_palette_version(); }
+  get pelMask() { return this.x.pa_get_pel_mask(); }
+  get exited() { return !!this.x.pa_get_exited(); }
+  get exitCode() { return this.x.pa_get_exit_code(); }
+  get stopReason() { return cString(this.x.memory.buffer, this.x.pa_stop_reason()); }
+  get loadSeg() { return this.x.pa_get_load_seg(); }
+  get loadBase() { return this.x.pa_get_load_base(); }
+  get skipBreakpointOnce() { return !!this.x.pa_get_skip_bp(); }
+  set skipBreakpointOnce(v) { this.x.pa_set_skip_bp(v ? 1 : 0); }
+  set stopOnInt3(v) { this.x.pa_set_stop_on_int3(v ? 1 : 0); }
+  get running() { return !this.exited && !this.cpu.error; }
+}

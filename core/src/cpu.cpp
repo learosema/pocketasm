@@ -1,0 +1,819 @@
+// cpu.cpp - 16-bit real mode x86 interpreter (8086/186 + common 386 instructions)
+// A 1:1 port of the former js/cpu.js; the Unicorn differential test (test/cpu_vs_unicorn.test.mjs) checks it.
+#include "cpu.h"
+#include "machine.h"
+#include "util.h"
+
+namespace pa {
+
+namespace {
+
+struct ParityTable {
+  uint8_t v[256];
+  constexpr ParityTable() : v() {
+    for (int i = 0; i < 256; i++) {
+      int p = 0;
+      for (int b = 0; b < 8; b++) p ^= (i >> b) & 1;
+      v[i] = p ? 0 : PF;
+    }
+  }
+};
+constexpr ParityTable PARITY;
+
+// instruction prefixes by opcode (0 = not a prefix)
+enum : uint8_t { P_NONE = 0, P_OSZ, P_ASZ, P_REP, P_REPNE, P_LOCK, P_SEG };
+struct PrefixTable {
+  uint8_t v[256];
+  constexpr PrefixTable() : v() {
+    v[0x66] = P_OSZ; v[0x67] = P_ASZ; v[0xf3] = P_REP; v[0xf2] = P_REPNE; v[0xf0] = P_LOCK;
+    v[0x26] = P_SEG + ES; v[0x2e] = P_SEG + CS; v[0x36] = P_SEG + SS; v[0x3e] = P_SEG + DS; v[0x64] = P_SEG + FS; v[0x65] = P_SEG + GS;
+  }
+};
+constexpr PrefixTable PREFIX;
+
+constexpr uint32_t MASK[5] = {0, 0xff, 0xffff, 0, 0xffffffffu};
+constexpr uint32_t SIGN[5] = {0, 0x80, 0x8000, 0, 0x80000000u};
+
+inline int32_t sx(uint32_t v, int sz) {
+  return sz == 1 ? int32_t(int8_t(v)) : sz == 2 ? int32_t(int16_t(v)) : int32_t(v);
+}
+
+inline uint32_t setSZP(uint32_t r, int sz, uint32_t f) {
+  if (r == 0) f |= ZF;
+  if (r & SIGN[sz]) f |= SF;
+  return f | PARITY.v[r & 0xff];
+}
+
+// floor division / modulo for the bit-test instructions (negative bit offsets address memory below the operand)
+inline int64_t floorDiv(int64_t a, int64_t b) { int64_t q = a / b; if ((a % b != 0) && ((a < 0) != (b < 0))) q--; return q; }
+
+} // namespace
+
+void CPU::reset() {
+  for (auto &x : r) x = 0;
+  for (auto &x : s) x = 0;
+  ip = 0; fl = 2; icount = 0;
+  halted = 0; waiting = 0; hasError = 0; error[0] = 0;
+}
+
+void CPU::fault(const char *msg) {
+  Str e(error, sizeof error);
+  e.add(msg).add(" at ").hex(s[CS], 4).add(":").hex(ip, 4);
+  hasError = 1;
+  halted = 1;
+}
+
+/* ------------------------------------------------------------ memory */
+
+uint32_t CPU::rw(int seg, uint32_t off) const {
+  uint32_t o = off & 0xffff;
+  if (o < 0xffff) {
+    uint32_t a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
+    return a < 0xfffff ? mem[a] | (mem[a + 1] << 8) : mem[a] | (mem[0] << 8);
+  }
+  return rb(seg, o) | (rb(seg, o + 1) << 8);
+}
+
+void CPU::ww(int seg, uint32_t off, uint32_t v) {
+  uint32_t o = off & 0xffff;
+  if (o < 0xffff) {
+    uint32_t a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
+    if (a < 0xfffff) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
+  }
+  wb(seg, o, v); wb(seg, o + 1, v >> 8);
+}
+
+void CPU::push(uint32_t v, int sz) {
+  uint32_t nsp = (sp() - sz) & 0xffff;
+  setSp(nsp);
+  wrm(SS, nsp, sz, v);
+}
+
+uint32_t CPU::pop(int sz) {
+  uint32_t osp = sp();
+  uint32_t v = rdm(SS, osp, sz);
+  setSp(osp + sz);
+  return v;
+}
+
+/** Modify the FLAGS image that an INT pushed on the stack (used by BIOS/DOS emulation to return flags). */
+void CPU::setStackedFlags(uint32_t mask, uint32_t val) {
+  uint32_t a = (sp() + 4) & 0xffff;
+  uint32_t f = rw(SS, a);
+  ww(SS, a, (f & ~mask) | (val & mask));
+}
+
+/* ------------------------------------------------------------ ModRM */
+
+void CPU::modrm() {
+  uint32_t m = fetch8();
+  mod = m >> 6; regf = (m >> 3) & 7; rmf = m & 7;
+  if (mod == 3) return;
+  int seg = DS;
+  uint32_t off = 0;
+  if (!a32) {
+    switch (rmf) {
+      case 0: off = r[3] + r[6]; break;
+      case 1: off = r[3] + r[7]; break;
+      case 2: off = r[5] + r[6]; seg = SS; break;
+      case 3: off = r[5] + r[7]; seg = SS; break;
+      case 4: off = r[6]; break;
+      case 5: off = r[7]; break;
+      case 6: if (mod == 0) off = fetch16(); else { off = r[5]; seg = SS; } break;
+      default: off = r[3];
+    }
+    if (mod == 1) off += uint32_t(int32_t(int8_t(fetch8())));
+    else if (mod == 2) off += fetch16();
+    off &= 0xffff;
+  } else {
+    int base = rmf, idx = -1, scale = 0;
+    if (base == 4) {
+      uint32_t sib = fetch8();
+      scale = sib >> 6; idx = (sib >> 3) & 7; base = sib & 7;
+      if (idx == 4) idx = -1;
+    }
+    if (mod == 0 && base == 5) off = fetch32();
+    else { off = r[base]; if (base == 4 || base == 5) seg = SS; }
+    if (idx >= 0) off += r[idx] << scale;
+    if (mod == 1) off += uint32_t(int32_t(int8_t(fetch8())));
+    else if (mod == 2) off += fetch32();
+    off &= 0xffff; // real mode: offsets wrap at 64K
+  }
+  eaSeg = segOv >= 0 ? segOv : seg;
+  eaOff = off;
+}
+
+/* ------------------------------------------------------------ ALU */
+
+uint32_t CPU::alu(int op, uint32_t a, uint32_t b, int sz) {
+  const uint32_t mask = MASK[sz], sign = SIGN[sz];
+  uint32_t f = fl & ~(CF | PF | AF | ZF | SF | OF);
+  uint32_t res;
+  bool cf = false;
+  switch (op) {
+    case 0: { uint64_t t = uint64_t(a) + b; res = uint32_t(t) & mask; cf = t > mask; if ((a ^ res) & (b ^ res) & sign) f |= OF; if ((a ^ b ^ res) & 0x10) f |= AF; break; }
+    case 2: { uint32_t c = fl & CF; uint64_t t = uint64_t(a) + b + c; res = uint32_t(t) & mask; cf = t > mask; if ((a ^ res) & (b ^ res) & sign) f |= OF; if ((a ^ b ^ res) & 0x10) f |= AF; break; }
+    case 5: case 7: { res = (a - b) & mask; cf = a < b; if ((a ^ b) & (a ^ res) & sign) f |= OF; if ((a ^ b ^ res) & 0x10) f |= AF; break; }
+    case 3: { uint32_t c = fl & CF; res = (a - b - c) & mask; cf = uint64_t(a) < uint64_t(b) + c; if ((a ^ b) & (a ^ res) & sign) f |= OF; if ((a ^ b ^ res) & 0x10) f |= AF; break; }
+    case 1: res = a | b; break;
+    case 4: res = a & b; break;
+    default: res = a ^ b; break; // 6: xor
+  }
+  if (cf) f |= CF;
+  if (res == 0) f |= ZF;
+  if (res & sign) f |= SF;
+  f |= PARITY.v[res & 0xff];
+  fl = f;
+  return res;
+}
+
+uint32_t CPU::incdec(uint32_t v, int sz, bool dec) {
+  const uint32_t mask = MASK[sz], sign = SIGN[sz];
+  uint32_t f = fl & ~(PF | AF | ZF | SF | OF);
+  uint32_t res = (dec ? v - 1 : v + 1) & mask;
+  if (dec ? v == sign : res == sign) f |= OF;
+  if ((v ^ 1 ^ res) & 0x10) f |= AF;
+  if (res == 0) f |= ZF;
+  if (res & sign) f |= SF;
+  f |= PARITY.v[res & 0xff];
+  fl = f;
+  return res;
+}
+
+uint32_t CPU::shift(int op, uint32_t v, uint32_t cnt, int sz) {
+  const uint32_t bits = sz * 8, mask = MASK[sz], sign = SIGN[sz];
+  cnt &= 31;
+  if (cnt == 0) return v;
+  uint32_t f = fl, res, cf, of;
+  switch (op) {
+    case 0: { // rol
+      uint32_t c = cnt % bits;
+      res = c ? (((v << c) | (v >> (bits - c))) & mask) : v;
+      cf = res & 1; of = ((res >> (bits - 1)) & 1) ^ cf;
+      f = (f & ~(CF | OF)) | (cf ? CF : 0) | (of ? OF : 0);
+      break;
+    }
+    case 1: { // ror
+      uint32_t c = cnt % bits;
+      res = c ? (((v >> c) | (v << (bits - c))) & mask) : v;
+      cf = (res >> (bits - 1)) & 1; of = ((res >> (bits - 1)) ^ (res >> (bits - 2))) & 1;
+      f = (f & ~(CF | OF)) | (cf ? CF : 0) | (of ? OF : 0);
+      break;
+    }
+    case 2: { // rcl
+      res = v; cf = f & CF;
+      for (uint32_t i = cnt % (bits + 1); i > 0; i--) { uint32_t n = (res >> (bits - 1)) & 1; res = ((res << 1) | cf) & mask; cf = n; }
+      of = ((res >> (bits - 1)) & 1) ^ cf;
+      f = (f & ~(CF | OF)) | (cf ? CF : 0) | (of ? OF : 0);
+      break;
+    }
+    case 3: { // rcr
+      res = v; cf = f & CF;
+      of = ((res >> (bits - 1)) & 1) ^ cf;
+      for (uint32_t i = cnt % (bits + 1); i > 0; i--) { uint32_t n = res & 1; res = (res >> 1) | (cf << (bits - 1)); cf = n; }
+      f = (f & ~(CF | OF)) | (cf ? CF : 0) | (of ? OF : 0);
+      break;
+    }
+    case 4: case 6: { // shl
+      cf = cnt <= bits ? (v >> (bits - cnt)) & 1 : 0;
+      res = cnt >= bits ? 0 : (v << cnt) & mask;
+      of = ((res & sign) ? 1 : 0) ^ cf;
+      f = setSZP(res, sz, f & ~(CF | PF | ZF | SF | OF | AF));
+      if (cf) f |= CF;
+      if (of) f |= OF;
+      break;
+    }
+    case 5: { // shr
+      cf = cnt <= bits ? (v >> (cnt - 1)) & 1 : 0;
+      res = cnt >= bits ? 0 : v >> cnt;
+      of = (v & sign) ? 1 : 0;
+      f = setSZP(res, sz, f & ~(CF | PF | ZF | SF | OF | AF));
+      if (cf) f |= CF;
+      if (of) f |= OF;
+      break;
+    }
+    default: { // sar
+      int32_t sv = sx(v, sz);
+      if (cnt >= bits) { res = sv < 0 ? mask : 0; cf = sv < 0 ? 1 : 0; }
+      else { res = uint32_t(sv >> cnt) & mask; cf = (sv >> (cnt - 1)) & 1; }
+      f = setSZP(res, sz, f & ~(CF | PF | ZF | SF | OF | AF));
+      if (cf) f |= CF;
+      break;
+    }
+  }
+  fl = f;
+  return res;
+}
+
+/* ------------------------------------------------------------ flow control */
+
+bool CPU::cond(int cc) const {
+  const uint32_t f = fl;
+  bool t;
+  switch (cc >> 1) {
+    case 0: t = f & OF; break;
+    case 1: t = f & CF; break;
+    case 2: t = f & ZF; break;
+    case 3: t = f & (CF | ZF); break;
+    case 4: t = f & SF; break;
+    case 5: t = f & PF; break;
+    case 6: t = ((f & SF) != 0) != ((f & OF) != 0); break;
+    default: t = (f & ZF) || (((f & SF) != 0) != ((f & OF) != 0)); break;
+  }
+  return (cc & 1) ? !t : t;
+}
+
+/** Software or hardware interrupt: push FLAGS/CS/IP and jump through the vector table. */
+void CPU::intr(int n) {
+  push(fl & 0xffff, 2);
+  push(s[CS], 2);
+  push(ip, 2);
+  fl &= ~(IF | TF);
+  uint32_t a = n * 4;
+  ip = mem[a] | (mem[a + 1] << 8);
+  s[CS] = mem[a + 2] | (mem[a + 3] << 8);
+}
+
+void CPU::iret(int sz) {
+  ip = pop(sz) & 0xffff;
+  s[CS] = pop(sz) & 0xffff;
+  uint32_t f = pop(sz);
+  fl = (sz == 2 ? (fl & 0xffff0000u) | (f & 0xffff) : f) | 2;
+}
+
+/* ------------------------------------------------------------ one instruction */
+
+void CPU::step() {
+  if (s[CS] == BIOS_SEG && ip >= BIOS_BASE) {
+    // default interrupt handler stub: run the host-side handler, then IRET
+    int n = int(ip - BIOS_BASE);
+    icount++;
+    if (!bus->hle(n)) return; // blocked (waiting for input) - retry later
+    iret(2);
+    return;
+  }
+  exec();
+}
+
+void CPU::exec() {
+  icount++;
+  segOv = -1;
+  a32 = false;
+  int osz = 2, rep = 0;
+  uint32_t op;
+  for (int n = 0;; n++) {
+    op = fetch8();
+    const uint8_t k = PREFIX.v[op];
+    if (!k) break;
+    switch (k) {
+      case P_OSZ: osz = 4; break;
+      case P_ASZ: a32 = true; break;
+      case P_REP: rep = 1; break;
+      case P_REPNE: rep = 2; break;
+      case P_LOCK: break; // ignored
+      default: segOv = k - P_SEG; break;
+    }
+    if (n > 14) { fault("Too many instruction prefixes"); return; }
+  }
+
+  // ALU block 00..3F
+  if (op < 0x40 && (op & 7) < 6) {
+    int aop = op >> 3, k = op & 7;
+    int sz = (k & 1) ? osz : 1;
+    if (k < 4) {
+      modrm();
+      if (k < 2) {
+        uint32_t res = alu(aop, readRM(sz), getReg(regf, sz), sz);
+        if (aop != 7) writeRM(sz, res);
+      } else {
+        uint32_t res = alu(aop, getReg(regf, sz), readRM(sz), sz);
+        if (aop != 7) setReg(regf, sz, res);
+      }
+    } else {
+      uint32_t imm = fetchImm(sz);
+      uint32_t res = alu(aop, getReg(0, sz), imm, sz);
+      if (aop != 7) setReg(0, sz, res);
+    }
+    return;
+  }
+
+  switch (op) {
+    case 0x06: push(s[ES], osz); return;
+    case 0x07: s[ES] = pop(osz); return;
+    case 0x0e: push(s[CS], osz); return;
+    case 0x16: push(s[SS], osz); return;
+    case 0x17: s[SS] = pop(osz); return;
+    case 0x1e: push(s[DS], osz); return;
+    case 0x1f: s[DS] = pop(osz); return;
+    case 0x0f: exec0f(osz); return;
+
+    case 0x27: case 0x2f: { // daa, das
+      uint32_t oldAl = r[0] & 0xff, oldCf = fl & CF;
+      uint32_t al = oldAl;
+      bool cf = false, af = false;
+      if ((al & 0x0f) > 9 || (fl & AF)) {
+        if (op == 0x27) { cf = oldCf || al + 6 > 0xff; al = (al + 6) & 0xff; } else { cf = oldCf || al < 6; al = (al - 6) & 0xff; }
+        af = true;
+      }
+      if (oldAl > 0x99 || oldCf) { al = (op == 0x27 ? al + 0x60 : al - 0x60) & 0xff; cf = true; }
+      uint32_t f = fl & ~(CF | AF | ZF | SF | PF | OF);
+      f = setSZP(al, 1, f);
+      if (cf) f |= CF;
+      if (af) f |= AF;
+      fl = f; setReg(0, 1, al); return;
+    }
+    case 0x37: case 0x3f: { // aaa, aas
+      uint32_t ax = r[0] & 0xffff, f = fl & ~(CF | AF);
+      if ((ax & 0x0f) > 9 || (fl & AF)) {
+        ax = op == 0x37 ? (ax + 0x106) & 0xffff : (ax - 0x106) & 0xffff;
+        f |= CF | AF;
+      }
+      setReg(0, 2, ax & 0xff0f); fl = f; return;
+    }
+
+    case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
+    case 0x48: case 0x49: case 0x4a: case 0x4b: case 0x4c: case 0x4d: case 0x4e: case 0x4f: {
+      int n = op & 7;
+      setReg(n, osz, incdec(getReg(n, osz), osz, op >= 0x48));
+      return;
+    }
+    case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
+      push(osz == 2 ? r[op & 7] & 0xffff : r[op & 7], osz); return;
+    case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f: {
+      uint32_t v = pop(osz);
+      setReg(op & 7, osz, v); return;
+    }
+    case 0x60: { // pusha
+      uint32_t sp0 = r[4];
+      for (int i = 0; i < 8; i++) push(i == 4 ? (osz == 2 ? sp0 & 0xffff : sp0) : (osz == 2 ? r[i] & 0xffff : r[i]), osz);
+      return;
+    }
+    case 0x61: // popa
+      for (int i = 7; i >= 0; i--) { uint32_t v = pop(osz); if (i != 4) setReg(i, osz, v); }
+      return;
+    case 0x68: push(fetchImm(osz), osz); return;
+    case 0x6a: { uint32_t v = uint32_t(int32_t(int8_t(fetch8()))); push(osz == 2 ? v & 0xffff : v, osz); return; }
+    case 0x69: case 0x6b: {
+      modrm();
+      int32_t a = sx(readRM(osz), osz);
+      int32_t imm = op == 0x69 ? sx(fetchImm(osz), osz) : int32_t(int8_t(fetch8()));
+      setReg(regf, osz, imul2(a, imm, osz));
+      return;
+    }
+    case 0x6c: case 0x6d: case 0x6e: case 0x6f: case 0xa4: case 0xa5: case 0xa6: case 0xa7:
+    case 0xaa: case 0xab: case 0xac: case 0xad: case 0xae: case 0xaf:
+      stringOp(op, (op & 1) ? osz : 1, rep); return;
+
+    case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
+    case 0x78: case 0x79: case 0x7a: case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f: {
+      uint32_t d = uint32_t(int32_t(int8_t(fetch8())));
+      if (cond(op & 15)) ip = (ip + d) & 0xffff;
+      return;
+    }
+    case 0x80: case 0x81: case 0x82: case 0x83: {
+      int sz = (op & 1) ? osz : 1;
+      modrm();
+      uint32_t a = readRM(sz), imm;
+      if (op == 0x81) imm = fetchImm(sz);
+      else if (op == 0x83) imm = uint32_t(int32_t(int8_t(fetch8()))) & MASK[sz];
+      else imm = fetch8();
+      uint32_t res = alu(regf, a, imm, sz);
+      if (regf != 7) writeRM(sz, res);
+      return;
+    }
+    case 0x84: case 0x85: {
+      int sz = (op & 1) ? osz : 1;
+      modrm();
+      alu(4, readRM(sz), getReg(regf, sz), sz);
+      return;
+    }
+    case 0x86: case 0x87: {
+      int sz = (op & 1) ? osz : 1;
+      modrm();
+      uint32_t a = readRM(sz), b = getReg(regf, sz);
+      writeRM(sz, b); setReg(regf, sz, a);
+      return;
+    }
+    case 0x88: case 0x89: { int sz = (op & 1) ? osz : 1; modrm(); writeRM(sz, getReg(regf, sz)); return; }
+    case 0x8a: case 0x8b: { int sz = (op & 1) ? osz : 1; modrm(); setReg(regf, sz, readRM(sz)); return; }
+    case 0x8c: {
+      modrm();
+      if (regf > 5) { fault("Invalid segment register"); return; }
+      if (mod == 3) setReg(rmf, osz, s[regf]); else ww(eaSeg, eaOff, s[regf]);
+      return;
+    }
+    case 0x8d: {
+      modrm();
+      if (mod == 3) { fault("Invalid operand for lea"); return; }
+      setReg(regf, osz, eaOff);
+      return;
+    }
+    case 0x8e: {
+      modrm();
+      if (regf > 5 || regf == 1) { fault("Invalid segment register load"); return; }
+      s[regf] = uint16_t(readRM(2));
+      return;
+    }
+    case 0x8f: { modrm(); writeRM(osz, pop(osz)); return; }
+    case 0x90: return;
+    case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97: {
+      int n = op & 7;
+      uint32_t a = getReg(0, osz), b = getReg(n, osz);
+      setReg(0, osz, b); setReg(n, osz, a); return;
+    }
+    case 0x98: if (osz == 2) setReg(0, 2, uint32_t(int32_t(int8_t(r[0])))); else r[0] = uint32_t(int32_t(int16_t(r[0]))); return;
+    case 0x99: if (osz == 2) setReg(2, 2, (r[0] & 0x8000) ? 0xffff : 0); else r[2] = (r[0] & 0x80000000u) ? 0xffffffffu : 0; return;
+    case 0x9a: { uint32_t off = fetchImm(2), seg = fetch16(); push(s[CS], 2); push(ip, 2); s[CS] = uint16_t(seg); ip = off; return; }
+    case 0x9b: return;
+    case 0x9c: push(osz == 2 ? fl & 0xffff : fl & 0x00fcffffu, osz); return;
+    case 0x9d: { uint32_t f = pop(osz); fl = (osz == 2 ? (fl & 0xffff0000u) | (f & 0xffff) : f) | 2; return; }
+    case 0x9e: fl = (fl & ~0xd5u) | ((r[0] >> 8) & 0xd5) | 2; return;
+    case 0x9f: setReg(4, 1, (fl & 0xd5) | 2); return;
+    case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
+      uint32_t off = a32 ? fetch32() : fetch16();
+      int seg = segOv >= 0 ? segOv : DS;
+      int sz = (op & 1) ? osz : 1;
+      if (op < 0xa2) setReg(0, sz, rdm(seg, off, sz)); else wrm(seg, off, sz, getReg(0, sz));
+      return;
+    }
+    case 0xa8: case 0xa9: { int sz = (op & 1) ? osz : 1; alu(4, getReg(0, sz), fetchImm(sz), sz); return; }
+    case 0xb0: case 0xb1: case 0xb2: case 0xb3: case 0xb4: case 0xb5: case 0xb6: case 0xb7:
+      setReg(op & 7, 1, fetch8()); return;
+    case 0xb8: case 0xb9: case 0xba: case 0xbb: case 0xbc: case 0xbd: case 0xbe: case 0xbf:
+      setReg(op & 7, osz, fetchImm(osz)); return;
+    case 0xc0: case 0xc1: case 0xd0: case 0xd1: case 0xd2: case 0xd3: {
+      int sz = (op & 1) ? osz : 1;
+      modrm();
+      uint32_t cnt = op < 0xd0 ? fetch8() : op < 0xd2 ? 1 : r[1] & 0xff;
+      uint32_t v = readRM(sz);
+      writeRM(sz, shift(regf, v, cnt, sz));
+      return;
+    }
+    case 0xc2: { uint32_t n = fetch16(); ip = pop(osz) & 0xffff; setSp(sp() + n); return; }
+    case 0xc3: ip = pop(osz) & 0xffff; return;
+    case 0xc4: case 0xc5: {
+      modrm();
+      if (mod == 3) { fault("Invalid operand for les/lds"); return; }
+      uint32_t off = rdm(eaSeg, eaOff, osz);
+      uint32_t seg = rw(eaSeg, eaOff + osz);
+      setReg(regf, osz, off);
+      s[op == 0xc4 ? ES : DS] = uint16_t(seg);
+      return;
+    }
+    case 0xc6: case 0xc7: { int sz = (op & 1) ? osz : 1; modrm(); writeRM(sz, fetchImm(sz)); return; }
+    case 0xc8: { // enter
+      uint32_t size = fetch16(), level = fetch8() & 31;
+      push(r[5], osz);
+      uint32_t frame = sp();
+      if (level > 0) {
+        uint32_t bp = r[5] & 0xffff;
+        for (uint32_t i = 1; i < level; i++) { bp = (bp - osz) & 0xffff; push(rdm(SS, bp, osz), osz); }
+        push(frame, osz);
+      }
+      setReg(5, osz, frame);
+      setSp(sp() - size);
+      return;
+    }
+    case 0xc9: setSp(r[5] & 0xffff); setReg(5, osz, pop(osz)); return;
+    case 0xca: { uint32_t n = fetch16(); ip = pop(osz) & 0xffff; s[CS] = uint16_t(pop(osz)); setSp(sp() + n); return; }
+    case 0xcb: ip = pop(osz) & 0xffff; s[CS] = uint16_t(pop(osz)); return;
+    case 0xcc: intr(3); breakHit = 1; return;
+    case 0xcd: intr(int(fetch8())); return;
+    case 0xce: if (fl & OF) intr(4); return;
+    case 0xcf: iret(osz); return;
+    case 0xd4: { // aam
+      uint32_t b = fetch8();
+      if (b == 0) { intr(0); return; }
+      uint32_t al = r[0] & 0xff;
+      setReg(0, 2, ((al / b) << 8) | (al % b));
+      fl = setSZP(r[0] & 0xff, 1, fl & ~(SF | ZF | PF));
+      return;
+    }
+    case 0xd5: { // aad
+      uint32_t b = fetch8();
+      uint32_t al = (((r[0] >> 8) & 0xff) * b + (r[0] & 0xff)) & 0xff;
+      setReg(0, 2, al);
+      fl = setSZP(al, 1, fl & ~(SF | ZF | PF));
+      return;
+    }
+    case 0xd6: setReg(0, 1, (fl & CF) ? 0xff : 0); return;
+    case 0xd7: setReg(0, 1, rb(segOv >= 0 ? segOv : DS, (a32 ? r[3] : r[3] & 0xffff) + (r[0] & 0xff))); return;
+    case 0xe0: case 0xe1: case 0xe2: case 0xe3: {
+      uint32_t d = uint32_t(int32_t(int8_t(fetch8())));
+      bool take;
+      if (op == 0xe3) take = a32 ? r[1] == 0 : (r[1] & 0xffff) == 0;
+      else {
+        if (a32) { r[1] = r[1] - 1; take = r[1] != 0; }
+        else { setReg(1, 2, r[1] - 1); take = (r[1] & 0xffff) != 0; }
+        if (op == 0xe1) take = take && (fl & ZF);
+        else if (op == 0xe0) take = take && !(fl & ZF);
+      }
+      if (take) ip = (ip + d) & 0xffff;
+      return;
+    }
+    case 0xe4: case 0xe5: { uint32_t p = fetch8(); int sz = op == 0xe4 ? 1 : osz; setReg(0, sz, bus->portIn(p, sz)); return; }
+    case 0xe6: case 0xe7: { uint32_t p = fetch8(); int sz = op == 0xe6 ? 1 : osz; bus->portOut(p, sz, getReg(0, sz)); return; }
+    case 0xec: case 0xed: { int sz = op == 0xec ? 1 : osz; setReg(0, sz, bus->portIn(r[2] & 0xffff, sz)); return; }
+    case 0xee: case 0xef: { int sz = op == 0xee ? 1 : osz; bus->portOut(r[2] & 0xffff, sz, getReg(0, sz)); return; }
+    case 0xe8: { uint32_t d = fetch16(); push(ip, osz); ip = (ip + d) & 0xffff; return; }
+    case 0xe9: { uint32_t d = fetch16(); ip = (ip + d) & 0xffff; return; }
+    case 0xea: { uint32_t off = fetch16(), seg = fetch16(); ip = off; s[CS] = uint16_t(seg); return; }
+    case 0xeb: { uint32_t d = uint32_t(int32_t(int8_t(fetch8()))); ip = (ip + d) & 0xffff; return; }
+    case 0xf4: halted = 1; return;
+    case 0xf5: fl ^= CF; return;
+    case 0xf6: case 0xf7: group3(op & 1 ? osz : 1); return;
+    case 0xf8: fl &= ~CF; return;
+    case 0xf9: fl |= CF; return;
+    case 0xfa: fl &= ~IF; return;
+    case 0xfb: fl |= IF; return;
+    case 0xfc: fl &= ~DF; return;
+    case 0xfd: fl |= DF; return;
+    case 0xfe: {
+      modrm();
+      if (regf > 1) { char m[32]; Str(m, sizeof m).add("Invalid opcode FE /").num(regf); fault(m); return; }
+      writeRM(1, incdec(readRM(1), 1, regf == 1));
+      return;
+    }
+    case 0xff: groupFF(osz); return;
+    default: {
+      if (op >= 0xd8 && op <= 0xdf) { fault("FPU instructions are not supported"); return; }
+      char m[48];
+      Str(m, sizeof m).add("Invalid or unsupported opcode ").hex(op, 2);
+      fault(m);
+    }
+  }
+}
+
+void CPU::group3(int sz) {
+  modrm();
+  const uint32_t mask = MASK[sz];
+  uint32_t v = readRM(sz);
+  switch (regf) {
+    case 0: case 1: alu(4, v, fetchImm(sz), sz); return;
+    case 2: writeRM(sz, ~v & mask); return;
+    case 3: writeRM(sz, alu(5, 0, v, sz)); return;
+    case 4: case 5: {
+      bool sgn = regf == 5;
+      int64_t a = sgn ? int64_t(sx(getReg(0, sz), sz)) : int64_t(getReg(0, sz));
+      int64_t b = sgn ? int64_t(sx(v, sz)) : int64_t(v);
+      uint32_t lo, hi;
+      bool over;
+      if (sz < 4) {
+        int64_t p = a * b;
+        int bits = sz * 8;
+        lo = uint32_t(p) & mask; hi = uint32_t(p >> bits) & mask;
+        over = sgn ? p != sx(lo, sz) : hi != 0;
+      } else if (sgn) {
+        int64_t p = a * b;
+        lo = uint32_t(p); hi = uint32_t(uint64_t(p) >> 32);
+        over = p != int64_t(int32_t(lo));
+      } else {
+        uint64_t p = uint64_t(a) * uint64_t(b);
+        lo = uint32_t(p); hi = uint32_t(p >> 32);
+        over = hi != 0;
+      }
+      if (sz == 1) setReg(0, 2, (hi << 8) | lo);
+      else { setReg(0, sz, lo); setReg(2, sz, hi); }
+      fl = (fl & ~(CF | OF)) | (over ? CF | OF : 0);
+      return;
+    }
+    default: { // div / idiv
+      bool sgn = regf == 7;
+      if (v == 0) { intr(0); return; }
+      if (sz == 1) {
+        int64_t n = sgn ? int64_t(sx(r[0] & 0xffff, 2)) : int64_t(r[0] & 0xffff);
+        int64_t d = sgn ? int64_t(sx(v, 1)) : int64_t(v);
+        int64_t q = n / d, rem = n % d;
+        if (sgn ? (q > 127 || q < -128) : q > 255) { intr(0); return; }
+        setReg(0, 2, ((uint32_t(rem) & 0xff) << 8) | (uint32_t(q) & 0xff));
+      } else if (sz == 2) {
+        uint32_t nu = ((r[2] & 0xffff) << 16) | (r[0] & 0xffff);
+        int64_t n = sgn ? int64_t(int32_t(nu)) : int64_t(nu);
+        int64_t d = sgn ? int64_t(sx(v, 2)) : int64_t(v);
+        int64_t q = n / d, rem = n % d;
+        if (sgn ? (q > 32767 || q < -32768) : q > 65535) { intr(0); return; }
+        setReg(0, 2, uint32_t(q)); setReg(2, 2, uint32_t(rem));
+      } else if (sgn) {
+        int64_t n = int64_t((uint64_t(r[2]) << 32) | r[0]);
+        int64_t d = int32_t(v);
+        if (n == INT64_MIN && d == -1) { intr(0); return; }
+        int64_t q = n / d, rem = n % d;
+        if (q > 2147483647LL || q < -2147483648LL) { intr(0); return; }
+        r[0] = uint32_t(q); r[2] = uint32_t(rem);
+      } else {
+        uint64_t n = (uint64_t(r[2]) << 32) | r[0];
+        uint64_t q = n / v, rem = n % v;
+        if (q > 0xffffffffull) { intr(0); return; }
+        r[0] = uint32_t(q); r[2] = uint32_t(rem);
+      }
+    }
+  }
+}
+
+uint32_t CPU::imul2(int64_t a, int64_t b, int sz) {
+  int64_t p = a * b;
+  uint32_t lo = uint32_t(p) & MASK[sz];
+  bool over = p != sx(lo, sz);
+  fl = (fl & ~(CF | OF)) | (over ? CF | OF : 0);
+  return lo;
+}
+
+void CPU::groupFF(int osz) {
+  modrm();
+  switch (regf) {
+    case 0: case 1: writeRM(osz, incdec(readRM(osz), osz, regf == 1)); return;
+    case 2: { uint32_t t = readRM(osz) & 0xffff; push(ip, osz); ip = t; return; }
+    case 3: case 5: {
+      if (mod == 3) { fault("Invalid far indirect operand"); return; }
+      uint32_t off = rdm(eaSeg, eaOff, osz) & 0xffff;
+      uint32_t seg = rw(eaSeg, eaOff + osz);
+      if (regf == 3) { push(s[CS], osz); push(ip, osz); }
+      s[CS] = uint16_t(seg); ip = off; return;
+    }
+    case 4: ip = readRM(osz) & 0xffff; return;
+    case 6: { uint32_t v = readRM(osz); push(v, osz); return; }
+    default: fault("Invalid opcode FF /7");
+  }
+}
+
+void CPU::stringOp(int op, int sz, int rep) {
+  enum Kind { MOVS, CMPS, STOS, LODS, SCAS, INS, OUTS };
+  Kind kind;
+  if (op < 0x70) kind = (op == 0x6c || op == 0x6d) ? INS : OUTS;
+  else switch (op & 0xfe) {
+    case 0xa4: kind = MOVS; break;
+    case 0xa6: kind = CMPS; break;
+    case 0xaa: kind = STOS; break;
+    case 0xac: kind = LODS; break;
+    default: kind = SCAS; break;
+  }
+  const bool w32 = a32;
+  const uint32_t delta = (fl & DF) ? uint32_t(-sz) : uint32_t(sz);
+  const int srcSeg = segOv >= 0 ? segOv : DS;
+  auto getCx = [&]() -> uint32_t { return w32 ? r[1] : r[1] & 0xffff; };
+  auto si = [&]() -> uint32_t { return w32 ? r[6] : r[6] & 0xffff; };
+  auto di = [&]() -> uint32_t { return w32 ? r[7] : r[7] & 0xffff; };
+  auto adv = [&](int n) { if (w32) r[n] += delta; else setReg(n, 2, r[n] + delta); };
+  for (;;) {
+    if (rep && getCx() == 0) return;
+    switch (kind) {
+      case MOVS: wrm(ES, di(), sz, rdm(srcSeg, si(), sz)); adv(6); adv(7); break;
+      case STOS: wrm(ES, di(), sz, getReg(0, sz)); adv(7); break;
+      case LODS: setReg(0, sz, rdm(srcSeg, si(), sz)); adv(6); break;
+      case CMPS: { uint32_t a = rdm(srcSeg, si(), sz), b = rdm(ES, di(), sz); alu(7, a, b, sz); adv(6); adv(7); break; }
+      case SCAS: { uint32_t b = rdm(ES, di(), sz); alu(7, getReg(0, sz), b, sz); adv(7); break; }
+      case INS: wrm(ES, di(), sz, bus->portIn(r[2] & 0xffff, sz)); adv(7); break;
+      default: bus->portOut(r[2] & 0xffff, sz, rdm(srcSeg, si(), sz)); adv(6); break;
+    }
+    if (!rep) return;
+    if (w32) r[1] = r[1] - 1; else setReg(1, 2, r[1] - 1);
+    icount++;
+    if ((kind == CMPS || kind == SCAS) && ((rep == 1 && !(fl & ZF)) || (rep == 2 && (fl & ZF)))) return;
+  }
+}
+
+void CPU::exec0f(int osz) {
+  uint32_t op = fetch8();
+  if (op >= 0x80 && op <= 0x8f) { uint32_t d = uint32_t(int32_t(int16_t(fetch16()))); if (cond(op & 15)) ip = (ip + d) & 0xffff; return; }
+  if (op >= 0x90 && op <= 0x9f) { modrm(); writeRM(1, cond(op & 15) ? 1 : 0); return; }
+  if (op >= 0x40 && op <= 0x4f) { modrm(); uint32_t v = readRM(osz); if (cond(op & 15)) setReg(regf, osz, v); return; }
+  if (op >= 0xc8 && op <= 0xcf) {
+    int n = op & 7;
+    uint32_t v = r[n];
+    if (osz == 4) r[n] = ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >> 8) & 0xff00) | (v >> 24);
+    else setReg(n, 2, 0); // bswap r16 is undefined; real CPUs zero the low word
+    return;
+  }
+  switch (op) {
+    case 0xa0: push(s[FS], osz); return;
+    case 0xa1: s[FS] = uint16_t(pop(osz)); return;
+    case 0xa8: push(s[GS], osz); return;
+    case 0xa9: s[GS] = uint16_t(pop(osz)); return;
+    case 0xaf: { modrm(); int32_t a = sx(getReg(regf, osz), osz), b = sx(readRM(osz), osz); setReg(regf, osz, imul2(a, b, osz)); return; }
+    case 0xb6: case 0xb7: case 0xbe: case 0xbf: {
+      modrm();
+      int ssz = (op & 1) ? 2 : 1;
+      uint32_t v = readRM(ssz);
+      if (op >= 0xbe) v = uint32_t(sx(v, ssz)) & MASK[osz];
+      setReg(regf, osz, v);
+      return;
+    }
+    case 0xb2: case 0xb4: case 0xb5: {
+      modrm();
+      if (mod == 3) { fault("Invalid operand"); return; }
+      uint32_t off = rdm(eaSeg, eaOff, osz);
+      uint32_t seg = rw(eaSeg, eaOff + osz);
+      setReg(regf, osz, off);
+      s[op == 0xb2 ? SS : op == 0xb4 ? FS : GS] = uint16_t(seg);
+      return;
+    }
+    case 0xa3: case 0xab: case 0xb3: case 0xbb: case 0xba: {
+      modrm();
+      int kind;
+      uint32_t bit;
+      const int nbits = osz * 8;
+      if (op == 0xba) { kind = regf - 4; if (kind < 0) { fault("Invalid opcode 0F BA"); return; } bit = fetch8() & (nbits - 1); }
+      else { kind = op == 0xa3 ? 0 : op == 0xab ? 1 : op == 0xb3 ? 2 : 3; bit = getReg(regf, osz); }
+      uint32_t v;
+      if (mod == 3) { bit &= nbits - 1; v = getReg(rmf, osz); }
+      else {
+        // bit offset can address memory beyond the operand
+        int64_t sbit = osz == 2 ? int64_t(sx(bit, 2)) : int64_t(int32_t(bit));
+        int64_t byteOff = int64_t(eaOff) + (osz == 2 ? 2 : 4) * floorDiv(sbit, nbits);
+        eaOff = uint32_t(byteOff) & 0xffff;
+        bit = uint32_t(((sbit % nbits) + nbits) % nbits);
+        v = rdm(eaSeg, eaOff, osz);
+      }
+      uint32_t old = (v >> bit) & 1;
+      fl = (fl & ~CF) | (old ? CF : 0);
+      if (kind > 0) {
+        uint32_t m = 1u << bit;
+        v = kind == 1 ? (v | m) : kind == 2 ? (v & ~m) : (v ^ m);
+        writeRM(osz, v);
+      }
+      return;
+    }
+    case 0xbc: case 0xbd: {
+      modrm();
+      uint32_t v = readRM(osz);
+      if (v == 0) { fl |= ZF; return; }
+      fl &= ~ZF;
+      int n;
+      if (op == 0xbc) { n = 0; while (!((v >> n) & 1)) n++; } else { n = osz * 8 - 1; while (!((v >> n) & 1)) n--; }
+      setReg(regf, osz, uint32_t(n));
+      return;
+    }
+    case 0xa4: case 0xa5: case 0xac: case 0xad: {
+      modrm();
+      uint32_t cnt = ((op & 1) ? r[1] & 0xff : fetch8()) & 31;
+      if (cnt == 0) return;
+      const uint32_t bits = osz * 8;
+      uint32_t dst = readRM(osz), src = getReg(regf, osz);
+      uint32_t res, cf;
+      if (op < 0xa8) { // shld
+        uint64_t wide = (uint64_t(dst) << bits) | src;
+        res = uint32_t((wide << cnt) >> bits) & MASK[osz];
+        cf = cnt > bits ? 0 : uint32_t((wide >> (2 * bits - cnt)) & 1);
+      } else { // shrd
+        uint64_t wide = (uint64_t(src) << bits) | dst;
+        res = uint32_t(wide >> cnt) & MASK[osz];
+        cf = uint32_t((wide >> (cnt - 1)) & 1);
+      }
+      uint32_t f = fl & ~(CF | PF | ZF | SF | OF | AF);
+      f = setSZP(res, osz, f);
+      if (cf) f |= CF;
+      if ((res ^ dst) & SIGN[osz]) f |= OF;
+      fl = f;
+      writeRM(osz, res);
+      return;
+    }
+    case 0x31: { uint64_t t = uint64_t(icount); r[0] = uint32_t(t); r[2] = uint32_t(t >> 32); return; }
+    default: {
+      char m[48];
+      Str(m, sizeof m).add("Invalid or unsupported opcode 0F ").hex(op, 2);
+      fault(m);
+    }
+  }
+}
+
+} // namespace pa

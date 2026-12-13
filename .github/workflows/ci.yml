@@ -1,0 +1,45 @@
+# Build the emulator core, check that the committed .wasm is up to date, and run all tests.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install emsdk (version pinned in core/EMSDK_VERSION)
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$(cat core/EMSDK_VERSION)"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$(cat core/EMSDK_VERSION)"
+
+      - name: Build the core and check that js/core/pocketasm-core.wasm is up to date
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          npm run check:core
+
+      - name: Install the reference tools for the differential tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm fasm
+          python3 -m venv "$RUNNER_TEMP/uc"
+          "$RUNNER_TEMP/uc/bin/pip" install unicorn
+
+      - run: npm ci
+      - run: npm test
+        env:
+          PYTHON: ${{ runner.temp }}/uc/bin/python
+      - name: Browser tests
+        run: npm run test:e2e
