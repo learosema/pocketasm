@@ -45,10 +45,22 @@ EXPORT(pa_get_mode) uint32_t pa_get_mode() { return M.mode; }
 EXPORT(pa_get_cursor) uint32_t pa_get_cursor() { return (M.cursorY << 8) | M.cursorX; }
 EXPORT(pa_get_palette_version) uint32_t pa_get_palette_version() { return M.paletteVersion; }
 EXPORT(pa_get_pel_mask) uint32_t pa_get_pel_mask() { return M.pelMask; }
-EXPORT(pa_font_ram) uint8_t *pa_font_ram() { return M.fontRam; }
-EXPORT(pa_get_font_version) uint32_t pa_get_font_version() { return M.fontVersion; }
+EXPORT(pa_font_ram) uint8_t *pa_font_ram() { return M.vga.planes[2]; }
+EXPORT(pa_get_font_version) uint32_t pa_get_font_version() { return M.fontState(); }
 /** Text geometry: character map select (sequencer reg 3) << 16 | rows << 8 | scan lines per character. */
-EXPORT(pa_get_text_geom) uint32_t pa_get_text_geom() { return (uint32_t(M.charMapSel) << 16) | ((M.mem[0x484] + 1u) << 8) | M.mem[0x485]; }
+EXPORT(pa_get_text_geom) uint32_t pa_get_text_geom() { return (uint32_t(M.vga.seq[3]) << 16) | ((M.mem[0x484] + 1u) << 8) | M.mem[0x485]; }
+/** Text cursor shape (CRTC 0Ah << 8 | 0Bh): start and end scan line; bit 13 hides the cursor. */
+EXPORT(pa_get_cursor_shape) uint32_t pa_get_cursor_shape() { return (uint32_t(M.vga.crtc[0x0a]) << 8) | M.vga.crtc[0x0b]; }
+// the 256-colour picture (colour indices), rendered on request: live = with the registers as they are now
+EXPORT(pa_render_frame) void pa_render_frame(int live) { M.renderFrame(live != 0); }
+EXPORT(pa_frame) uint8_t *pa_frame() { return M.frame; }
+EXPORT(pa_frame_size) uint32_t pa_frame_size() { return (M.frameW << 16) | M.frameH; }
+// VGA state for the tests: planes and registers
+EXPORT(pa_vga_plane) uint8_t *pa_vga_plane(int p) { return M.vga.planes[p & 3]; }
+EXPORT(pa_vga_reg) uint32_t pa_vga_reg(int group, int i) {
+  const uint8_t *g = group == 0 ? M.vga.seq : group == 1 ? M.vga.gc : group == 2 ? M.vga.crtc : M.vga.attr;
+  return g[i & (group == 0 ? 7 : group == 1 ? 15 : 31)];
+}
 EXPORT(pa_get_exited) int pa_get_exited() { return M.exited; }
 EXPORT(pa_get_exit_code) int pa_get_exit_code() { return M.exitCode; }
 EXPORT(pa_get_load_seg) uint32_t pa_get_load_seg() { return M.loadSeg; }

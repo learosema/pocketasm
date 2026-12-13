@@ -9,8 +9,9 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 | AH | Function | Input | Result |
 |----|----------|-------|--------|
 | 00h | set video mode | AL = 03h (text) or 13h (320×200×256); bit 7 set = keep the screen | clears the screen, resets the palette and the text font (80×25, 8×16) |
+| 01h | cursor shape | CH = first scan line (bit 5 set: no cursor), CL = last scan line | |
 | 02h | set cursor | DH = row, DL = column | |
-| 03h | get cursor | | DH, DL = position, CX = 0607h (shape) |
+| 03h | get cursor | | DH, DL = position, CX = shape (CH, CL as for 01h) |
 | 06h | scroll up | AL = lines (0 = clear), BH = attribute (mode 13h: colour), CH/CL – DH/DL = window | |
 | 07h | scroll down | as 06h | |
 | 08h | read character | | AL = character, AH = attribute at the cursor. Mode 13h: AL = the character whose glyph matches the cell (0 if none) |

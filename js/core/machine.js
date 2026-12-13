@@ -206,6 +206,23 @@ export class Machine {
   get textRows() { return (this.x.pa_get_text_geom() >> 8) & 0xff; }
   get charHeight() { return this.x.pa_get_text_geom() & 0xff; }
   get charMapSel() { return this.x.pa_get_text_geom() >>> 16; }
+  /** Text cursor: CRTC 0Ah (first line, bit 5 = off) << 8 | 0Bh (last line). */
+  get cursorShape() { return this.x.pa_get_cursor_shape(); }
+
+  /**
+   * Renders the 256-colour picture (Mode 13h, X, Y …) from the VGA memory and registers. live: with the start address
+   * as it is now (else as latched at the last vertical retrace). Returns { width, height, pixels } (colour indices;
+   * `pixels` is a view into the core's memory, valid until the next call).
+   */
+  renderFrame(live = true) {
+    this.x.pa_render_frame(live ? 1 : 0);
+    const s = this.x.pa_frame_size(), width = s >>> 16, height = s & 0xffff;
+    return { width, height, pixels: new Uint8Array(this.x.memory.buffer, this.x.pa_frame(), width * height) };
+  }
+  /** VGA plane 0-3 (64 KB each). */
+  vgaPlane(p) { return new Uint8Array(this.x.memory.buffer, this.x.pa_vga_plane(p), 0x10000); }
+  /** VGA register: group 'seq' | 'gc' | 'crtc' | 'attr', index. */
+  vgaReg(group, i) { return this.x.pa_vga_reg(['seq', 'gc', 'crtc', 'attr'].indexOf(group), i); }
   get exited() { return !!this.x.pa_get_exited(); }
   get exitCode() { return this.x.pa_get_exit_code(); }
   get stopReason() { return cString(this.x.memory.buffer, this.x.pa_stop_reason()); }

@@ -69,6 +69,7 @@ void defaultPalette(uint8_t *p) {
 Machine::Machine() {
   cpu.mem = mem;
   cpu.bus = this;
+  cpu.vga = &vga;
   sb.attach(this, &dma, &pic, mem);
   std::memset(bpMap, 0, sizeof bpMap);
   reset();
@@ -112,9 +113,10 @@ void Machine::reset() {
   std::memcpy(mem + (uint32_t(BIOS_SEG) << 4) + F8LO_SYS, FONT_8X8, 1024);
   setVector(0x1f, VBIOS_SEG, F8HI_OFF);
   setVector(0x43, VBIOS_SEG, F8_OFF);
-  std::memset(fontRam, 0, sizeof fontRam);
+  vga.reset();
+  cpu.vgaPlanar = 0;
+  startLatched = 0; latchFrame = -1;
   loadFont(0, FONT_8X16, 16, 0, 256);
-  charMapSel = 0;
 
   exited = 0;
   exitCode = 0;
@@ -284,7 +286,7 @@ uint32_t Machine::readGlyph(uint32_t col, uint32_t row) {
 
 /** Copies glyphs (`height` bytes each) into a block of the character generator RAM. */
 void Machine::loadFont(uint32_t block, const uint8_t *src, uint32_t height, uint32_t first, uint32_t count) {
-  uint8_t *dst = fontRam + (block & 7) * FONT_BLOCK;
+  uint8_t *dst = vga.planes[2] + Vga::FONT_BLOCK[block & 7];
   if (height > 32) height = 32;
   for (uint32_t c = 0; c < count && first + c < 256; c++) std::memcpy(dst + (first + c) * 32, src + c * height, height);
   fontVersion++;
@@ -298,28 +300,82 @@ void Machine::setTextRows(uint32_t height) {
   mem[0x485] = uint8_t(height);
   mem[0x484] = uint8_t(nr - 1);
   wr16(0x44c, nr * 160);
+  vga.crtc[0x09] = uint8_t((vga.crtc[0x09] & 0xe0) | (height - 1));
+  vga.crtc[0x0a] = uint8_t(height <= 8 ? height - 2 : height - 3); // the BIOS cursor: two lines near the bottom
+  vga.crtc[0x0b] = uint8_t(height <= 8 ? height - 1 : height - 2);
   if (cursorY >= nr) cursorY = nr - 1;
   fontVersion++;
+}
+
+/** Chain-4 switched: the pixels move between A000:0000 (chained, one byte per pixel) and the planes. */
+void Machine::vgaChain4(bool on) {
+  uint8_t *lin = mem + VGA_BASE;
+  if (on) for (uint32_t n = 0; n < 0x10000; n++) lin[n] = vga.planes[n & 3][n & ~3u];
+  else for (uint32_t n = 0; n < 0x10000; n++) vga.planes[n & 3][n & ~3u] = lin[n];
+}
+
+/** The CRTC takes the start address at the vertical retrace: a page flip shows from the next frame on. */
+void Machine::latchStart() {
+  const double f = __builtin_floor((cpu.icount - ipf_ * 0.9) / ipf_); // the last frame whose retrace has begun
+  if (f > latchFrame) { latchFrame = f; startLatched = vga.startAddress(); }
+}
+
+/**
+ * Renders the 256-colour picture from the VGA memory and the CRTC: width = (horizontal display end + 1) × 4,
+ * lines = (vertical display end + 1) / scan lines per row (/ 2 with double scan), the start address (latched at the
+ * retrace, or the current one when `live`), the offset (bytes per line / 2), byte, word or doubleword addressing,
+ * pel panning and the line compare (split screen). Chain-4 reads A000:0000, otherwise the planes.
+ */
+void Machine::renderFrame(bool live) {
+  const uint8_t *c = vga.crtc;
+  uint32_t w = (uint32_t(c[0x01]) + 1) * 4;
+  const uint32_t rowScan = (uint32_t(c[0x09] & 0x1f) + 1) * ((c[0x09] & 0x80) ? 2 : 1);
+  uint32_t h = (vga.verticalDisplayEnd() + 1) / rowScan;
+  if (w > 400) w = 400;
+  if (h > 600) h = 600;
+  if (!w || !h) { frameW = 320; frameH = 200; std::memset(frame, 0, 64000); return; }
+  frameW = w; frameH = h;
+  latchStart();
+  const uint32_t start = live ? vga.startAddress() : startLatched;
+  const uint32_t lineMA = uint32_t(c[0x13]) * 2;                       // memory address units per line
+  const uint32_t shift = (c[0x14] & 0x40) ? 2 : (c[0x17] & 0x40) ? 0 : 1; // doubleword, byte or word addressing
+  const uint32_t pan = (vga.attr[0x13] >> 1) & 3;                      // 256-colour modes pan in 2-dot steps
+  const uint32_t lc = vga.lineCompare() / rowScan;                      // rows from here on start at address 0
+  const bool chained = vga.chain4();
+  const uint8_t *lin = mem + VGA_BASE;
+  for (uint32_t y = 0; y < h; y++) {
+    const uint32_t rowMA = y <= lc ? start + y * lineMA : (y - lc - 1) * lineMA;
+    uint8_t *out = frame + y * w;
+    for (uint32_t x = 0; x < w; x++) {
+      const uint32_t px = x + (y <= lc ? pan : 0);
+      const uint32_t addr = ((rowMA + (px >> 2)) << shift) & 0xffff, plane = px & 3;
+      out[x] = chained ? lin[(addr & ~3u) | plane] : vga.planes[plane][addr];
+    }
+  }
 }
 
 void Machine::setMode(uint32_t m) {
   const bool keep = m & 0x80; // bit 7: don't clear the screen
   m &= 0x7f;
   if (m == 0x13) {
+    if (keep && vga.planar()) vgaChain4(true); // coming from Mode X: the pixels move back to A000:0000
     mode = 0x13;
+    vga.setMode13();
     if (!keep) std::memset(mem + VGA_BASE, 0, 64000);
     wr16(0x44a, 40); mem[0x484] = 24; mem[0x485] = 8; wr16(0x44c, 64000);
     setVector(0x43, VBIOS_SEG, F8_OFF);
     cursorX = 0; cursorY = 0;
   } else {
     mode = 3;
+    vga.setText();
     wr16(0x44a, 80); mem[0x484] = 24; mem[0x485] = 16; wr16(0x44c, 4000);
     loadFont(0, FONT_8X16, 16, 0, 256);
-    charMapSel = 0;
     if (!keep) clearText();
     cursorX = 0; cursorY = 0;
   }
   mem[0x449] = uint8_t(mode);
+  cpu.vgaPlanar = vga.planar();
+  startLatched = vga.startAddress();
   defaultPalette(pal);
   paletteVersion++;
   fontVersion++;
@@ -422,7 +478,17 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
       if (++dacReadPhase == 3) { dacReadPhase = 0; dacReadIdx = (dacReadIdx + 1) & 0xff; }
       return v;
     }
+    case 0x3c0: return vga.attrIdx;
+    case 0x3c1: return vga.attr[vga.attrIdx & 0x1f];
+    case 0x3c4: return vga.seqIdx;
+    case 0x3c5: return vga.seq[vga.seqIdx & 7];
+    case 0x3cc: return vga.misc;
+    case 0x3ce: return vga.gcIdx;
+    case 0x3cf: return vga.gc[vga.gcIdx & 15];
+    case 0x3d4: return vga.crtcIdx;
+    case 0x3d5: return vga.crtc[vga.crtcIdx & 0x1f];
     case 0x3da: {
+      vga.attrFlip = false; // reading the input status register resets the attribute controller's index/data flip-flop
       // vertical retrace is active during the last 10% of each virtual video frame
       double t = __builtin_fmod(cpu.icount, ipf_);
       uint32_t vr = t > ipf_ * 0.9 ? 8 : 0;
@@ -468,6 +534,31 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
       if (v == 0xff) { const bool wasUart = mpuUart; mpuUart = false; mpuHead = mpuLen = 0; if (!wasUart) mpuPush(0xfe); }
       else { if (v == 0x3f) mpuUart = true; mpuPush(0xfe); }
       break;
+    case 0x3c0:
+      if (!vga.attrFlip) vga.attrIdx = uint8_t(v & 0x3f);
+      else { vga.attr[vga.attrIdx & 0x1f] = uint8_t(v); }
+      vga.attrFlip = !vga.attrFlip;
+      break;
+    case 0x3c2: vga.misc = uint8_t(v); break;
+    case 0x3c4: vga.seqIdx = uint8_t(v & 7); break;
+    case 0x3c5: {
+      const bool was = vga.chain4();
+      vga.seq[vga.seqIdx & 7] = uint8_t(v);
+      if ((vga.seqIdx & 7) == 3) fontVersion++;
+      if (vga.chain4() != was) vgaChain4(vga.chain4());
+      cpu.vgaPlanar = vga.planar();
+      break;
+    }
+    case 0x3ce: vga.gcIdx = uint8_t(v & 15); break;
+    case 0x3cf: vga.gc[vga.gcIdx & 15] = uint8_t(v); cpu.vgaPlanar = vga.planar(); break;
+    case 0x3d4: vga.crtcIdx = uint8_t(v & 0x1f); break;
+    case 0x3d5: {
+      const uint32_t i = vga.crtcIdx & 0x1f;
+      if ((vga.crtc[0x11] & 0x80) && i <= 7) { if (i == 7) vga.crtc[7] = uint8_t((vga.crtc[7] & ~0x10) | (v & 0x10)); break; } // write protect
+      if (i == 0x0c || i == 0x0d) latchStart(); // the old start address still applies to frames that began before
+      vga.crtc[i] = uint8_t(v);
+      break;
+    }
     case 0x3c6: pelMask = v; break;
     case 0x3c7: dacReadIdx = v; dacReadPhase = 0; break;
     case 0x3c8: dacWriteIdx = v; dacPhase = 0; break;
@@ -560,7 +651,8 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
   switch (ah) {
     case 0x00: setMode(al); break;
     case 0x02: cursorY = (r[2] >> 8) & 0xff; cursorX = r[2] & 0xff; break;
-    case 0x03: cpu.setReg(2, 2, (cursorY << 8) | cursorX); cpu.setReg(1, 2, 0x0607); break;
+    case 0x01: vga.crtc[0x0a] = uint8_t((r[1] >> 8) & 0x3f); vga.crtc[0x0b] = uint8_t(r[1] & 0x1f); break; // cursor shape (CH bit 5: off)
+    case 0x03: cpu.setReg(2, 2, (cursorY << 8) | cursorX); cpu.setReg(1, 2, (uint32_t(vga.crtc[0x0a]) << 8) | vga.crtc[0x0b]); break;
     case 0x06: case 0x07: // scroll window: AL lines (0 = clear), BH fill attribute/colour, CH/CL top left, DH/DL bottom right
       scrollWindow(ah == 6, int(al), (r[3] >> 8) & 0xff, int((r[1] >> 8) & 0xff), int(r[1] & 0xff), int((r[2] >> 8) & 0xff), int(r[2] & 0xff));
       break;
@@ -635,7 +727,7 @@ void Machine::int10Font(uint32_t al) {
     case 0x01: case 0x11: loadFont(bl, FONT_8X14, 14, 0, 256); if (al == 0x11) setTextRows(14); break;
     case 0x02: case 0x12: loadFont(bl, FONT_8X8, 8, 0, 256); if (al == 0x12) setTextRows(8); break;
     case 0x04: case 0x14: loadFont(bl, FONT_8X16, 16, 0, 256); if (al == 0x14) setTextRows(16); break;
-    case 0x03: charMapSel = uint8_t(bl); fontVersion++; break;
+    case 0x03: vga.seq[3] = uint8_t(bl); fontVersion++; break;
     case 0x20: setVector(0x1f, es, bp); break;
     case 0x21: setVector(0x43, es, bp); gfxRows(r[1] & 0xff); break;
     case 0x22: setVector(0x43, VBIOS_SEG, F14_OFF); gfxRows(14); break;

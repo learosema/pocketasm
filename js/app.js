@@ -720,7 +720,10 @@ let curMode = 0;
 function render() {
   const mode = machine.mode;
   if (mode === 0x13) {
-    if (curMode !== 0x13) { canvas.width = 320; canvas.height = 200; img13 = ctx.createImageData(320, 200); curMode = 0x13; updateSmoothing(); }
+    const { width, height } = machine.size();
+    if (curMode !== 0x13 || canvas.width !== width || canvas.height !== height) {
+      canvas.width = width; canvas.height = height; img13 = ctx.createImageData(width, height); curMode = 0x13; updateSmoothing();
+    }
     machine.renderMode13(img13);
     ctx.putImageData(img13, 0, 0);
   } else {
@@ -731,7 +734,7 @@ function render() {
     const blink = (performance.now() >> 9) & 1;
     const m = machine;
     if (textRenderer.render(imgText, { mem: m.mem, pal: m.pal, fontRam: m.fontRam, rows: m.textRows, charHeight: m.charHeight,
-      charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, fontVersion: m.fontVersion,
+      charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, cursorShape: m.cursorShape, fontVersion: m.fontVersion,
       paletteVersion: m.paletteVersion })) ctx.putImageData(imgText, 0, 0);
   }
   const out = $('console');

@@ -11,6 +11,7 @@ constexpr uint32_t BIOS_BASE = 0xff00; // F000:FF00 + n is the default handler s
 constexpr uint32_t MEM_SIZE = 0x100000 + 16;
 
 class Machine;
+class Vga;
 
 class CPU {
 public:
@@ -28,6 +29,8 @@ public:
 
   uint8_t *mem = nullptr;
   Machine *bus = nullptr; // I/O ports and the host-side BIOS/DOS services (direct calls, no virtual dispatch)
+  Vga *vga = nullptr;
+  uint8_t vgaPlanar = 0;  // set by the machine: accesses to A0000-AFFFF go to the VGA planes (Mode X/Y)
 
   void reset();
   void step();
@@ -48,12 +51,22 @@ public:
     } else if (sz == 2) r[n] = (r[n] & 0xffff0000u) | (v & 0xffff);
     else r[n] = v;
   }
-  uint8_t rb(int seg, uint32_t off) const { return mem[lin(seg, off)]; }
-  void wb(int seg, uint32_t off, uint32_t v) { mem[lin(seg, off)] = uint8_t(v); }
+  uint8_t rb(int seg, uint32_t off) const {
+    const uint32_t a = lin(seg, off);
+    if (__builtin_expect(vgaPlanar, 0) && a - 0xa0000 < 0x10000) return vgaRead(a);
+    return mem[a];
+  }
+  void wb(int seg, uint32_t off, uint32_t v) {
+    const uint32_t a = lin(seg, off);
+    if (__builtin_expect(vgaPlanar, 0) && a - 0xa0000 < 0x10000) { vgaWrite(a, uint8_t(v)); return; }
+    mem[a] = uint8_t(v);
+  }
   uint32_t rw(int seg, uint32_t off) const;
   void ww(int seg, uint32_t off, uint32_t v);
 
 private:
+  uint8_t vgaRead(uint32_t a) const;
+  void vgaWrite(uint32_t a, uint8_t v);
   int segOv = -1;
   bool a32 = false;
   int mod = 0, regf = 0, rmf = 0, eaSeg = 0;

@@ -71,6 +71,9 @@ function snapshot() {
   const c = m.cpu;
   const out = m.output.slice(outSent);
   const fontVersion = m.fontVersion;
+  // graphics: the picture as the monitor shows it (while running: with the start address latched at the retrace)
+  let frame = null;
+  if (m.mode === 0x13) { const f = m.renderFrame(!running); frame = { width: f.width, height: f.height, pixels: f.pixels.slice() }; }
   const font = fontVersion !== fontSent ? m.fontRam.slice() : null; // only when it changed
   fontSent = fontVersion;
   outSent = m.output.length;
@@ -83,7 +86,7 @@ function snapshot() {
       mode: m.mode, cursorX: m.cursorX, cursorY: m.cursorY, paletteVersion: m.paletteVersion, pelMask: m.pelMask,
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
-      font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel,
+      font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame,
     },
   }, [buf]);
   lastSnap = performance.now();

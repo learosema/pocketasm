@@ -137,7 +137,7 @@ ${WAIT}`);
 ${WAIT}`);
     assert.equal(m.charMapSel, 4);
     assert.deepEqual(fontBlocks(4), { a: 1, b: 0 });
-    assert.deepEqual([...m.fontRam.subarray(0x2000 + 0x41 * 32, 0x2000 + 0x41 * 32 + 8)], glyph(F8, 8, 0x41));
+    assert.deepEqual([...m.fontRam.subarray(0x4000 + 0x41 * 32, 0x4000 + 0x41 * 32 + 8)], glyph(F8, 8, 0x41), 'block 1 is at 4000h of plane 2');
   });
 });
 
