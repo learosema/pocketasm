@@ -7,7 +7,8 @@
     "build:core": "emcmake cmake -S core -B build/core -DCMAKE_BUILD_TYPE=Release && cmake --build build/core",
     "check:core": "npm run build:core && git diff --exit-code --stat -- js/core/pocketasm-core.wasm",
     "test": "node --test test/*.test.mjs",
-    "test:e2e": "node --test test/e2e/*.test.mjs"
+    "test:e2e": "node --test test/e2e/*.test.mjs",
+    "docs:instructions": "node tools/gen-instructions.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.49.1"

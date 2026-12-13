@@ -32,5 +32,6 @@ describe('FASM mode (converted sources) vs fasm and nasm', { skip }, () => {
   before(() => { dir = mkdtempSync(join(tmpdir(), 'fm-')); });
   describe('examples', () => { for (const ex of EXAMPLES) it(ex.id, () => check(ex.code)); });
   describe('snippets', () => { for (const s of BUILTIN_SNIPPETS) it(s.id, () => check(snippetProgram(s))); });
+  it('C-like operators (converted to FASM words)', () => check('bits 16\norg 100h\nN equ 1100\nmov al, (N / 2 - 1) & 0FFh\nmov al, (N / 2 - 1) >> 8\nmov ax, 1 << 4 | 3\ndw ~5 & 0FFFh, 7 % 3, 2 + 3 * 4 << 1\nmov cx, 3 ^ 5 | 8 & 12\n'));
   it('macros, equ, times', () => check('bits 16\norg 100h\n%macro twice 2\n  mov ax, %1\n  mov bx, %2\n%%l: dec ax\n  jnz %%l\n%endmacro\ntwice 3, 4\ntwice 5, 6\nmsg db "x"\nlen equ $-msg\nmov cx, len\ntimes 8 db 0\ntimes 4 nop\n'));
 });

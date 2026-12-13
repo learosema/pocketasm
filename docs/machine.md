@@ -1,0 +1,97 @@
+# The machine
+
+The emulated PC is a DOS-era machine: a 16-bit x86 CPU in real mode (with the 386 registers), 1 MiB of memory, VGA,
+a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as C++ compiled to WebAssembly.
+
+## Memory
+
+| Address | What's there |
+|---------|--------------|
+| `0000:0000` | interrupt vector table (256 × segment:offset) |
+| `0040:0000` | BIOS data area (see [BIOS data area](bios-dos.md#bios-data-area)) |
+| `0F00:0000` | the DOS environment of a `.COM` program (`BLASTER=…`, `COMSPEC=…`, the program name) |
+| `1000:0000` | the PSP of a `.COM` program, the program at `1000:0100` |
+| `A000:0000` | VGA memory in mode 13h (320 × 200 bytes, one byte per pixel) |
+| `B800:0000` | text screen: 80 × 25 words (character, attribute) |
+| `F000:E000` | BIOS INT 8 handler (real code you can chain to) |
+| `F000:FF00` | BIOS stubs: the default handler of interrupt n is at `F000:FF00 + n` |
+
+## Video
+
+- **Mode 03h** (text, 80 × 25): characters in code page 437, attributes = background (bits 4–6) and foreground colour
+  (bits 0–3). INT 10h teletype output, cursor, scrolling.
+- **Mode 13h** (320 × 200, 256 colours): write pixels to `A000:y*320+x`. INT 10h/0Ch and 0Dh also work.
+- **Palette (DAC):** port `3C8h` = index to write, then three writes to `3C9h` (red, green, blue, 0–63 each); `3C7h` =
+  index to read, then three reads from `3C9h`. `3C6h` is the pixel mask. INT 10h/10xxh sets and reads the palette too.
+- **Retrace:** port `3DAh` bit 3 is 1 during the vertical retrace (the last 10% of each of the 70 frames per second).
+  Wait for it to change the palette or the screen without flicker.
+
+## I/O ports
+
+| Port | Device | |
+|------|--------|---|
+| `00h`–`0Fh`, `81h`–`87h` | 8237 DMA controller | channels 0–3: address, count, mask (`0Ah`), mode (`0Bh`), flip-flop (`0Ch`), page registers (`83h` = channel 1) |
+| `20h`, `21h` | 8259 PIC | `20h`: commands, EOI (`20h`), IRR/ISR; `21h`: mask register (bit n = IRQ n) |
+| `40h`–`43h` | 8254 PIT | counters 0–2, control word at `43h` (modes 0–5, latch, read-back) |
+| `60h` | keyboard | the last scan code (bit 7 set = key released) |
+| `61h` | system control | bit 0 = timer 2 gate, bit 1 = speaker on, bit 4 = refresh toggle (~15 µs), bit 5 = timer 2 output |
+| `64h` | keyboard controller | bit 0 = a byte is waiting |
+| `220h`–`22Fh` | Sound Blaster 2.0 DSP | `226h` reset, `22Ah` read, `22Ch` write / status, `22Eh` read status + IRQ acknowledge; `228h`/`229h` OPL2 |
+| `330h`, `331h` | MPU-401 MIDI (UART mode) | `330h` data, `331h` status (bit 6 = 0: ready, bit 7 = 0: data to read) / command (`FFh` reset, `3Fh` UART) |
+| `388h`, `389h` | OPL2 (AdLib) | `388h` register index / status, `389h` data |
+| `3C6h`–`3C9h` | VGA DAC | see Video |
+| `3DAh` | VGA status | bit 3 = vertical retrace |
+
+Other ports read `FFh`; writes to them are ignored.
+
+## Interrupts and the timer
+
+The **PIT** runs at 1.193182 MHz. Counter 0 drives IRQ 0, 18.2 times per second as set by the BIOS (count 0 = 65536).
+Reprogram it for other rates:
+
+```nasm
+        mov     al, 36h         ; counter 0, low then high byte, mode 3
+        out     43h, al
+        mov     ax, 1193        ; 1193182 / 1193 = 1000 Hz
+        out     40h, al
+        mov     al, ah
+        out     40h, al
+```
+
+The **PIC** passes the hardware interrupts to the CPU when interrupts are enabled (`sti`):
+
+| IRQ | Vector | Device | Default handler |
+|-----|--------|--------|-----------------|
+| 0 | `INT 8` | timer | increments the BIOS tick counter, calls `INT 1Ch`, sends the EOI |
+| 1 | `INT 9` | keyboard | sends the EOI (the BIOS puts keys into its buffer itself) |
+| 7 | `INT 0Fh` | Sound Blaster | masked at start (`in al, 21h` / `and al, 7Fh` / `out 21h, al` to enable) |
+
+A handler of your own must send the **EOI** (`mov al, 20h` / `out 20h, al`) before `iret`, or no further interrupt of
+the same or lower priority arrives, as on a real PC. To keep the BIOS working, chain to the old vector instead
+(`jmp far [cs:old8]`).
+
+`hlt` waits for the next interrupt (with interrupts disabled it stops the machine: "CPU halted").
+
+### Time
+
+Emulated time follows the instruction counter: `ipf × 70` instructions are one second (see the speed setting). The PIT,
+the retrace and the audio all use this clock, so programs behave the same at every speed and in the debugger.
+
+## Sound
+
+All sound sources are mixed and played through the browser (🔊 in the Run tab turns the sound off). Browsers start the
+audio only after you click: it starts with the first run or step.
+
+- **PC speaker:** PIT counter 2 (port `42h`, mode 3 = square wave) with bits 0 and 1 of port `61h` set. Toggling bit 1
+  directly makes sound too (PWM).
+- **Sound Blaster 2.0** at base `220h`, IRQ 7, DMA 1 (also in the environment as `BLASTER=A220 I7 D1 T3`): DSP version
+  2.01, direct DAC (command `10h`), 8-bit DMA playback single-cycle (`14h`), auto-init (`48h` block size + `1Ch`) and
+  high-speed (`90h`/`91h`), time constant (`40h`), speaker on/off (`D1h`/`D3h`), pause / continue / exit auto-init
+  (`D0h`/`D4h`/`DAh`), MIDI write (`38h`) and UART mode (`34h`/`35h`). An IRQ follows each block; acknowledge it by
+  reading `22Eh`. See the example *Sound Blaster DMA playback*.
+- **OPL2 / AdLib** at `388h`: the YM3812 FM chip (9 channels, 2 operators each) via [ymfm](https://github.com/aaronsgiles/ymfm),
+  including the timers used for AdLib detection. See the example *AdLib FM melody*.
+- **MIDI:** bytes written to the MPU-401 (`330h`, after `3Fh` to `331h`) go to the **MIDI out** chosen in the Run tab:
+  *OPL2* (a built-in General MIDI synth on its own OPL2, with instruments from Freedoom's GENMIDI), a **MIDI device**
+  (Web MIDI, in Chromium-based browsers), or *off*. **MIDI in** passes a device's input to `330h`. See the examples
+  *MIDI melody* and *MIDI in monitor + AdLib synth*.

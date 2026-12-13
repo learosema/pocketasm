@@ -18,9 +18,14 @@ function stripComment(s) {
 
 const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolute|warning)/i;
 
-export function translateNasm(lines) {
+/**
+ * NASM lines -> internal (FASM-flavoured) lines, one output line per input line (comments are dropped).
+ * Option `readableParams`: name macro parameters after the %macro line's comment ("%macro setdac 4 ; index, r, g, b")
+ * instead of _p1, _p2 ... (used when showing the code to the user).
+ */
+export function translateNasm(lines, { readableParams = false } = {}) {
   const out = [];
-  let macro = null; // {name, nparams, bodyStart, locals:Set}
+  let macro = null; // { name, params: [names for %1, %2, ...] }
 
   const toLocal = (name) => 'L_' + name;
 
@@ -40,7 +45,7 @@ export function translateNasm(lines) {
         continue;
       }
       s = s.replace(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g, (_, n) => toLocal(n))
-        .replace(/%([1-9])\b/g, (_, n) => '_p' + n);
+        .replace(/%([1-9])\b/g, (_, n) => macro.params[n - 1] || '_p' + n);
       out.push(s);
       continue;
     }
@@ -48,19 +53,26 @@ export function translateNasm(lines) {
     if ((m = /^%macro\s+(\S+)\s*(.*)$/i.exec(t))) {
       // collect %%locals in the body first
       const locals = new Set();
+      const bodyWords = new Set();
       let j = idx + 1;
       for (; j < lines.length; j++) {
         const bl = stripComment(lines[j]);
         if (/^\s*%endmacro\b/i.test(bl)) break;
         for (const lm of bl.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add(toLocal(lm[1]));
+        for (const w of bl.replace(/%%?[\w.@$?#~]+/g, ' ').matchAll(/[A-Za-z_.@?$][\w.@$?#~]*/g)) bodyWords.add(w[0].toLowerCase());
       }
       if (j >= lines.length) throw Object.assign(new Error("'%macro' without '%endmacro'"), { nasmLine: idx + 1 });
       const nm = /^(\d+)(?:-(\d+|\*))?/.exec(m[2].trim());
       let n = 0;
       if (nm) n = nm[2] && nm[2] !== '*' ? +nm[2] : +nm[1];
-      const params = Array.from({ length: n }, (_, i) => '_p' + (i + 1)).join(', ');
-      out.push(`macro ${m[1]} ${params} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
-      macro = { name: m[1] };
+      let params = Array.from({ length: n }, (_, i) => '_p' + (i + 1));
+      if (readableParams) {
+        // names from the comment, if it lists exactly n plain names that don't occur in the body otherwise
+        const names = raw.slice(stripComment(raw).length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
+        if (names.length === n && names.every((x) => /^[A-Za-z_][\w]*$/.test(x) && !bodyWords.has(x.toLowerCase())) && new Set(names.map((x) => x.toLowerCase())).size === n) params = names;
+      }
+      out.push(`macro ${m[1]} ${params.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
+      macro = { name: m[1], params };
       continue;
     }
 
@@ -93,7 +105,109 @@ export function translateNasm(lines) {
   return out;
 }
 
-/** NASM source text -> FASM source text (used to offer the built-in examples and snippets in both dialects). */
+/* ------------------------------------------------------------ expressions: NASM operators -> FASM */
+
+// NASM's C-like operators and their precedence (low to high). FASM writes them as words and orders them differently
+// (shl/shr bind tightest, + and - loosest), so converted expressions are fully parenthesized.
+const BIN = [['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '//', '%']];
+const FASM_OP = { '|': 'or', '^': 'xor', '&': 'and', '<<': 'shl', '>>': 'shr', '%': 'mod', '//': '/', '+': '+', '-': '-', '*': '*', '/': '/' };
+const NEEDS = /[&|^~%]|<<|>>/;
+
+function tokenize(s) {
+  const toks = [];
+  const re = /\s+|'[^']*'|"[^"]*"|<<|>>|\/\/|[-+*\/%&|^~()]|[A-Za-z0-9_.$@?#]+|./g;
+  for (const m of s.matchAll(re)) if (!/^\s+$/.test(m[0])) toks.push({ t: m[0], at: m.index, end: m.index + m[0].length });
+  return toks;
+}
+
+/** Parses tokens[i..] as a NASM expression; returns { text (FASM), end (token index), converted } or null. */
+function parseExpr(toks, i) {
+  let converted = false;
+  const tok = (k) => toks[k]?.t;
+  const primary = () => {
+    const t = tok(i);
+    if (t === undefined) return null;
+    if (t === '(') {
+      i++;
+      const e = level(0);
+      if (e === null || tok(i) !== ')') return null;
+      i++;
+      return /^\(.*\)$/.test(e) && balanced(e.slice(1, -1)) ? e : `(${e})`; // no double parentheses
+    }
+    if (t === '-' || t === '+') { i++; const e = primary(); return e === null ? null : t + e; }
+    if (t === '~') { i++; const e = primary(); converted = true; return e === null ? null : `(not ${e})`; }
+    if (/^[A-Za-z0-9_.$@?#'"]/.test(t)) { i++; return t; }
+    return null;
+  };
+  const level = (n) => {
+    if (n === BIN.length) return primary();
+    let left = level(n + 1);
+    if (left === null) return null;
+    while (BIN[n].includes(tok(i))) {
+      const op = tok(i++);
+      const right = level(n + 1);
+      if (right === null) return null;
+      if (FASM_OP[op] !== op) converted = true;
+      left = `(${left} ${FASM_OP[op]} ${right})`;
+    }
+    return left;
+  };
+  const text = level(0);
+  return text === null ? null : { text, end: i, converted };
+}
+
+const KEYWORDS = new Set(['byte', 'word', 'dword', 'qword', 'short', 'near', 'far', 'ptr', 'dup']);
+const OPERATOR_TOKENS = new Set(['|', '^', '&', '<<', '>>', '+', '-', '*', '/', '//', '%']);
+const NOT_START = new Set([',', '[', ']', '{', '}', ':', '=']);
+
+/** Converts NASM-only operators in the expressions of one (already translated) line; the rest stays as written. */
+export function convertOperators(code) {
+  if (!NEEDS.test(code.replace(/'[^']*'|"[^"]*"/g, ''))) return code;
+  const toks = tokenize(code);
+  const edits = []; // [from, to, text]
+  let depth = 0;
+  for (let i = 0; i < toks.length;) {
+    const t = toks[i].t;
+    if (t === '[') depth++;
+    if (t === ']') depth--;
+    // an operand expression starts here? (not inside a memory operand: FASM addressing stays as written; a word
+    // followed by another operand word is a label, mnemonic or directive)
+    const word = /^[A-Za-z_.$@?#][\w.$@?#]*$/.test(t);
+    const nextIsOperand = i + 1 < toks.length && !OPERATOR_TOKENS.has(toks[i + 1].t) && toks[i + 1].t !== ',' && toks[i + 1].t !== ')';
+    if (depth === 0 && !NOT_START.has(t) && !KEYWORDS.has(t.toLowerCase()) && !(word && nextIsOperand)) {
+      const e = parseExpr(toks, i);
+      if (e && e.end > i) {
+        if (e.converted) {
+          let text = e.text;
+          if (/^\(.*\)$/.test(text) && balanced(text.slice(1, -1))) text = text.slice(1, -1); // the operand as a whole needs no parentheses
+          edits.push([toks[i].at, toks[e.end - 1].end, text]);
+        }
+        i = e.end;
+        continue;
+      }
+    }
+    i++;
+  }
+  let res = code;
+  for (const [from, to, text] of edits.reverse()) res = res.slice(0, from) + text + res.slice(to);
+  return res;
+}
+const balanced = (s) => { let d = 0; for (const c of s) { if (c === '(') d++; else if (c === ')' && --d < 0) return false; } return d === 0; };
+
+/**
+ * NASM source text -> FASM source text (used to offer the built-in examples and snippets in both dialects, and when
+ * the user switches the syntax). Comments stay on their lines; operators and macro parameters are converted.
+ */
 export function nasmToFasm(text) {
-  return translateNasm(text.replace(/\n$/, '').split('\n')).join('\n') + (text.endsWith('\n') ? '\n' : '');
+  const lines = text.replace(/\n$/, '').split('\n');
+  const out = translateNasm(lines, { readableParams: true }).map((code, i) => {
+    const raw = lines[i];
+    const codePart = stripComment(raw);
+    const comment = raw.slice(codePart.length);
+    const conv = convertOperators(code).replace(/\s+$/, '');
+    if (!comment) return conv;
+    if (!conv.trim()) return codePart + comment;                 // a comment-only line keeps its indentation
+    return (conv.length < codePart.length ? conv.padEnd(codePart.length) : conv + ' ') + comment;
+  });
+  return out.join('\n') + (text.endsWith('\n') ? '\n' : '');
 }

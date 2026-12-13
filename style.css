@@ -120,3 +120,20 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 #fs-list .fs, #fs-list .fd { color: var(--dim); white-space: nowrap; }
 #fs-list .empty { padding: 10px; color: var(--dim); font-size: 13px; }
 #fs-preview { margin: 0; max-height: 40vh; overflow: auto; background: #000; border-radius: 6px; padding: 8px; font: 12px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* help */
+#help { width: min(900px, calc(100vw - 16px)); height: min(90vh, 1000px); max-width: none; max-height: none; padding: 0; border: 1px solid var(--bg3); border-radius: 10px; background: var(--bg); color: var(--fg); display: none; flex-direction: column; }
+#help[open] { display: flex; }
+#help::backdrop { background: rgba(0, 0, 0, .55); }
+.help-bar { display: flex; gap: 6px; align-items: center; padding: 8px; background: var(--bg2); border-bottom: 1px solid var(--bg3); }
+.help-body { flex: 1; overflow: auto; padding: 4px 18px 24px; line-height: 1.5; }
+.help-body h1 { font-size: 22px; } .help-body h2 { font-size: 18px; margin-top: 28px; } .help-body h3 { font-size: 15px; }
+.help-body a { color: var(--accent); }
+.help-body code { background: var(--bg3); padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+.help-body pre { background: var(--bg2); padding: 10px; border-radius: 6px; overflow-x: auto; }
+.help-body pre code { background: none; padding: 0; }
+.help-body .tbl { overflow-x: auto; }
+.help-body table { border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+.help-body th, .help-body td { border: 1px solid var(--bg3); padding: 4px 8px; text-align: left; vertical-align: top; }
+.help-body th { background: var(--bg2); }
+.help-body tr.found td, .help-body .found { background: rgba(92, 200, 255, .2); }

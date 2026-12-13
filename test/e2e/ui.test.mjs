@@ -110,12 +110,15 @@ describe('UI (browser)', { skip: skipReason }, () => {
       it('reveals the current line again when paused', async () => {
         await page.click('#btn-pause');
         await page.waitForFunction(() => document.querySelector('#status').textContent === 'Paused');
-        // the editor scrolls to the current line (possibly a frame after the status changes)
-        const revealed = () => window.__pocketasm.editor.current < 20 || document.querySelector('.ed-scroll').scrollTop > 0;
-        await page.waitForFunction(revealed, null, { timeout: 2000 }).catch(() => {});
-        const line = await app(page, (p) => p.editor.current);
-        const top = await page.evaluate(() => document.querySelector('.ed-scroll').scrollTop);
-        assert.ok(top > 0 || line < 20, `line ${line}, scrollTop ${top}`);
+        // the current line is in view (the editor scrolls only when it isn't; possibly a frame after the status changes)
+        const visible = () => {
+          const ed = window.__pocketasm.editor, sc = document.querySelector('.ed-scroll');
+          const lh = ed.lineHeight(), y = (ed.current - 1) * lh;
+          return ed.current === 0 || (y >= sc.scrollTop && y + lh <= sc.scrollTop + sc.clientHeight);
+        };
+        await page.waitForFunction(visible, null, { timeout: 2000 }).catch(() => {});
+        const state = await page.evaluate(() => ({ line: window.__pocketasm.editor.current, top: document.querySelector('.ed-scroll').scrollTop }));
+        assert.ok(await page.evaluate(visible), `line ${state.line}, scrollTop ${state.top}`);
       });
 
       it('applies speed changes to a running program', async () => {
@@ -191,6 +194,33 @@ describe('UI (browser)', { skip: skipReason }, () => {
       });
     });
 
+    describe('help', () => {
+      it('opens the contents with the ? button and follows links', async () => {
+        await page.click('#btn-help');
+        await page.waitForFunction(() => document.querySelector('#help').open && /PocketASM documentation/.test(document.querySelector('#help-body').textContent));
+        await page.click('#help-body a[href="debugger.md"]');
+        await page.waitForFunction(() => /Breakpoints/.test(document.querySelector('#help-body h2')?.textContent || ''));
+        await page.click('#help-close');
+        assert.ok(!(await page.evaluate(() => document.querySelector('#help').open)));
+      });
+
+      it('shows the INT 21h function under the cursor on F1', async () => {
+        await setSource(page, 'org 100h\n        mov dx, msg\n        mov ah, 09h\n        int 21h\n        ret\nmsg db "hi$"\n');
+        await page.evaluate(() => { const ta = window.__pocketasm.editor.ta; const i = ta.value.indexOf('int 21h'); ta.focus(); ta.setSelectionRange(i, i); });
+        await page.keyboard.press('F1');
+        await page.waitForFunction(() => document.querySelector('#help-body tr.found'));
+        assert.match(await page.textContent('#help-body tr.found'), /write a string/);
+        await page.keyboard.press('Escape');
+      });
+
+      it('shows the instruction under the cursor on F1', async () => {
+        await page.evaluate(() => { const ta = window.__pocketasm.editor.ta; const i = ta.value.indexOf('ret'); ta.focus(); ta.setSelectionRange(i, i); });
+        await page.keyboard.press('F1');
+        await page.waitForFunction(() => /subroutines/.test(document.querySelector('#help-body tr.found')?.textContent || ''));
+        await page.keyboard.press('Escape');
+      });
+    });
+
     describe('accessibility', () => {
       it('hides button symbols from screen readers and gives the buttons text labels', async () => {
         assert.equal(await page.locator('#btn-pause [aria-hidden=true], #btn-reset [aria-hidden=true], #btn-run [aria-hidden=true]').count(), 3);
@@ -202,6 +232,21 @@ describe('UI (browser)', { skip: skipReason }, () => {
     });
 
     describe('snippets and templates', () => {
+      it('shows and inserts the snippets in FASM syntax in FASM mode (macro parameters named, comments kept)', async () => {
+        page.once('dialog', (d) => d.dismiss()); // don't convert the current program
+        await page.selectOption('#syntax', 'fasm');
+        await page.click('[data-tab=snippets]');
+        await page.fill('#snipsearch', 'setdac');
+        await page.waitForFunction(() => /macro setdac index, r, g, b/.test(document.querySelector('#sniplist').textContent));
+        await setSource(page, '');
+        await page.click('#sniplist li:has-text("setdac")');
+        const code = await app(page, (p) => p.editor.value);
+        assert.match(code, /macro setdac index, r, g, b \{\s*; index, r, g, b/);
+        assert.doesNotMatch(code, /%macro|%1/);
+        await page.selectOption('#syntax', 'nasm'); // (no question when switching to NASM)
+        await page.evaluate(() => { const i = document.querySelector('#snipsearch'); i.value = ''; i.dispatchEvent(new Event('input')); });
+      });
+
       const insertSkeleton = async () => {
         await page.click('[data-tab=snippets]');
         await page.locator('#sniplist li', { hasText: 'COM program skeleton' }).click();
