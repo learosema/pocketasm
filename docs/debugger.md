@@ -1,0 +1,51 @@
+# Debugger
+
+The Run tab is also the debugger: the registers, flags, stack and memory are always visible, and update while the
+program runs.
+
+## Breakpoints
+
+Tap a line number in the editor (or press **F2** on the cursor line) to set or remove a breakpoint. The program stops
+before that line's instruction. An `int3` instruction in the code stops it too. Breakpoints are remembered with the
+program.
+
+## Running and stepping
+
+| Button | Key | What it does |
+|--------|-----|--------------|
+| ▶ / ⏸ | F9 | run (continue) / pause |
+| Step | F7 (or F11) | execute one instruction; goes into calls and interrupts |
+| Over | F8 (or F10) | execute one instruction; a `call` or `int` runs until it returns |
+| ↺ | Ctrl+F2 | restart the program (load it again) |
+| ▶ Run (header) | Ctrl+Enter | assemble, load and run from the start |
+
+When the program stops, the editor scrolls to the current line, which is highlighted. On a phone, the Run tab shows the
+lines around it.
+
+A hardware interrupt (the timer, a key) that arrives during a step runs completely and invisibly, so a step doesn't
+land in the BIOS. A step on `hlt` waits for the next interrupt.
+
+## What you see
+
+- **Registers:** `eax` … `edi`, `eip` and the segment registers in hex; values that changed since the last stop are
+  highlighted.
+- **Flags:** O D I T S Z A P C (1 = set) and the whole FLAGS register.
+- **Stack:** the words at `SS:SP` and above (`>` marks the top).
+- **Memory:** 128 bytes in hex and ASCII. Type an address: `cs:100`, `ds:0`, `a000:0`, `es:di`, `1234:5678`, or a
+  register like `si` (with DS). It starts at the program's entry point. The bytes of the current instruction are
+  highlighted.
+
+## Speed and Slow-mo
+
+The speed list changes how fast the emulated CPU runs; *Slow-mo* runs the whole machine 20 times slower (including the
+timer and the video), so you can watch a program work. See [Getting started](getting-started.md#speed).
+
+## Status messages
+
+| Message | Meaning |
+|---------|---------|
+| Paused at CS:IP | stopped at a breakpoint or by pausing |
+| Waiting for a key… | the program waits for keyboard input: click the screen and type |
+| Program terminated … | the program ended (`ret`, `int 20h`, INT 21h/4Ch) |
+| CPU halted (HLT) | `hlt` with interrupts disabled: nothing can wake the CPU |
+| Invalid or unsupported opcode … | the CPU met an instruction it doesn't know (e.g. code ran into data) |

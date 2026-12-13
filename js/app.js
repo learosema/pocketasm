@@ -1,6 +1,7 @@
 // app.js - PocketASM user interface
 
-import { assemble } from './asm.js';
+import { assemble, MNEMONICS } from './asm.js';
+import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
 import { CP437 } from './cp437.js';
@@ -90,6 +91,7 @@ $('syntax').addEventListener('change', () => {
     store.set('src', editor.value);
   }
   syntax = next; store.set('syntax', syntax);
+  renderSnippets();
   stopRun(); loaded = false; editor.setCurrent(0);
   doAssemble(false);
 });
@@ -453,6 +455,14 @@ function resetProgram() { $('btn-reset').click(); }
 function toggleRun() { $('btn-pause').click(); }
 const DEBUG_KEYS = new Map([['F7', stepInto], ['F11', stepInto], ['F8', stepOver], ['F10', stepOver], ['F9', toggleRun], ['F2', toggleBreakpointAtCursor]]);
 document.addEventListener('keydown', (e) => {
+  // F1: help (context-sensitive in the editor); a running program gets F1 while the screen has the focus
+  if (e.key === 'F1' && !(running && document.activeElement === canvas)) {
+    e.preventDefault();
+    const inEditor = document.activeElement === editor.ta;
+    const lines = editor.value.split('\n'), n = editor.cursorLine();
+    openHelp(inEditor ? helpTopic(lines[n - 1] || '', lines.slice(Math.max(0, n - 16), n - 1), MNEMONICS) : { page: 'index.md' });
+    return;
+  }
   if (e.key === 'F2' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); resetProgram(); return; }
   const action = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && DEBUG_KEYS.get(e.key);
   if (action) { e.preventDefault(); action(); return; }
@@ -583,15 +593,16 @@ function renderSnippets() {
   ul.textContent = '';
   const all = [...userSnippets.map((s) => ({ ...s, user: true })), ...BUILTIN_SNIPPETS];
   for (const s of all) {
-    if (q && !(s.name + ' ' + (s.tags || '')).toLowerCase().includes(q) && !s.code.toLowerCase().includes(q)) continue;
+    const code = snippetCode(s);
+    if (q && !(s.name + ' ' + (s.tags || '')).toLowerCase().includes(q) && !code.toLowerCase().includes(q)) continue;
     const li = document.createElement('li');
     const nm = document.createElement('div');
     nm.className = 'nm';
     nm.innerHTML = '<span></span><small></small>';
     nm.firstChild.textContent = s.name;
-    nm.lastChild.textContent = (s.user ? 'yours · ' : '') + s.code.split('\n').find((l) => l.trim()) ?.trim().slice(0, 60);
+    nm.lastChild.textContent = (s.user ? 'yours · ' : '') + code.split('\n').find((l) => l.trim())?.trim().slice(0, 60);
     li.append(nm);
-    li.addEventListener('click', () => { editor.insertSnippet(snippetText(s.user ? s.code : dialect(s.code), editor.value)); showTab('code'); status(`Inserted “${s.name}”`); });
+    li.addEventListener('click', () => { editor.insertSnippet(snippetText(code, editor.value)); showTab('code'); status(`Inserted “${s.name}”`); });
     if (s.user) {
       const d = document.createElement('button');
       d.className = 'del'; iconLabel(d, '✕', `Delete snippet “${s.name}”`); d.title = 'Delete snippet';
@@ -606,6 +617,14 @@ function renderSnippets() {
   if (!ul.children.length) ul.innerHTML = '<li>No snippets found.</li>';
 }
 $('snipsearch').addEventListener('input', renderSnippets);
+/**
+ * A snippet's code in the selected syntax. Built-in snippets are NASM and converted for FASM mode; your own snippets
+ * remember the syntax they were saved in (NASM ones are converted in FASM mode; there is no FASM -> NASM conversion).
+ */
+function snippetCode(s) {
+  if (!s.user) return dialect(s.code);
+  return s.syntax === 'nasm' && syntax === 'fasm' ? nasmToFasm(s.code) : s.code;
+}
 $('btn-snip-save').addEventListener('click', () => {
   const ta = editor.ta;
   const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
@@ -613,7 +632,7 @@ $('btn-snip-save').addEventListener('click', () => {
   if (!code.trim()) return;
   const name = prompt(sel.trim() ? 'Name for the selected code:' : 'No selection — save the whole program as a snippet. Name:');
   if (!name) return;
-  userSnippets.unshift({ id: newSnippetId(), name: name.trim(), tags: '', code: code.replace(/\n+$/, '') + '\n' });
+  userSnippets.unshift({ id: newSnippetId(), name: name.trim(), tags: '', code: code.replace(/\n+$/, '') + '\n', syntax });
   saveUserSnippets(userSnippets);
   renderSnippets();
 });
@@ -626,11 +645,47 @@ $('snipfile').addEventListener('change', async (e) => {
     const list = JSON.parse(await f.text());
     if (!Array.isArray(list)) throw new Error('not a list');
     let n = 0;
-    for (const s of list) if (s && typeof s.name === 'string' && typeof s.code === 'string') { userSnippets.push({ id: newSnippetId(), name: s.name, tags: s.tags || '', code: s.code }); n++; }
+    for (const s of list) if (s && typeof s.name === 'string' && typeof s.code === 'string') { userSnippets.push({ id: newSnippetId(), name: s.name, tags: s.tags || '', code: s.code, ...(s.syntax === 'nasm' || s.syntax === 'fasm' ? { syntax: s.syntax } : {}) }); n++; }
     saveUserSnippets(userSnippets); renderSnippets(); status(`Imported ${n} snippet${n === 1 ? '' : 's'}`, 'ok');
   } catch (err) { status('Import failed: ' + err.message, 'err'); }
 });
 renderSnippets();
+
+/* ------------------------------------------------------------------ help */
+
+const helpCache = new Map();
+let helpPage = 'index.md';
+for (const [file, title] of HELP_PAGES) { const o = document.createElement('option'); o.value = file; o.textContent = title; $('help-page').append(o); }
+
+/** Opens a help page; topic: { page, section?, key?, anchor? } (see help.js). */
+async function openHelp(topic = { page: 'index.md' }) {
+  const page = HELP_PAGES.some(([f]) => f === topic.page) ? topic.page : 'index.md';
+  let md = helpCache.get(page);
+  if (!md) {
+    try { const r = await fetch('docs/' + page); md = r.ok ? await r.text() : '# Not found'; } catch { md = '# The help isn\'t available offline yet\n\nOpen PocketASM once while online.'; }
+    helpCache.set(page, md);
+  }
+  helpPage = page;
+  const body = $('help-body');
+  body.innerHTML = renderMarkdown(md);
+  $('help-page').value = page;
+  if (!$('help').open) $('help').showModal();
+  let target = null;
+  if (topic.key) target = [...body.querySelectorAll('tr[data-keys]')].find((r) => (!topic.section || r.dataset.section.startsWith(topic.section)) && r.dataset.keys.split(' ').includes(topic.key));
+  if (!target && topic.anchor) target = body.querySelector(`[id="${CSS.escape(topic.anchor)}"]`);
+  if (!target && topic.section) target = body.querySelector(`h1[id^="${topic.section}"], h2[id^="${topic.section}"], h3[id^="${topic.section}"]`);
+  if (target) { target.classList.add('found'); target.scrollIntoView({ block: 'center' }); } else body.scrollTop = 0;
+}
+$('btn-help').addEventListener('click', () => openHelp({ page: helpPage }));
+$('help-close').addEventListener('click', () => $('help').close());
+$('help-page').addEventListener('change', () => openHelp({ page: $('help-page').value }));
+$('help-body').addEventListener('click', (e) => {
+  const a = e.target.closest('a[href]');
+  if (!a || /^https?:/.test(a.getAttribute('href'))) return;
+  e.preventDefault();
+  const [file, anchor] = a.getAttribute('href').split('#');
+  openHelp({ page: file || helpPage, anchor });
+});
 
 /* ------------------------------------------------------------------ files (DOS drives) */
 
@@ -795,4 +850,4 @@ showTab('code');
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => { /* offline support is optional */ });
 }
-window.__pocketasm = { machine, editor, midi, get result() { return result; }, runFresh, stepInto, stepOver };
+window.__pocketasm = { machine, editor, midi, openHelp, get result() { return result; }, runFresh, stepInto, stepOver };

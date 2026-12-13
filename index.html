@@ -17,6 +17,7 @@
 <header>
   <h1>Pocket<span>ASM</span></h1>
   <div id="status" role="status" aria-live="polite">Ready</div>
+  <button id="btn-help" title="Help (F1)"><span aria-hidden="true">?</span><span class="visually-hidden">Help</span></button>
   <button id="btn-run" class="primary" title="Assemble and run (Ctrl+Enter)"><span aria-hidden="true">▶</span> Run</button>
 </header>
 
@@ -135,6 +136,15 @@
   </section>
 
 </main>
+
+<dialog id="help" aria-label="Help">
+  <div class="help-bar">
+    <select id="help-page" aria-label="Help page"></select>
+    <span class="grow"></span>
+    <button id="help-close" title="Close (Esc)"><span aria-hidden="true">✕</span><span class="visually-hidden">Close help</span></button>
+  </div>
+  <div id="help-body" class="help-body"></div>
+</dialog>
 
 <script type="module" src="js/app.js"></script>
 </body>

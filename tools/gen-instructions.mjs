@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+// gen-instructions.mjs - writes docs/instructions.md from the assembler's mnemonic table (js/asm.js), so the list of
+// supported instructions can't get out of date:  npm run docs:instructions
+// test/docs.test.mjs checks that the committed file is up to date.
+
+import { writeFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { MNEMONICS } from '../js/asm.js';
+
+// [group, [[names..., description], ...]]; names not listed here end up under "Other"
+const GROUPS = [
+  ['Moving data', [
+    [['mov'], 'copy a register, memory, immediate or segment register'],
+    [['movzx', 'movsx'], 'copy with zero / sign extension (386)'],
+    [['xchg'], 'exchange two operands'],
+    [['push', 'pop'], 'stack (also segment registers, immediates, memory)'],
+    [['pusha', 'popa', 'pushad', 'popad'], 'all general registers (16 / 32 bit)'],
+    [['lea'], 'load the effective address'],
+    [['lds', 'les', 'lss', 'lfs', 'lgs'], 'load a far pointer into a segment register and a register'],
+    [['xlat', 'xlatb'], 'al = [ds:bx + al]'],
+    [['cbw', 'cwd', 'cwde', 'cdq'], 'sign-extend al / ax / eax'],
+    [['bswap'], 'reverse the bytes of a 32-bit register (486)'],
+    [['in', 'out'], 'I/O ports (immediate port or dx)'],
+  ]],
+  ['Arithmetic', [
+    [['add', 'adc', 'sub', 'sbb', 'cmp'], 'add / subtract (with carry), compare'],
+    [['inc', 'dec', 'neg'], 'increment, decrement, negate'],
+    [['mul', 'imul'], 'unsigned / signed multiply (imul also with 2 and 3 operands)'],
+    [['div', 'idiv'], 'unsigned / signed divide (divide error: INT 0)'],
+  ]],
+  ['Logic and bits', [
+    [['and', 'or', 'xor', 'not', 'test'], 'bitwise operations, test = and without storing'],
+    [['shl', 'sal', 'shr', 'sar'], 'shifts by 1, cl or an immediate'],
+    [['rol', 'ror', 'rcl', 'rcr'], 'rotations (rcl/rcr through the carry)'],
+    [['shld', 'shrd'], 'double-precision shifts (386)'],
+    [['bt', 'bts', 'btr', 'btc'], 'test (and set / reset / complement) a bit (386)'],
+    [['bsf', 'bsr'], 'scan for the lowest / highest set bit (386)'],
+  ]],
+  ['Jumps, calls, loops', [
+    [['jmp'], 'jump: short, near, far, indirect'],
+    [['call', 'ret', 'retn', 'retf'], 'subroutines (near and far, ret n removes arguments)'],
+    [['jcc'], 'conditional jump (short and near): see the condition codes below'],
+    [['loop', 'loope', 'loopz', 'loopne', 'loopnz'], 'decrement cx, jump while not zero (and ZF set / clear)'],
+    [['jcxz', 'jecxz'], 'jump if cx / ecx is zero'],
+    [['enter', 'leave'], 'stack frames'],
+    [['int', 'int3', 'into', 'iret', 'iretw', 'iretd'], 'software interrupts and return from interrupt'],
+  ]],
+  ['Strings', [
+    [['movsb', 'movsw', 'movsd', 'movs'], 'copy [ds:si] to [es:di]'],
+    [['cmpsb', 'cmpsw', 'cmpsd', 'cmps'], 'compare [ds:si] with [es:di]'],
+    [['stosb', 'stosw', 'stosd', 'stos'], 'store al / ax / eax at [es:di]'],
+    [['lodsb', 'lodsw', 'lodsd', 'lods'], 'load from [ds:si]'],
+    [['scasb', 'scasw', 'scasd', 'scas'], 'compare al / ax / eax with [es:di]'],
+    [['insb', 'insw', 'insd', 'ins', 'outsb', 'outsw', 'outsd', 'outs'], 'string I/O through port dx'],
+    [['rep', 'repe', 'repz', 'repne', 'repnz'], 'repeat cx times (and while equal / not equal)'],
+  ]],
+  ['Flags and conditions', [
+    [['clc', 'stc', 'cmc'], 'clear / set / complement the carry flag'],
+    [['cli', 'sti'], 'disable / enable interrupts'],
+    [['cld', 'std'], 'string direction: up / down'],
+    [['pushf', 'popf', 'pushfd', 'popfd'], 'flags on the stack'],
+    [['lahf', 'sahf'], 'flags to / from ah'],
+    [['setcc'], 'set a byte to 0 or 1 by a condition (386)'],
+    [['cmovcc'], 'conditional move (Pentium Pro)'],
+    [['salc'], 'al = 0 or FFh by the carry (undocumented)'],
+  ]],
+  ['BCD', [
+    [['daa', 'das', 'aaa', 'aas', 'aam', 'aad'], 'decimal adjust after add / subtract / multiply / before divide'],
+  ]],
+  ['Other', [
+    [['nop'], 'no operation'],
+    [['hlt'], 'halt until the next interrupt'],
+    [['wait'], 'wait for the FPU (does nothing: there is no FPU)'],
+    [['lock'], 'lock prefix (accepted, no effect)'],
+    [['rdtsc'], 'edx:eax = instruction counter (Pentium)'],
+    [['ud2'], 'invalid opcode (the CPU stops with an error)'],
+  ]],
+];
+
+const CC = ['o', 'no', 'b', 'c', 'nae', 'ae', 'nb', 'nc', 'e', 'z', 'ne', 'nz', 'be', 'na', 'a', 'nbe', 's', 'ns', 'p', 'pe', 'np', 'po', 'l', 'nge', 'ge', 'nl', 'le', 'ng', 'g', 'nle'];
+const all = [...MNEMONICS].sort();
+const covered = new Set();
+for (const [, rows] of GROUPS) for (const [names] of rows) for (const n of names) {
+  if (n === 'jcc' || n === 'setcc' || n === 'cmovcc') { for (const c of CC) covered.add((n === 'jcc' ? 'j' : n === 'setcc' ? 'set' : 'cmov') + c); continue; }
+  covered.add(n);
+}
+const unlisted = all.filter((n) => !covered.has(n));
+if (unlisted.length) GROUPS.push(['Not described yet', [[unlisted, '']]]);
+const ccPresent = CC.filter((c) => MNEMONICS.has('j' + c));
+
+let md = `# Instructions
+
+<!-- GENERATED by tools/gen-instructions.mjs from js/asm.js: run \`npm run docs:instructions\` after changing the assembler. -->
+
+The assembler and the CPU support the 8086/80186 instruction set, the 386 registers and these additions:
+${[...MNEMONICS].length} mnemonics in all. Operand sizes: 8 and 16 bit, 32 bit with the \`eax\`… registers (the assembler adds the
+\`66h\`/\`67h\` prefixes). There is no FPU and no protected mode.
+
+`;
+for (const [group, rows] of GROUPS) {
+  md += `## ${group}\n\n| Instruction | What it does |\n|---|---|\n`;
+  for (const [names, text] of rows) {
+    const present = names.filter((n) => n === 'jcc' || n === 'setcc' || n === 'cmovcc' || MNEMONICS.has(n));
+    if (present.length) md += `| ${present.map((n) => '`' + n + '`').join(' ')} | ${text} |\n`;
+  }
+  md += '\n';
+}
+md += `## Condition codes
+
+\`jcc\`, \`setcc\` and \`cmovcc\` exist for these conditions (synonyms share a column):
+
+| Condition | Meaning | Flags |
+|---|---|---|
+| \`o\` / \`no\` | overflow / no overflow | OF = 1 / 0 |
+| \`b\` \`c\` \`nae\` / \`ae\` \`nb\` \`nc\` | below / above or equal (unsigned) | CF = 1 / 0 |
+| \`e\` \`z\` / \`ne\` \`nz\` | equal (zero) / not equal | ZF = 1 / 0 |
+| \`be\` \`na\` / \`a\` \`nbe\` | below or equal / above (unsigned) | CF or ZF / neither |
+| \`s\` / \`ns\` | sign / no sign | SF = 1 / 0 |
+| \`p\` \`pe\` / \`np\` \`po\` | parity even / odd | PF = 1 / 0 |
+| \`l\` \`nge\` / \`ge\` \`nl\` | less / greater or equal (signed) | SF ≠ OF / SF = OF |
+| \`le\` \`ng\` / \`g\` \`nle\` | less or equal / greater (signed) | ZF or SF ≠ OF / neither |
+
+All ${ccPresent.length} condition names: ${ccPresent.map((c) => '`' + c + '`').join(' ')}.
+`;
+
+export const instructionsMarkdown = md;
+export const instructionsPath = fileURLToPath(new URL('../docs/instructions.md', import.meta.url));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) writeFileSync(instructionsPath, md);
