@@ -87,12 +87,13 @@ export function translateNasm(lines, { readableParams = false } = {}) {
     // name equ expr  ->  name = expr  (NASM's equ is a numeric constant)
     if ((m = new RegExp(`^(${IDENT})\\s*:?\\s+equ\\s+(.*)$`, 'i').exec(t))) { out.push(`${m[1]} = ${m[2]}`); continue; }
 
-    // [label[:]] times N db/dw/dd ...
-    if ((m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+(db|dw|dd)\\b\\s*(.*)$`, 'i').exec(t))) {
+    // [label[:]] times N db/dw/dd ... (nested times and other instructions: the assembler repeats the statement itself)
+    const nested = /\btimes\b.*\btimes\b/i.test(t);
+    if (!nested && (m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+(db|dw|dd)\\b\\s*(.*)$`, 'i').exec(t))) {
       out.push(`${m[1]}${m[3]} ${m[2]} dup (${m[4]})`);
       continue;
     }
-    if ((m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+nop\\s*$`, 'i').exec(t))) {
+    if (!nested && (m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+nop\\s*$`, 'i').exec(t))) {
       out.push(`${m[1]}db ${m[2]} dup (0x90)`);
       continue;
     }

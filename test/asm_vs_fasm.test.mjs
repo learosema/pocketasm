@@ -2,7 +2,11 @@
 // Set FASM=/path/to/fasm if fasm is not on the PATH.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { skipUnless, FASM } from './helpers.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { skipUnless, FASM, ok, hex } from './helpers.mjs';
 import { makeTool, compareLines, compareJumps, formatDiffs } from './differential.mjs';
 
 const r8 = ['al','cl','dl','bl','ah','ch','dh','bh'];
@@ -82,6 +86,16 @@ describe('assembler vs fasm (instruction variants)', { skip: skipUnless(FASM) },
     const r = compareLines(fasm, arr);
     assert.ok(r.total > arr.length * 0.9, `only ${r.total} of ${arr.length} lines compared, ${r.rejected} rejected by fasm`);
     assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'fasm'));
+  });
+
+  it('assembles times like fasm', () => {
+    const src = 'use16\norg 100h\nstart: times 3 inc ax\nx: times 2 dw 1234h\ntimes 2 rep movsb\ntimes 2 times 2 nop\ntimes 2 mov ax, 5\ntimes 40h-($-$$) db 0FFh\njmp start\n';
+    const dir = mkdtempSync(join(tmpdir(), 'times-'));
+    writeFileSync(join(dir, 't.asm'), src);
+    const res = spawnSync(FASM, [join(dir, 't.asm'), join(dir, 't.bin')], { encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const r = ok(src);
+    assert.equal(hex(r), hex({ bytes: readFileSync(join(dir, 't.bin')) }));
   });
 
   it(`picks the same jump sizes as fasm (${jumpLines.length} jumps × 4 distances)`, () => {
