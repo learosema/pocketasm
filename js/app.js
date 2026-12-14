@@ -12,6 +12,7 @@ import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
+import { openUrl, pickMain } from './openurl.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
 import { download } from './files.js';
@@ -697,33 +698,62 @@ $('ld-folder').addEventListener('click', async () => {
   try { handle = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch { return; } // cancelled
   openProject(await addFolderProject(handle));
 });
+/**
+ * A new browser project from files ({ name, data }; a .zip is unpacked, a zip of one folder: that folder is the
+ * project). A program in it (.exe, .com, .img) becomes the main file, so Run starts it.
+ */
+async function newProjectFrom(list, name = null) {
+  const files = {};
+  for (const f of list) {
+    if (/\.zip$/i.test(f.name) || (f.data[0] === 0x50 && f.data[1] === 0x4b && f.data[2] === 3 && f.data[3] === 4)) {
+      name ??= f.name.replace(/\.zip$/i, '');
+      let entries = await readZip(f.data);
+      const tops = new Set(entries.map((x) => x.path.split('/')[0]));
+      if (tops.size === 1 && entries.every((x) => x.path.includes('/'))) entries = entries.map((x) => ({ ...x, path: x.path.slice(x.path.indexOf('/') + 1) }));
+      for (const x of entries) { const p = normalize(x.path); if (p) files[p] = x.data; }
+    } else { const p = normalize(f.name); if (p) files[p] = f.data; }
+  }
+  if (!Object.keys(files).length) throw new Error('no files');
+  if (list.length === 1 && !name) name = list[0].name.replace(/\.[^.]*$/, '');
+  const main = pickMain(Object.keys(files));
+  if (main && !files[CONFIG_FILE]) files[CONFIG_FILE] = new TextEncoder().encode(JSON.stringify({ main }, null, 2) + '\n');
+  await newBrowserProject(name || 'Imported', files);
+  if (main) status(`${main} is the main file: Run starts it`, 'ok');
+}
+const readFiles = (list) => Promise.all(list.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+
 $('ld-import').addEventListener('click', () => $('ld-file').click());
 $('ld-file').addEventListener('change', async (e) => {
   const list = [...e.target.files]; e.target.value = '';
   if (!list.length) return;
-  try {
-    const files = {};
-    let name = 'Imported';
-    for (const f of list) {
-      const data = new Uint8Array(await f.arrayBuffer());
-      if (/\.zip$/i.test(f.name)) {
-        name = f.name.replace(/\.zip$/i, '');
-        let entries = await readZip(data);
-        // a zip of one folder: that folder is the project
-        const tops = new Set(entries.map((x) => x.path.split('/')[0]));
-        if (tops.size === 1 && entries.every((x) => x.path.includes('/'))) entries = entries.map((x) => ({ ...x, path: x.path.slice(x.path.indexOf('/') + 1) }));
-        for (const x of entries) { const p = normalize(x.path); if (p) files[p] = x.data; }
-      } else { files[f.name] = data; if (list.length === 1) name = f.name.replace(/\.[^.]*$/, ''); }
-    }
-    await newBrowserProject(name, files);
-  } catch (err) { status('Import failed: ' + err.message, 'err'); }
+  try { await newProjectFrom(await readFiles(list), list.length > 1 && !list.some((f) => /\.zip$/i.test(f.name)) ? 'Imported' : null); } catch (err) { status('Import failed: ' + err.message, 'err'); }
 });
+
+/** Open URL: a GitHub repository, folder or file, or any file its site lets other pages download. */
+async function openFromUrl(url) {
+  url = (url ?? prompt('Address of a GitHub repository or folder, or of a .zip, .com or .exe file:') ?? '').trim();
+  if (!url) return;
+  status('Downloading…');
+  try {
+    const got = await openUrl(url, { progress: (n, of) => status(`Downloading… ${n} of ${of} files`) });
+    const list = Object.entries(got.files).map(([name, data]) => ({ name, data }));
+    if (got.zip) list.push({ name: got.name + '.zip', data: got.zip });
+    await newProjectFrom(list, got.name);
+    if (got.skipped) status(`Opened ${got.name}; ${got.skipped} large file${got.skipped > 1 ? 's were' : ' was'} left out`, 'ok');
+  } catch (err) { status(err.message, 'err'); }
+}
+$('ld-url').addEventListener('click', () => openFromUrl());
 
 // the installed PWA can be opened with .asm files from the OS (manifest file_handlers): they're copied into the open project
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
     const handles = params.files || [];
     if (!handles.length) return;
+    // a program or a .zip ("Open with PocketASM"): a new project with it
+    if (handles.some((h) => /\.(zip|com|exe|img)$/i.test(h.name))) {
+      try { await newProjectFrom(await readFiles(await Promise.all(handles.map((h) => h.getFile())))); } catch (err) { status('Could not open it: ' + err.message, 'err'); }
+      return;
+    }
     if (!project) { const m = (await listProjects())[0]; if (!m || !(await openProject(m))) return; }
     for (const h of handles) {
       const file = await h.getFile();
@@ -734,6 +764,49 @@ if ('launchQueue' in window) {
     }
   });
 }
+
+// Android share target (manifest share_target): the service worker keeps the shared files in a cache and opens
+// ./?share-target; they become a new project.
+const SHARED_CACHE = 'pocketasm-shared';
+async function openShared() {
+  if (!new URLSearchParams(location.search).has('share-target') || !('caches' in window)) return;
+  history.replaceState(null, '', location.pathname);
+  try {
+    const cache = await caches.open(SHARED_CACHE);
+    const list = [];
+    for (const req of await cache.keys()) {
+      const res = await cache.match(req);
+      list.push({ name: decodeURIComponent(new URL(req.url).pathname.split('/').pop()), data: new Uint8Array(await res.arrayBuffer()) });
+      await cache.delete(req);
+    }
+    if (list.length) await newProjectFrom(list);
+  } catch (err) { status('Could not open the shared files: ' + err.message, 'err'); }
+}
+
+// drag and drop: files dropped on the landing screen become a new project; on an open project they're added to it
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+addEventListener('dragenter', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  if (++dragDepth === 1) {
+    $('dropzone').hidden = false;
+    $('dropzone-text').textContent = project && $('landing').hidden ? `Drop to add the files to ${project.name}` : 'Drop to open the files as a new project';
+  }
+});
+addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('dropzone').hidden = true; } });
+addEventListener('drop', async (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0; $('dropzone').hidden = true;
+  const list = [...e.dataTransfer.files];
+  if (!list.length) return;
+  try {
+    if (project && $('landing').hidden) { await explorer.upload(list); status(`Added ${list.length} file${list.length > 1 ? 's' : ''} to ${project.name}`, 'ok'); }
+    else await newProjectFrom(await readFiles(list));
+  } catch (err) { status('Could not open the files: ' + err.message, 'err'); }
+});
 
 // the project is saved shortly after each change; also flush when the app goes to the background or closes
 const flushAll = () => { commitEditor(); saveSession(); project?.flush(); };
@@ -1631,6 +1704,7 @@ menuBar($('menubar'), [
     { label: 'New project…', action: () => $('ld-new').click() },
     ...('showDirectoryPicker' in window ? [{ label: 'Open folder…', action: () => $('ld-folder').click() }] : []),
     { label: 'Import…', action: () => $('ld-import').click() },
+    { label: 'Open URL…', action: () => openFromUrl() },
     '-',
     { label: 'All projects…', action: () => showLanding() },
     { label: 'Rename project…', action: () => landingActions.rename(project.meta), disabled: noProject() },
@@ -1714,7 +1788,7 @@ async function startup() {
   if (meta && !(await needsPermission(meta))) { if (await openProject(meta, { ask: false })) return; }
   await showLanding();
 }
-startup().finally(() => { started = true; });
+startup().then(openShared).finally(() => { started = true; });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => { /* offline support is optional */ });
 }
