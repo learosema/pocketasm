@@ -168,13 +168,8 @@ bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
   for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(seg);
   cpu.ip = org;
   if (org == 0x100) {
-    // PSP: INT 20h at offset 0, empty command line, return address 0000 on the stack
-    mem[seg << 4] = 0xcd; mem[(seg << 4) + 1] = 0x20;
-    mem[(seg << 4) + 0x80] = 0; mem[(seg << 4) + 0x81] = 0x0d;
-    // environment (PSP:2Ch) at 0F00:0000 with the Sound Blaster settings, then the program's path
-    static const char env[] = "BLASTER=A220 I7 D1 T3\0COMSPEC=C:\\COMMAND.COM\0\0\1\0C:\\PROGRAM.COM";
-    std::memcpy(mem + 0xf000, env, sizeof env);
-    wr16((seg << 4) + 0x2c, 0x0f00);
+    setupPsp(seg, false);
+    // return address 0000 on the stack (a COM program can end with ret: PSP:0000 holds INT 20h)
     cpu.r[4] = 0xfffe;
     mem[(seg << 4) + 0xfffe] = 0; mem[(seg << 4) + 0xffff] = 0;
   } else {
@@ -184,6 +179,51 @@ bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
   cpu.fl = 0x202;
   loadBase = base;
   loadSeg = seg;
+  return true;
+}
+
+/** PSP at seg:0: INT 20h at offset 0, the top of memory, an empty command line, the environment (PSP:2Ch). */
+void Machine::setupPsp(uint32_t seg, bool exe) {
+  const uint32_t psp = seg << 4;
+  mem[psp] = 0xcd; mem[psp + 1] = 0x20;
+  wr16(psp + 2, 0xa000); // first segment after the program's memory: all of conventional memory is its own
+  mem[psp + 0x80] = 0; mem[psp + 0x81] = 0x0d;
+  // environment at 0F00:0000 with the Sound Blaster settings, then the program's path
+  static const char envCom[] = "BLASTER=A220 I7 D1 T3\0COMSPEC=C:\\COMMAND.COM\0\0\1\0C:\\PROGRAM.COM";
+  static const char envExe[] = "BLASTER=A220 I7 D1 T3\0COMSPEC=C:\\COMMAND.COM\0\0\1\0C:\\PROGRAM.EXE";
+  std::memcpy(mem + 0xf000, exe ? envExe : envCom, sizeof envCom);
+  wr16(psp + 0x2c, 0x0f00);
+}
+
+/**
+ * Load an .exe (MZ) file like DOS: the PSP at 1000:0000, the image right after it (1010:0000), the relocations
+ * get the image's segment added, CS:IP and SS:SP from the header, DS = ES = the PSP.
+ */
+bool Machine::loadExe(const uint8_t *b, uint32_t len) {
+  auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
+  if (len < 0x1c || b[0] != 'M' || b[1] != 'Z') return false;
+  const uint32_t hdr = w(8) * 16, pages = w(4), last = w(2), nrel = w(6), relAt = w(0x18);
+  uint32_t size = pages * 512 - (last ? 512 - last : 0); // the file's size by the header
+  if (size > len) size = len;
+  if (hdr > size || relAt + nrel * 4 > len) return false;
+  const uint32_t image = size - hdr;
+  reset();
+  const uint32_t psp = 0x1000, seg = psp + 0x10;
+  const uint32_t need = (image + 15) / 16 + w(0x0a); // image + minimum extra memory, in paragraphs
+  if (seg + need > 0xa000) return false;
+  std::memcpy(mem + (seg << 4), b + hdr, image);
+  for (uint32_t i = 0; i < nrel; i++) {
+    const uint32_t at = ((seg + w(relAt + 4 * i + 2)) << 4) + w(relAt + 4 * i);
+    if (at + 1 >= MEM_SIZE) return false;
+    wr16(at, ((mem[at] | (mem[at + 1] << 8)) + seg) & 0xffff);
+  }
+  setupPsp(psp, true);
+  for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(psp);
+  cpu.s[CS] = uint16_t(seg + w(0x16)); cpu.ip = w(0x14);
+  cpu.s[SS] = uint16_t(seg + w(0x0e)); cpu.r[4] = w(0x10);
+  cpu.fl = 0x202;
+  loadBase = seg << 4;
+  loadSeg = psp;
   return true;
 }
 

@@ -23,7 +23,7 @@ const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolut
  * Option `readableParams`: name macro parameters after the %macro line's comment ("%macro setdac 4 ; index, r, g, b")
  * instead of _p1, _p2 ... (used when showing the code to the user).
  */
-export function translateNasm(lines, { readableParams = false } = {}) {
+export function translateNasm(lines, { readableParams = false, mz = false } = {}) {
   const out = [];
   let macro = null; // { name, params: [names for %1, %2, ...] }
 
@@ -76,6 +76,11 @@ export function translateNasm(lines, { readableParams = false } = {}) {
       continue;
     }
 
+    // MZ (.exe, like NASM -f obj): `segment name [attributes]`; the combine type `stack` makes it the stack segment
+    if (mz && (m = /^(?:segment|section)\s+([A-Za-z_.@?$][\w.@$?#~]*)(.*)$/i.exec(t))) {
+      out.push(`segment ${m[1]}${/\bstack\b/i.test(m[2]) ? ' stack' : ''}`);
+      continue;
+    }
     if (IGNORED.test(s)) { out.push(''); continue; }
     if (/^bits\s+16\b/i.test(t)) { out.push('use16'); continue; }
     if (/^bits\s+32\b/i.test(t)) { out.push('use32'); continue; }

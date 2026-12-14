@@ -223,6 +223,11 @@
           <label><input type="radio" name="syntax" value="nasm"> NASM</label>
           <label><input type="radio" name="syntax" value="fasm"> FASM</label>
         </div>
+        <label for="set-format" id="set-format-label">Output format</label>
+        <div id="set-format-row"><select id="set-format" title="NASM: a flat binary (.COM) or an .exe with segments (like nasm -f obj and a linker)">
+          <option value="">Flat binary (.COM)</option>
+          <option value="mz">EXE (MZ): segment, ..start, seg</option>
+        </select></div>
         <label for="set-args">Command line</label>
         <input id="set-args" name="set-args" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Arguments for the program (in the PSP at 80h)">
         <label for="set-stdin">Standard input</label>

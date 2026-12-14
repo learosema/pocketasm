@@ -133,6 +133,9 @@ function evalExpr(text, ctx) {
   const apply = (op, l, r) => {
     const undef = l.undef || r.undef;
     const a = l.v, b = r.v;
+    // segment values (MZ): `reloc` counts how often a load segment is added; only + and - can carry it
+    const reloc = op === '+' ? (l.reloc || 0) + (r.reloc || 0) : op === '-' ? (l.reloc || 0) - (r.reloc || 0) : 0;
+    if ((l.reloc || r.reloc) && op !== '+' && op !== '-') err('a segment value can only be added to or subtracted from');
     let v;
     switch (op) {
       case '+': v = a + b; break;
@@ -147,16 +150,18 @@ function evalExpr(text, ctx) {
       case 'shr': case '>>': v = Math.floor(a / 2 ** b); break;
       default: err('bad operator ' + op);
     }
-    return { v, undef };
+    return reloc ? { v, undef, reloc } : { v, undef };
   };
 
   const unary = () => {
     const t = toks[pos];
     if (!t) err('unexpected end of expression');
     const op = opName(t);
-    if (op === '-') { pos++; const r = unary(); return { v: -r.v, undef: r.undef }; }
+    if (op === '-') { pos++; const r = unary(); return r.reloc ? { v: -r.v, undef: r.undef, reloc: -r.reloc } : { v: -r.v, undef: r.undef }; }
     if (op === '+') { pos++; return unary(); }
-    if (op === 'not' || op === '~') { pos++; const r = unary(); return { v: -r.v - 1, undef: r.undef }; }
+    if (op === 'not' || op === '~') { pos++; const r = unary(); if (r.reloc) err('a segment value can only be added to or subtracted from'); return { v: -r.v - 1, undef: r.undef }; }
+    // NASM: `seg label` is the (relocatable) segment of a label
+    if (ctx.nasm && t.t === 'i' && t.v.toLowerCase() === 'seg' && toks[pos + 1]?.t === 'i') { pos += 2; return ctx.segOf(toks[pos - 1].v); }
     if (t.t === 'o' && t.v === '(') {
       pos++;
       const r = bin(0);
@@ -291,6 +296,7 @@ export function expandIncludes(src, opts = {}) {
 class Assembler {
   run(src, opts = {}) {
     this.nasm = opts.syntax === 'nasm';
+    this.format = opts.format === 'mz' ? 'mz' : null; // NASM: pasm.json "files"; FASM: `format MZ` (or the same setting)
     fasmPrefixOrder = !this.nasm;
     const inc = expandIncludes(src, opts);
     this.rawLines = inc.lines;
@@ -317,6 +323,12 @@ class Assembler {
       this.pending = new Map();
       this.pc = 0;
       this.org = null;
+      // MZ (.exe): segments (linear base in the image, paragraph aligned), relocations, entry, stack, heap
+      this.mz = this.format === 'mz' ? { entry: null, stack: null, heap: null } : null;
+      this.prevSegs = this.segs || []; // forward references (`seg label` further down) use the previous pass's layout
+      this.segs = [{ name: null, base: 0, size: 0, stack: false }];
+      this.segIdx = 0;
+      this.relocs = [];
       this.lastGlobal = '';
       this.seq = 0;
       this.curLine = 0;
@@ -330,8 +342,14 @@ class Assembler {
     this.errors.sort((a, b) => a.line - b.line);
 
     const org = this.org ?? 0;
-    const bytes = [];
-    for (const s of this.stmts) for (const b of s.bytes) bytes.push(b);
+    let bytes = [];
+    let mz = null;
+    if (this.mz) {
+      try { ({ bytes, mz } = this.buildMz()); } catch (e) {
+        if (!(e instanceof AsmError)) throw e;
+        this.errors.push({ line: this.lines.length ? this.lines[this.lines.length - 1].no : 1, msg: e.message });
+      }
+    } else for (const s of this.stmts) for (const b of s.bytes) bytes.push(b);
     const listing = this.makeListing();
     const res = this.locate({
       ok: this.errors.length === 0,
@@ -343,10 +361,11 @@ class Assembler {
       addrLine: null,
       passes: pass,
       listing,
+      ...(this.mz ? { format: 'mz', mz } : {}),
     });
     // address -> line (of the main file; statements from included files carry `file`)
     res.addrLine = new Map();
-    for (const s of res.stmts) if (s.bytes.length && !res.addrLine.has(s.addr) && !s.file) res.addrLine.set(s.addr, s.line);
+    for (const s of res.stmts) if (s.bytes.length && !res.addrLine.has(s.lin ?? s.addr) && !s.file) res.addrLine.set(s.lin ?? s.addr, s.line);
     return res;
   }
 
@@ -392,7 +411,7 @@ class Assembler {
   /* -------------------------------------------------------------- preprocessing */
 
   preprocess() {
-    const raw = this.nasm ? translateNasm(this.rawLines) : this.rawLines;
+    const raw = this.nasm ? translateNasm(this.rawLines, { mz: this.format === 'mz' }) : this.rawLines;
     const macros = new Map();
     const equs = [];
     const out = [];
@@ -483,19 +502,43 @@ class Assembler {
     }
     if (name[0] === '.') name = this.lastGlobal + name;
     let s = this.syms.get(name);
-    if (s) return { v: s.v, undef: false, size: s.size };
+    if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.v, undef: false, size: s.size };
     s = this.prev.get(name);
-    if (s) return { v: s.v, undef: false, size: s.size };
+    if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.v, undef: false, size: s.size };
     if (!this.pending.has(name)) this.pending.set(name, this.curLine);
     return { v: 0, undef: true, size: 0 };
   }
 
+  /** NASM `seg name`: the paragraph of the segment the label is in, relocated at load time. */
+  segOf(name) {
+    if (!this.mz) err("'seg' needs the MZ (.exe) output format (Settings: output format)");
+    if (name[0] === '.') name = this.lastGlobal + name;
+    const s = this.syms.get(name) || this.prev.get(name);
+    if (!s) { this.sym(name); return { v: 0, undef: true, reloc: 1 }; }
+    if (s.reloc) return { v: s.v, undef: false, reloc: 1 }; // a segment name: its own segment
+    if (s.seg === undefined) err(`'${name}' has no segment`);
+    const sg = this.segs[s.seg] ?? this.prevSegs[s.seg];
+    return { v: (sg?.base ?? 0) >> 4, undef: !sg, reloc: 1 };
+  }
+
+  /** A word at `off` in the current segment holds a segment value: the loader adds the load segment (MZ). */
+  addReloc(off) {
+    if (!this.mz) err('segment values need the MZ (.exe) output format');
+    this.relocs.push({ seg: this.segIdx, off });
+  }
+
   define(name, v, size = 0) {
     if (this.nasm) size = 0; // NASM labels carry no operand size
+    if (name === '..start' && this.nasm) { // NASM (-f obj): the entry point; like all '..' labels it doesn't start a new local scope
+      if (!this.mz) err("'..start' needs the MZ (.exe) output format (Settings: output format)");
+      if (this.syms.has(name)) err("'..start' is already defined");
+      this.syms.set(name, { v, size: 0, seg: this.segIdx });
+      return;
+    }
     if (name[0] === '.') name = this.lastGlobal + name;
     else this.lastGlobal = name;
     if (this.syms.has(name) && !this.syms.get(name).isConst) err(`symbol '${name}' is already defined`);
-    this.syms.set(name, { v, size });
+    this.syms.set(name, this.mz ? { v, size, seg: this.segIdx } : { v, size });
   }
 
   value(text) { return evalExpr(text, this); }
@@ -510,7 +553,7 @@ class Assembler {
     }
   }
 
-  emit(ln, bytes) {
+  emit(ln, bytes, res = false) {
     if (this.collect) { // inside `times`: the repetitions become one statement (see times())
       for (const b of bytes) this.collect.push(b);
       this.pc += bytes.length;
@@ -522,7 +565,9 @@ class Assembler {
       while (bytes.length < old) bytes.push(0x90);
     }
     this.sizeMemo.set(key, Math.max(bytes.length, this.sizeMemo.get(key) ?? 0));
-    this.stmts.push({ line: ln.no, addr: this.pc, bytes });
+    const st = { line: ln.no, addr: this.pc, bytes };
+    if (this.mz) { st.lin = this.segs[this.segIdx].base + this.pc; st.seg = this.segIdx; if (res) st.res = true; }
+    this.stmts.push(st);
     this.pc += bytes.length;
   }
 
@@ -569,8 +614,107 @@ class Assembler {
     }
 
     if (this.directive(ln, word, rest)) return;
+    this.wantReloc = false;
     const bytes = this.instruction(word, rest);
+    // a segment value in an instruction is always its last word (mov ax, seg x / push data / jmp far seg:off)
+    if (this.wantReloc) this.addReloc(this.pc + prefix.length + bytes.length - 2);
     this.emit(ln, prefix.concat(bytes));
+  }
+
+  /** MZ directives: `segment name` (NASM: `segment name stack`), FASM `entry seg:label`, `stack size` or
+   * `stack seg:label`, `heap paragraphs`. */
+  mzDirective(ln, word, rest) {
+    const mz = this.mz;
+    switch (word) {
+      case 'segment': {
+        const [name, ...attrs] = rest.trim().split(/\s+/);
+        if (!name || !new RegExp(`^${IDENT}$`).test(name) || REGS.has(name.toLowerCase())) err('segment name expected');
+        if (attrs.some((a) => a.toLowerCase() === 'use32')) err('32-bit code segments are not supported (use16 only)');
+        const cur = this.segs[this.segIdx];
+        cur.size = this.pc;
+        const stack = this.nasm && attrs.some((a) => a.toLowerCase() === 'stack');
+        if (this.segIdx === 0 && cur.name === null && this.pc === 0) { cur.name = name; cur.stack = stack; } // nothing before it
+        else {
+          const end = cur.base + this.pc, pad = (16 - (end % 16)) % 16; // every segment starts on a paragraph
+          if (pad) this.emit(ln, new Array(pad).fill(0), true);
+          this.segs.push({ name, base: end + pad, size: 0, stack });
+          this.segIdx = this.segs.length - 1;
+          this.pc = 0;
+        }
+        if (this.syms.has(name)) err(`symbol '${name}' is already defined`);
+        this.syms.set(name, { v: this.segs[this.segIdx].base >> 4, size: 0, reloc: 1, seg: this.segIdx });
+        return;
+      }
+      case 'entry': {
+        const parts = splitTop(rest, ':');
+        if (parts.length !== 2) err('entry needs segment:label');
+        mz.entry = { cs: this.value(parts[0]).v, ip: this.value(parts[1]).v };
+        return;
+      }
+      case 'stack': {
+        const parts = splitTop(rest, ':');
+        if (parts.length === 2) mz.stack = { ss: this.value(parts[0]).v, sp: this.value(parts[1]).v };
+        else {
+          const n = this.value(rest).v;
+          if (n < 0 || n > 0x10000) err('invalid stack size');
+          mz.stack = { size: n };
+        }
+        return;
+      }
+      case 'heap': {
+        const n = this.value(rest).v;
+        if (n < 0 || n > 0xffff) err('invalid heap size');
+        mz.heap = n;
+        return;
+      }
+    }
+  }
+
+  /** The .exe file: MZ header, relocation table, then the image (reserved data at its end isn't stored, like FASM). */
+  buildMz() {
+    this.segs[this.segIdx].size = this.pc;
+    let imageEnd = 0, memEnd = 0;
+    for (const st of this.stmts) {
+      if (!st.bytes.length) continue;
+      const end = st.lin + st.bytes.length;
+      memEnd = Math.max(memEnd, end);
+      if (!st.res) imageEnd = Math.max(imageEnd, end);
+    }
+    for (const sg of this.segs) memEnd = Math.max(memEnd, sg.base + sg.size);
+    if (memEnd > 0xa0000) err('the program does not fit into 640 KB');
+    const image = new Uint8Array(imageEnd);
+    for (const st of this.stmts) if (st.lin < imageEnd) image.set(st.bytes.slice(0, imageEnd - st.lin), st.lin);
+
+    let entry = this.mz.entry;
+    if (this.nasm) {
+      const s = this.syms.get('..start');
+      if (!s) err("no entry point: put '..start:' where the program starts");
+      entry = { cs: this.segs[s.seg].base >> 4, ip: s.v };
+    }
+    entry = entry || { cs: 0, ip: 0 };
+    const paras = (n) => Math.ceil(n / 16);
+    let stack = this.mz.stack, ss, sp, total;
+    const stackSeg = this.nasm && this.segs.find((sg) => sg.stack);
+    if (stackSeg) stack = { ss: stackSeg.base >> 4, sp: stackSeg.size };
+    if (!stack || stack.size !== undefined) {
+      const size = stack ? stack.size : 0x1000; // FASM's default stack: 4 KB after the program
+      ss = paras(memEnd); sp = size & 0xffff; total = ss + paras(size);
+    } else { ss = stack.ss; sp = stack.sp; total = paras(memEnd); }
+    const minalloc = Math.max(0, total - paras(imageEnd));
+    const maxalloc = this.mz.heap === null ? 0xffff : Math.min(0xffff, minalloc + this.mz.heap);
+    // like FASM, entries are normalized to segment (linear >> 16) * 1000h, offset linear & FFFFh
+    const relocs = this.relocs.map((r) => { const lin = this.segs[r.seg].base + r.off; return [(lin >> 16) << 12, lin & 0xffff]; });
+    const hdrParas = paras(0x1c + 4 * relocs.length);
+    const fileSize = hdrParas * 16 + imageEnd;
+    const hdr = new Uint8Array(hdrParas * 16);
+    const w = (o, v) => { hdr[o] = v & 0xff; hdr[o + 1] = (v >> 8) & 0xff; };
+    hdr[0] = 0x4d; hdr[1] = 0x5a;
+    w(2, fileSize % 512); w(4, Math.ceil(fileSize / 512)); w(6, relocs.length); w(8, hdrParas);
+    w(0x0a, minalloc); w(0x0c, maxalloc); w(0x0e, ss); w(0x10, sp); w(0x14, entry.ip); w(0x16, entry.cs); w(0x18, 0x1c);
+    relocs.forEach(([seg, off], i) => { w(0x1c + 4 * i, off); w(0x1e + 4 * i, seg); });
+    const bytes = new Uint8Array(fileSize);
+    bytes.set(hdr); bytes.set(image, hdr.length);
+    return { bytes, mz: { headerSize: hdr.length, imageSize: imageEnd, entry, ss, sp, relocs: relocs.length, minalloc, maxalloc } };
   }
 
   /** `times count statement`: the statement is assembled count times (`$` advances), emitted as one block. */
@@ -601,7 +745,19 @@ class Assembler {
         this.org = v.v; this.pc = v.v;
         return true;
       }
-      case 'use16': case 'bits': case 'cpu': case 'format': case 'public': case 'align_ignored': return true;
+      case 'format': {
+        const f = rest.trim().toLowerCase();
+        if (/^mz\b/.test(f)) {
+          if (this.stmts.some((s) => s.bytes.length)) err('format must come before any code or data');
+          if (!this.mz) this.mz = { entry: null, stack: null, heap: null };
+        } else if (!/^binary\b/.test(f)) err("only 'format binary' and 'format MZ' are supported");
+        return true;
+      }
+      case 'segment': case 'entry': case 'stack': case 'heap':
+        if (!this.mz) return false;
+        this.mzDirective(ln, word, rest);
+        return true;
+      case 'use16': case 'bits': case 'cpu': case 'public': case 'align_ignored': return true;
       case 'use32': return err('32-bit code segments are not supported (use16 only)');
       case 'include': return err("include needs a file name in quotes: include 'file.inc'");
       case 'label': {
@@ -628,14 +784,14 @@ class Assembler {
         const size = { rb: 1, rw: 2, rd: 4 }[word];
         const n = this.value(rest).v;
         if (n < 0 || n > 0x100000) err('invalid reservation size');
-        this.emit(ln, new Array(n * size).fill(0));
+        this.emit(ln, new Array(n * size).fill(0), true);
         return true;
       }
       default: return false;
     }
   }
 
-  dataItems(size, text) {
+  dataItems(size, text, base = this.pc) {
     const out = [];
     for (const raw of splitTop(text)) {
       const it = raw.trim();
@@ -646,7 +802,9 @@ class Assembler {
         const n = this.value(m[1]).v;
         let body = m[2].trim();
         if (body.startsWith('(') && body.endsWith(')')) body = body.slice(1, -1);
-        const sub = this.dataItems(size, body);
+        const nrel = this.relocs.length;
+        const sub = this.dataItems(size, body, base + out.length);
+        if (this.relocs.length !== nrel) err('segment values inside dup are not supported');
         if (n < 0 || n * sub.length > 0x100000) err('invalid dup count');
         for (let i = 0; i < n; i++) out.push(...sub);
         continue;
@@ -663,12 +821,18 @@ class Assembler {
       if (size === 4) {
         const parts = splitTop(it, ':');
         if (parts.length === 2) {
-          const off = this.value(parts[1]).v, seg = this.value(parts[0]).v;
-          out.push(...le(off, 2), ...le(seg, 2));
+          const offv = this.value(parts[1]), segv = this.value(parts[0]);
+          if (offv.reloc) err('the offset of a far pointer cannot be a segment value');
+          if (segv.reloc) { if (segv.reloc !== 1) err('invalid segment value'); this.addReloc(base + out.length + 2); }
+          out.push(...le(offv.v, 2), ...le(segv.v, 2));
           continue;
         }
       }
       const r = this.value(it);
+      if (r.reloc) {
+        if (r.reloc !== 1 || size !== 2) err(size !== 2 ? 'a segment value needs a word (dw)' : 'invalid segment value');
+        this.addReloc(base + out.length);
+      }
       if (!r.undef) this.checkRange(r.v, size);
       out.push(...le(r.v, size));
     }
@@ -728,7 +892,7 @@ class Assembler {
       return { ...o, k: 'f', seg: this.value(far[0]), off: this.value(far[1]) };
     }
     const r = this.value(t);
-    return { ...o, k: 'i', val: r.v, undef: r.undef, text: t };
+    return { ...o, k: 'i', val: r.v, undef: r.undef, text: t, ...(r.reloc ? { reloc: r.reloc } : {}) };
   }
 
   parseMem(inner, segPre, base) {
@@ -764,6 +928,7 @@ class Assembler {
       if (r.sign < 0) err('a register cannot be subtracted in an address');
     }
     const disp = dispParts.length ? this.value('0' + dispParts.join('')) : { v: 0, undef: false };
+    if (disp.reloc) err('a segment value cannot be a memory address');
     let size = base.size;
     if (!size && dispParts.length) {
       for (const tok of lex(dispParts.join(' '))) {
@@ -859,6 +1024,11 @@ class Assembler {
 
   imm(o, size) {
     if (o.k !== 'i') err('immediate value expected');
+    if (o.reloc) {
+      if (o.reloc !== 1) err('invalid segment value');
+      if (size !== 2) err('a segment value needs a 16-bit operand');
+      this.wantReloc = true;
+    }
     if (!o.undef) this.checkRange(o.val, size);
     return le(o.val, size);
   }
@@ -1061,7 +1231,7 @@ class Assembler {
         if (a.k === 'r' && a.n === 0) e.body.push(base + 4, ...le(b.val, 1));
         else { e.body.push(0x80); this.rm(e, idx, a); e.body.push(...le(b.val, 1)); }
       } else {
-        const short = !b.undef && fits8(b.val, s);
+        const short = !b.undef && !b.reloc && fits8(b.val, s);
         if (a.k === 'r' && a.n === 0 && !short) e.body.push(base + 5, ...le(b.val, s));
         else if (short) { e.body.push(0x83); this.rm(e, idx, a); e.body.push(b.val & 0xff); }
         else { e.body.push(0x81); this.rm(e, idx, a); e.body.push(...le(b.val, s)); }
@@ -1114,7 +1284,7 @@ class Assembler {
     if (dst.size === 4) e.o32 = true;
     if (!imm) { e.body.push(0x0f, 0xaf); this.rm(e, dst.n, src); return e.bytes(); }
     this.imm(imm, dst.size);
-    if (!imm.undef && fits8(imm.val, dst.size)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
+    if (!imm.undef && !imm.reloc && fits8(imm.val, dst.size)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
     else { e.body.push(0x69); this.rm(e, dst.n, src); e.body.push(...le(imm.val, dst.size)); }
     return e.bytes();
   }
@@ -1201,7 +1371,7 @@ class Assembler {
       const s = o.size === 4 ? 4 : 2;
       if (s === 4) e.o32 = true;
       this.imm(o, s);
-      if (!o.undef && fits8(o.val, s) && (this.nasm || !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
+      if (!o.undef && !o.reloc && fits8(o.val, s) && (this.nasm || !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
       e.body.push(0x68, ...le(o.val, s)); return e.bytes();
     }
     if (o.k === 'm') {
@@ -1230,7 +1400,11 @@ class Assembler {
     const mn = isJmp ? 'jmp' : 'call';
     this.want(ops, 1, mn);
     const o = ops[0];
-    if (o.k === 'f') return [isJmp ? 0xea : 0x9a, ...le(o.off.v, 2), ...le(o.seg.v, 2)];
+    if (o.k === 'f') {
+      if (o.off.reloc) err('the offset of a far jump cannot be a segment value');
+      if (o.seg.reloc) { if (o.seg.reloc !== 1) err('invalid segment value'); this.wantReloc = true; }
+      return [isJmp ? 0xea : 0x9a, ...le(o.off.v, 2), ...le(o.seg.v, 2)];
+    }
     if (o.k === 'i') return this.branch(o, 0xeb, [isJmp ? 0xe9 : 0xe8], isJmp);
     if (o.k === 's') err('invalid operand');
     const e = new Enc();
