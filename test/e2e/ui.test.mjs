@@ -1219,6 +1219,17 @@ msg     db 'binary$'`);
       assert.ok(await page.locator('#edtabs button:has-text("Disassembly")').isVisible());
       const cur = await page.textContent('#disasmview .dl.cur .tx');
       assert.ok(cur.length > 0, 'the current instruction is marked');
+      // The pause can land in the BIOS (CS = F000, the INT 16h handler the loop keeps calling: ~15% of stops), where
+      // the program's instructions aren't in the view; and it can land on `inc word` itself, where "stopped there"
+      // would already be true before Continue. Step until the program's segment, and off `inc word`.
+      const step = async () => {
+        const at = await app(page, (p) => (p.machine.cpu.s[1] << 16) | p.machine.cpu.ip);
+        await page.keyboard.press('F7');
+        await page.waitForFunction((v) => ((window.__pocketasm.machine.cpu.s[1] << 16) | window.__pocketasm.machine.cpu.ip) !== v, at);
+      };
+      for (let k = 0; k < 50 && (await app(page, (p) => p.machine.cpu.s[1])) !== 0x1000; k++) await step();
+      if (/inc word/.test(await page.textContent('#disasmview .dl.cur .tx'))) await step();
+      assert.equal(await app(page, (p) => p.machine.cpu.s[1]), 0x1000, 'back in the program');
       // a breakpoint on `inc word [n]` (count), then continue: it stops there
       const row = page.locator('#disasmview .dl:has-text("inc word")').first();
       await row.click();
