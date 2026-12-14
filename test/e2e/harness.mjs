@@ -74,3 +74,9 @@ export const app = (page, fn) => page.evaluate(`(${fn})(window.__pocketasm)`);
 /** Wait until the debugger stopped on `line` (don't wait on #status: the debounced auto-assemble rewrites it). */
 export const waitForStop = (page, line) => page.waitForFunction(
   (l) => window.__pocketasm.editor.current === l && document.querySelector('#btn-pause').innerText.includes('Continue'), line);
+
+/** Assemble and run from the start, like the user: the Run button on phones, Ctrl+Enter on desktop (no separate Run button there). */
+export async function run(page) {
+  if (await page.locator('#btn-run').isVisible()) await page.click('#btn-run');
+  else await page.keyboard.press('Control+Enter');
+}

@@ -14,11 +14,13 @@ program.
 
 | Button | Key | What it does |
 |--------|-----|--------------|
-| ▶ / ⏸ | F9 | run (continue) / pause |
+| ▶ / ⏸ | F9 | continue / pause; when no program is paused, or its code changed, it runs from the start |
 | Step | F7 (or F11) | execute one instruction; goes into calls and interrupts |
 | Over | F8 (or F10) | execute one instruction; a `call` or `int` runs until it returns |
 | ↺ | Ctrl+F2 | restart the program (load it again) |
-| ▶ Run (header) | Ctrl+Enter | assemble, load and run from the start |
+| ▶ Run (phone header; Run menu on desktop) | Ctrl+Enter | assemble, load and run from the start |
+
+On desktop there is one run button: it says **Run**, **Continue** or **Pause**.
 
 When the program stops, the editor scrolls to the current line, which is highlighted. On a phone, the run screen shows the
 lines around it.

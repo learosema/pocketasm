@@ -43,6 +43,7 @@ const machine = new RemoteMachine();
 let result = null; // last assemble() result
 let running = false;
 let loaded = false; // machine holds a program
+let loadedBytes = new Uint8Array(0), loadedOrg = 0; // what start() loaded (runOrContinue compares)
 let rafId = 0;
 let prevRegs = null;
 let lastDbg = 0;
@@ -57,10 +58,20 @@ function iconLabel(el, name, label, showLabel = false, size = 16) {
 }
 const setRunning = (on) => {
   running = on;
-  iconLabel($('btn-pause'), on ? 'pause' : 'play', on ? 'Pause' : 'Continue', false, 14);
+  updateRunButton();
   const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-pause');
   if (b) { iconLabel(b, on ? 'pause' : 'play', on ? 'Pause' : 'Continue'); b.title = on ? 'Pause' : 'Continue'; }
 };
+// The ▶/⏸ button. On desktop it is the only run button (no separate Run): stopped, it says Run (a fresh start) or
+// Continue (a paused program whose code hasn't changed); see runOrContinue().
+const paused = () => loaded && !machine.exited && !machine.cpu.error;
+function updateRunButton() {
+  const label = running ? 'Pause' : wide() && !paused() ? 'Run' : 'Continue';
+  const b = $('btn-pause');
+  iconLabel(b, running ? 'pause' : 'play', label, wide(), 14);
+  b.classList.toggle('primary', wide());
+  b.title = (wide() ? 'Run / continue / pause' : 'Continue / pause') + ' (F9)';
+}
 
 const status = (msg, cls = '') => {
   for (const s of [$('status'), $('run-status'), $('sb-status')]) { s.textContent = msg; s.className = cls; } // run screen, status bar
@@ -109,7 +120,7 @@ $('run-back').addEventListener('click', () => { if (history.state?.pocketasmRun)
 addEventListener('popstate', () => leaveRunScreen());
 if (document.fullscreenEnabled) $('run-full').addEventListener('click', () => SCREENWRAP.requestFullscreen().catch(() => {}));
 else $('run-full').hidden = true;
-matchMedia('(min-width: 900px)').addEventListener('change', () => { placeLayout(); showTab(document.querySelector('#tabs .active')?.dataset.tab || 'code'); });
+matchMedia('(min-width: 900px)').addEventListener('change', () => { placeLayout(); updateRunButton(); showTab(document.querySelector('#tabs .active')?.dataset.tab || 'code'); });
 
 /* ------------------------------------------------------------------ desktop: sidebar views, export tab, screen panel */
 
@@ -810,6 +821,8 @@ async function start() {
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
   loaded = true;
+  loadedBytes = r.bytes; loadedOrg = r.org;
+  updateRunButton();
   prevRegs = null;
   applyBreakpoints();
   textRenderer.state = '';
@@ -892,8 +905,17 @@ $('btn-reset').addEventListener('click', async () => {
   if (await start()) { render(); updateDebug(true, true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); }
 });
 $('btn-pause').addEventListener('click', async () => {
-  if (running) { await stopRun(); render(); status('Paused'); updateDebug(true, true); } else go();
+  if (running) { await stopRun(); render(); status('Paused'); updateDebug(true, true); } else runOrContinue();
 });
+/** Continue a paused program; start it over (assembled fresh) when there is none, it ended, or its code changed. */
+function runOrContinue() {
+  if (!paused()) return runFresh();
+  clearTimeout(asmTimer);
+  commitEditor();
+  const r = doAssemble(false);
+  const same = r.ok && r.org === loadedOrg && r.bytes.length === loadedBytes.length && r.bytes.every((b, i) => b === loadedBytes[i]);
+  return same ? go() : runFresh();
+}
 $('speed').addEventListener('change', () => { store.set('speed', $('speed').value); applySpeed(); });
 
 // sound (PC speaker): the audio output starts with the first run or step (browsers require a user gesture)
@@ -1409,6 +1431,7 @@ const explorer = new Explorer({
 });
 // desktop: the explorer, snippets, debugger and export go into the sidebar and the editor area; phones: tabs
 placeLayout();
+updateRunButton();
 $('side').dataset.view = store.get('view', 'files');
 updateActivity();
 $('ex-help').addEventListener('click', () => openHelp({ page: 'projects.md', anchor: 'files' }));

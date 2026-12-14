@@ -161,6 +161,7 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   #panel-code { display: flex !important; flex: 1; padding: 0; }
   .panel:not(#panel-code) { display: none !important; }
   #tabs, #proj-menu, #status, #btn-help, #errors { display: none !important; }
+  #btn-run { display: none !important; } /* the run bar's ▶/⏸ button runs, continues and pauses (app.js updateRunButton) */
   .srcpane { display: none; }
   .desk { display: revert; }
   header { gap: 4px; padding: 3px 8px; }
