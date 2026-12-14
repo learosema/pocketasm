@@ -24,7 +24,8 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `resb` `resw` `resd` `rb` `rw` `rd` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
-| `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants |
+| `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`) |
+| `%ifdef` `%ifndef` `%if` `%elif` `%else` `%endif` | `%ifdef com_file` … `%else` … `%endif` | — | conditional assembly (NASM); `%if` takes numbers, `%define`s and C operators (`== != < > && \|\| !`) |
 | `align` `alignb` | `align 4` | `align 4` | pad to a multiple (with `nop` = 90h) |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
@@ -113,6 +114,7 @@ tighter than `+`. When PocketASM converts NASM code to FASM, it adds parentheses
 
 `[bx]`, `[bx+si+4]`, `[bp-2]`, `[label]`, `[es:di]` (segment override), and with 32-bit registers `[ebx+ecx*4+8]`
 (addresses still wrap at 64 KiB). Without a register in the operand, the size must be clear: `mov byte [x], 1`.
+A segment register on its own is a prefix for the next instruction: `cs xlat`, `es lodsb`.
 
 ## Macros
 
@@ -143,5 +145,5 @@ comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Not supported
 
-FPU instructions, 32-bit code (`bits 32` / `use32`), conditional assembly (`%if`, `if`),
+FPU instructions, 32-bit code (`bits 32` / `use32`), FASM's conditional assembly (`if`),
 `repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

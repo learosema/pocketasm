@@ -29,6 +29,42 @@ const EXTRA = {
   macro: `bits 16\norg 100h\n%macro twice 2\n  mov ax, %1\n  mov bx, %2\n%%l: dec ax\n  jnz %%l\n%endmacro\ntwice 3, 4\ntwice 5, 6\n`,
   segments: `bits 16\norg 100h\nsection .text\nglobal start\nstart:\nmov ax, 0A000h\nmov es, ax\nmov [es:di], al\nmov word [es:0], 0x1F41\nmov byte [bx+si+2], 5\nlodsb\nrep stosw\nmov eax, [ebx*2+4]\nmovzx ax, byte [si]\njmp far [cs:ptr]\njmp 0x1000:0x20\ncall far [ptr]\nptr dd 0\nresvd resb 4\nalign 4\nxor eax, eax\n`,
   locals: `bits 16\norg 100h\nf: mov cx, 3\n.l: loop .l\ng: mov cx, 2\n.l: loop .l\njmp f.l\n`,
+  conditionals: `bits 16
+%define com_file
+%define LEVEL 3
+%ifdef com_file
+  org 0x100
+%else
+  org 0x7c00
+%endif
+%ifndef missing
+  db 1
+%endif
+%if LEVEL > 2 && (LEVEL < 5 || 0)
+  db 2
+  %if 0
+    db 99
+  %elif LEVEL == 3
+    db 3
+  %else
+    db 98
+  %endif
+%elif 1
+  db 97
+%else
+  db 96
+%endif
+%ifdef missing
+  db 95
+%elifdef com_file
+  db 4
+%endif
+%undef com_file
+%ifdef com_file
+  db 94
+%endif
+`,
+  'segment prefixes on their own': `bits 16\norg 100h\ncs xlat\nes lodsb\nss movsw\nds stosb\nfs lodsw\ngs xlatb\nmov ax, cs\n`,
 };
 
 describe('NASM mode vs nasm', { skip: skipUnless('nasm', ['-v']) }, () => {

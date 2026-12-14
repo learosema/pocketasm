@@ -92,6 +92,7 @@
           <div id="edtabs" class="edtabs" role="tablist" aria-label="Open files"></div>
         </div>
         <div id="editor"></div>
+        <div id="disasmview" class="disasmview" role="region" aria-label="Disassembly"></div>
         <div id="quick" aria-label="Quick keys"></div>
         <ul id="errors" aria-live="polite"></ul>
       </div>
@@ -158,7 +159,8 @@
         <div class="bar">
           <b id="ex-name" class="ex-name"></b>
           <span class="grow"></span>
-          <button id="ex-main" title="Run assembles this file (pasm.json &quot;main&quot;)">Set as main</button>
+          <button id="ex-run" class="primary" title="Run this program (it becomes the main file)" hidden><span data-icon="play" data-size="14"></span> Run</button>
+          <button id="ex-main" title="Run assembles (or, for a .COM/.EXE, runs) this file (pasm.json &quot;main&quot;)">Set as main</button>
           <button id="ex-rename">Rename</button>
           <button id="ex-download">Download</button>
           <button id="ex-delete">Delete</button>

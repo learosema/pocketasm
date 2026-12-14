@@ -184,6 +184,8 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   #side > #panel-snippets { position: static; padding: 0; overflow: visible; }
   #codemain.codemain { padding: 8px; }
   #codemain > #panel-export { display: none !important; }
+  #codemain[data-pane=disasm] > :not(#disasmview):not(.bar) { display: none !important; }
+  #codemain[data-pane=disasm] > #disasmview { display: flex; }
   #codemain[data-pane=export] > :not(#panel-export):not(.bar) { display: none !important; }
   #codemain[data-pane=export] > #panel-export { display: flex !important; position: static; flex: 1; padding: 0; }
   .statusbar { display: flex; align-items: center; gap: 14px; min-height: 24px; padding: 0 10px; background: var(--primary); color: var(--on-primary); font: 12px var(--mono); }
@@ -208,6 +210,14 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 @media (min-width: 900px) and (max-width: 1099px) {
   #btn-step, #btn-over, #btn-screen { font-size: 0; padding-inline: 7px; }
 }
+/* the disassembly (desktop: an editor tab when the program stops where there's no source) */
+#disasmview { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: auto; background: var(--bg2); color: var(--ed-fg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 4px 0; font: var(--ed-font)/var(--lh) var(--mono); }
+#disasmview .dl { flex: none; display: grid; grid-template-columns: 10ch 16ch minmax(0, 1fr); gap: 1.5ch; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 0 10px; min-height: 0; white-space: pre; }
+#disasmview .dl:hover { background: var(--hl); }
+#disasmview .dl.cur { background: var(--hl); box-shadow: inset 3px 0 var(--accent); }
+#disasmview .dl.bp .ad { background: var(--bp); color: var(--on-bp); }
+#disasmview .ad, #disasmview .hx { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+#disasmview .hint { padding: 8px 12px; color: var(--dim); white-space: normal; }
 /* the screen window (desktop): a browser window of its own, filled by app.js */
 body.screenwin { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #000; }
 .screenwin-bar { padding: 6px 8px; background: var(--chrome); color: var(--on-chrome); border-bottom: 1px solid var(--bg3); flex-wrap: nowrap; }
