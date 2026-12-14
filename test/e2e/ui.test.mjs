@@ -1427,4 +1427,24 @@ flags   db 0`;
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
+
+  it('editor tabs are a strip on the editor (design A): no gap, the active tab has the editor\'s colour', async () => {
+    for (const [width, height] of [[1280, 800], [390, 844]]) {
+      const page = await openApp(browser, server.url, { width, height });
+      await app(page, (p) => { p.project.write('two.inc', 'ret\n'); p.openFile('two.inc'); p.openFile('main.asm'); });
+      const m = await page.evaluate(() => {
+        const bar = document.querySelector('#codemain > .bar').getBoundingClientRect(), ed = document.getElementById('editor');
+        const bg = (el) => getComputedStyle(el).backgroundColor;
+        const tabs = [...document.querySelectorAll('#edtabs .edtab')];
+        return { gap: Math.round(ed.getBoundingClientRect().top - bar.bottom), active: bg(tabs.find((t) => t.classList.contains('active'))),
+          other: bg(tabs.find((t) => !t.classList.contains('active'))), editor: bg(ed), editorTop: getComputedStyle(ed).borderTopWidth };
+      });
+      assert.equal(m.gap, 0, `${width} px: the editor starts right under the tabs`);
+      assert.equal(m.active, m.editor, 'the active tab has the editor\'s colour');
+      assert.notEqual(m.other, m.editor, 'the other tabs don\'t');
+      assert.equal(m.editorTop, '0px', 'one frame: no line between the active tab and the editor');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    }
+  });
 });

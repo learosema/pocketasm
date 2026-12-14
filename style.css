@@ -187,7 +187,8 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   #codemain[data-pane=disasm] > :not(#disasmview):not(.bar) { display: none !important; }
   #codemain[data-pane=disasm] > #disasmview { display: flex; }
   #codemain[data-pane=export] > :not(#panel-export):not(.bar) { display: none !important; }
-  #codemain[data-pane=export] > #panel-export { display: flex !important; position: static; flex: 1; padding: 0; }
+  #codemain[data-pane=export] > #panel-export { display: flex !important; position: static; flex: 1; padding: 8px; background: var(--bg2);
+    border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
   .statusbar { display: flex; align-items: center; gap: 14px; min-height: 24px; padding: 0 10px; background: var(--primary); color: var(--on-primary); font: 12px var(--mono); }
   .statusbar button { border: 0; background: none; color: inherit; min-height: 22px; padding: 0 4px; font: inherit; }
   .statusbar button:hover { text-decoration: underline; }
@@ -281,11 +282,17 @@ body.landing nav, body.landing main, body.landing #btn-run { display: none !impo
 .codewrap { flex: 1; min-height: 0; display: flex; gap: 8px; }
 .codemain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .side { display: none; }
-.edtabs { display: flex; gap: 2px; overflow-x: auto; min-width: 0; flex: 1 1 200px; }
-.edtab { display: flex; align-items: center; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg2); }
-.edtab.active { background: var(--btn); box-shadow: inset 0 -2px var(--accent); }
-.edtab button { border: 0; background: none; min-height: 30px; padding: 4px 8px; white-space: nowrap; font-size: 13px; color: var(--fg); }
-.edtab .x { padding: 4px 8px 4px 2px; color: var(--dim); }
+/* editor tabs (round 4, design A): a strip on top of the editor; the active tab has the editor's colour and opens
+   into it, with an accent line on top. The strip and the pane below it are one frame. */
+.codemain > .bar { flex-wrap: nowrap; gap: 0; min-height: 33px; margin-bottom: -8px; overflow: hidden; background: var(--bg3);
+  border: 1px solid var(--line); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; box-shadow: inset 0 -1px var(--line); }
+.codemain > #editor, .codemain > #disasmview { border-color: var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+.edtabs { display: flex; gap: 0; overflow-x: auto; min-width: 0; flex: 1 1 200px; scrollbar-width: thin; }
+.edtab { display: flex; align-items: center; flex: none; border-right: 1px solid var(--line); color: var(--dim); }
+.edtab.active { background: var(--bg2); color: var(--fg); box-shadow: inset 0 2px var(--accent); }
+.edtab button { border: 0; border-radius: 0; background: none; min-height: 32px; padding: 4px 4px 4px 10px; white-space: nowrap; font-size: 13px; color: inherit; }
+.edtab button:hover { color: var(--fg); }
+.edtab .x { padding: 4px 8px 4px 4px; color: var(--dim); }
 .edtab .main { color: var(--ok); font-size: 10px; margin-right: 4px; }
 
 /* explorer */
