@@ -328,6 +328,10 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 .drives .row select:first-child { width: auto; flex: none; }
 .drives .row button { flex: none; }
 .drives .hint { font-size: 12px; }
+.gamepad-map { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 4px 12px; }
+.gamepad-map .hint { grid-column: 1 / -1; font-size: 12px; }
+.gamepad-map .row { display: flex; gap: 6px; align-items: center; justify-content: space-between; font-size: 13px; }
+.gamepad-map .row select { width: auto; flex: none; }
 label.check { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: center; margin: 12px 0 4px; cursor: pointer; }
 label.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 label.check small { grid-column: 2; color: var(--dim); font-size: 12px; }

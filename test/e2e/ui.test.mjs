@@ -1351,4 +1351,80 @@ msg     db 'exe without source$'`, { syntax: 'fasm' });
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
+
+  describe('game input: Shift/Ctrl/Alt on the on-screen keys, game controllers', () => {
+    let page;
+    before(async () => {
+      // a fake controller: window.__pad.pressed is the list of pressed buttons
+      page = await openApp(browser, server.url, { width: 390, height: 844, init: () => {
+        window.__pad = { pressed: [], axes: [0, 0] };
+        navigator.getGamepads = () => [{ id: 'Fake pad', axes: window.__pad.axes, buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: window.__pad.pressed.includes(i) })) }];
+      } });
+    });
+    after(async () => { await page.context().close(); });
+    // stores the shift flags (INT 16h AH=02h) until a key comes, then ends with that key's ASCII as the exit code
+    const PROG = `org 100h
+again:  mov ah, 2
+        int 16h
+        mov [flags], al
+        mov ah, 1
+        int 16h
+        jz again
+        xor ax, ax
+        int 16h
+        mov ah, 4ch
+        int 21h
+flags   db 0`;
+    const flags = () => app(page, (p) => p.machine.mem[0x10000 + p.result.symbols.get('flags').v]);
+
+    it('the on-screen keys have Shift, Ctrl, Alt and right Shift, held while touched', async () => {
+      await setSource(page, PROG);
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+      const hold = (label, down) => page.evaluate(([l, d]) => {
+        const b = [...document.querySelectorAll('#pad button')].find((x) => x.textContent.trim() === l);
+        b.dispatchEvent(new PointerEvent(d ? 'pointerdown' : 'pointerup', { bubbles: true, cancelable: true }));
+      }, [label, down]);
+      await hold('Ctrl', true);
+      await page.waitForFunction(() => window.__pocketasm.machine.mem[0x417] & 4);
+      await hold('Alt', true); await hold('R Shift', true);
+      await page.waitForFunction(() => (window.__pocketasm.machine.mem[0x417] & 0x0f) === (4 | 8 | 1));
+      for (const l of ['Ctrl', 'Alt', 'R Shift']) await hold(l, false);
+      await page.waitForFunction(() => (window.__pocketasm.machine.mem[0x417] & 0x0f) === 0);
+      assert.equal(await page.locator('#pad button', { hasText: /^Shift$/ }).count(), 1);
+    });
+
+    it('a game controller presses keys: Y is Shift, A is Space (the default mapping)', async () => {
+      await page.evaluate(() => { const e = new Event('gamepadconnected'); e.gamepad = navigator.getGamepads()[0]; window.dispatchEvent(e); });
+      await page.evaluate(() => { window.__pad.pressed = [3]; }); // Y
+      await page.waitForFunction(() => window.__pocketasm.machine.mem[0x417] & 2);
+      assert.equal((await flags()) & 2, 2, 'the program saw Shift');
+      await page.evaluate(() => { window.__pad.pressed = [0]; }); // A
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.equal(await app(page, (p) => p.machine.exitCode), 0x20, 'Space');
+      await page.evaluate(() => { window.__pad.pressed = []; });
+    });
+
+    it('the mapping is a project setting (pasm.json "gamepad", only the changes)', async () => {
+      await page.click('#run-back'); // phone: settings are in the header, outside the run screen
+      await page.waitForFunction(() => !document.body.classList.contains('runscreen'));
+      await settings(page, async () => {
+        assert.match(await page.textContent('#set-gamepad'), /Connected: Fake pad/);
+        await page.selectOption('#set-gamepad select[data-button=a]', 'KeyZ');
+      });
+      assert.deepEqual(await app(page, (p) => p.project.config.gamepad), { a: 'KeyZ' });
+      await page.click('#btn-run');
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+      await page.evaluate(() => { window.__pad.pressed = [0]; });
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.equal(await app(page, (p) => p.machine.exitCode), 'z'.charCodeAt(0));
+      await page.evaluate(() => { window.__pad.pressed = []; });
+      await page.click('#run-back');
+      await page.waitForFunction(() => !document.body.classList.contains('runscreen'));
+      await settings(page, () => page.selectOption('#set-gamepad select[data-button=a]', 'Space'));
+      assert.equal(await app(page, (p) => p.project.config.gamepad), undefined, 'back to the default: nothing saved');
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
 });

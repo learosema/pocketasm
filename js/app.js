@@ -13,6 +13,7 @@ import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
 import { openUrl, pickMain } from './openurl.js';
+import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
 import { download } from './files.js';
@@ -1221,7 +1222,9 @@ canvas.addEventListener('pointerdown', () => canvas.focus());
 // on-screen keys for touch devices
 const PAD_NAMES = { ArrowLeft: 'Left arrow', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowRight: 'Right arrow' };
 const PAD = [['arrowLeft', 'ArrowLeft', 'ArrowLeft'], ['arrowUp', 'ArrowUp', 'ArrowUp'], ['arrowDown', 'ArrowDown', 'ArrowDown'], ['arrowRight', 'ArrowRight', 'ArrowRight'],
-  ['Space', 'Space', ' '], ['Enter', 'Enter', 'Enter'], ['Esc', 'Escape', 'Escape'], ['Y', 'KeyY', 'y'], ['N', 'KeyN', 'n']];
+  ['Space', 'Space', ' '], ['Enter', 'Enter', 'Enter'], ['Esc', 'Escape', 'Escape'], ['Y', 'KeyY', 'y'], ['N', 'KeyN', 'n'],
+  // held like the others while touched: many games read them as buttons (INT 16h AH=02h)
+  ['Shift', 'ShiftLeft', ''], ['Ctrl', 'ControlLeft', ''], ['Alt', 'AltLeft', ''], ['R Shift', 'ShiftRight', '']];
 for (const [label, code, key] of PAD) {
   const b = document.createElement('button');
   if (PAD_NAMES[code]) iconLabel(b, label, PAD_NAMES[code]); else b.textContent = label;
@@ -1231,6 +1234,22 @@ for (const [label, code, key] of PAD) {
   b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
   $('pad').append(b);
 }
+
+// game controllers (Gamepad API): polled once per frame while one is connected; the mapping is the project's
+const gamepad = new GamepadInput((code, key, down) => machine.key(code, key, down));
+let padCfg = null, padLoop = 0;
+function pollPads() {
+  padLoop = 0;
+  if (project?.config !== padCfg) { padCfg = project?.config; gamepad.setMap(resolveMap(padCfg?.gamepad)); }
+  gamepad.poll();
+  if (gamepad.connected().length) padLoop = requestAnimationFrame(pollPads);
+}
+addEventListener('gamepadconnected', (e) => {
+  status(`Game controller connected: ${e.gamepad.id}`, 'ok');
+  if (!padLoop) padLoop = requestAnimationFrame(pollPads);
+  if ($('settings').open) renderGamepad();
+});
+addEventListener('gamepaddisconnected', () => { gamepad.poll(); if ($('settings').open) renderGamepad(); });
 
 /* ------------------------------------------------------------------ debug view */
 
@@ -1532,6 +1551,7 @@ function fillProjectSettings() {
   for (const f of files.filter((x) => x !== CONFIG_FILE)) stdin.append(option(f, f));
   stdin.value = c.run?.stdin && project.findPath(String(c.run.stdin)) ? project.findPath(String(c.run.stdin)) : '';
   renderDrives();
+  renderGamepad();
   $('set-trust-row').hidden = project.kind !== 'folder';
   $('set-trust').checked = !project.untrusted;
   // a broken pasm.json: the fields can't show it, so they're read-only until it's fixed
@@ -1578,6 +1598,29 @@ function renderDrives() {
   add.addEventListener('click', () => save({ ...Object.fromEntries(Object.entries(drives).map(([k, v]) => [k.replace(/:$/, '').toUpperCase(), v])), [free]: folders[0] }));
   box.append(add);
   if (!folders.length) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = 'A drive shows a folder of the project: create a folder first.'; box.append(h); }
+}
+
+/** pasm.json "gamepad": a key for each button of a game controller (only changes from the default are saved). */
+function renderGamepad() {
+  const box = $('set-gamepad');
+  if (!project) return;
+  const map = resolveMap(project.config.gamepad);
+  box.textContent = '';
+  const pads = gamepad.connected();
+  const h = document.createElement('span'); h.className = 'hint';
+  h.textContent = pads.length ? `Connected: ${pads.join(', ')}` : 'No controller connected (press a button on it to wake it up).';
+  box.append(h);
+  for (const name of Object.keys(BUTTONS)) {
+    const row = document.createElement('label'); row.className = 'row';
+    const t = document.createElement('span'); t.textContent = BUTTON_LABELS[name];
+    const sel = document.createElement('select'); sel.dataset.button = name;
+    for (const [code, label] of Object.entries(KEY_CHOICES)) sel.append(option(code, label));
+    sel.value = map[name];
+    sel.disabled = !!project.configError;
+    sel.addEventListener('change', () => project.setConfig({ gamepad: { [name]: sel.value === DEFAULT_MAP[name] ? undefined : sel.value } }));
+    row.append(t, sel);
+    box.append(row);
+  }
 }
 
 let argsTimer = 0;

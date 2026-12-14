@@ -87,7 +87,8 @@ when you edit it.
   "run": { "args": "/v LEVEL1.DAT", "stdin": "INPUT.TXT" },
   "output": "GAME.COM",
   "drives": { "D": "assets" },
-  "files": { "big.asm": { "format": "mz" } }
+  "files": { "big.asm": { "format": "mz" } },
+  "gamepad": { "a": "KeyZ", "b": "none" }
 }
 ```
 
@@ -99,6 +100,7 @@ when you edit it.
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |
 | `output` | a file name: **Run** also writes the assembled program into the project (e.g. `GAME.COM`, to run it from DOS later or keep it in git) |
 | `files` | settings per file: `"format": "mz"` makes a NASM file an `.exe` ([EXE files](assembler.md#exe-files-mz)); FASM says `format MZ` in the source |
+| `gamepad` | keys for a game controller's buttons (`up` `down` `left` `right` `a` `b` `x` `y` `l` `r` `select` `start`), as key codes like `"Space"`, `"KeyZ"`, `"ControlLeft"`, `"ArrowUp"`, or `"none"`; only the changes from the [default](getting-started.md) |
 | `drives` | extra drive letters (`D`–`Z`) for folders of the project: `{ "D": "assets" }` makes `assets` drive D: |
 
 **⚙ Settings** shows the same settings under *Project*. Settings of this device (theme, editor font, sound, MIDI
