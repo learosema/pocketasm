@@ -15,6 +15,24 @@ instead of reopening it). The
   app). Changes are written back to the folder, so you can keep the project in git or edit it with other tools.
   Folders starting with `.` (like `.git`) and `node_modules` are left out.
 - **Import…** creates a project from a `.zip` file or from single files.
+- **Open URL…** (also in the **File** menu) creates a project from an address:
+  - a GitHub repository or folder (`https://github.com/owner/repo`, `…/tree/main/folder`): all its files (files and
+    folders starting with `.` are left out, and files over 4 MB);
+  - a GitHub file, or any `.zip`, `.com` or `.exe` on a site that lets other pages download it.
+
+  Many sites don't (scene.org, for example, and GitHub's own *Download ZIP*): browsers only allow it when the site
+  says so. Then download the file and use **Import** (or drop it on the window). Without signing in, GitHub allows 60
+  repository listings per hour.
+
+When a new project has a program in it (`.EXE`, else `.COM`, else `.IMG`), that's its [main file](#the-main-file):
+**Run** starts it. More ways in:
+
+- **Drag and drop** files or a `.zip` onto the window: on the list they become a new project, on an open project
+  they're added to it.
+- **Open with**: the installed app (Chrome, Edge) shows up in your system's *Open with* menu for `.zip`, `.com`,
+  `.exe` and `.img` files (it doesn't become the default). Such a file opens as a new project; an `.asm` file is added
+  to the open project.
+- **Share** (Android, installed app): share a file to PocketASM from another app.
 - **Start from an example** creates a project with one of the examples.
 - **⋯** next to a project: rename it, download it as `.zip`, delete it (projects in the browser) or remove it from
   the list (folders; the folder stays on your device).

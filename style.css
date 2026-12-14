@@ -210,6 +210,8 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 @media (min-width: 900px) and (max-width: 1099px) {
   #btn-step, #btn-over, #btn-screen { font-size: 0; padding-inline: 7px; }
 }
+/* drag and drop: a frame over the whole window while files are dragged over it */
+.dropzone { position: fixed; inset: 8px; z-index: 200; display: flex; align-items: center; justify-content: center; gap: 10px; border: 3px dashed var(--accent); border-radius: calc(var(--radius) * 2); background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--fg); font-size: 18px; font-weight: 600; pointer-events: none; }
 /* the disassembly (desktop: an editor tab when the program stops where there's no source) */
 #disasmview { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: auto; background: var(--bg2); color: var(--ed-fg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 4px 0; font: var(--ed-font)/var(--lh) var(--mono); }
 #disasmview .dl { flex: none; display: grid; grid-template-columns: 10ch 16ch minmax(0, 1fr); gap: 1.5ch; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 0 10px; min-height: 0; white-space: pre; }

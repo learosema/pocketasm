@@ -52,6 +52,7 @@
       <button id="ld-new" class="primary"><span data-icon="plus" data-size="14"></span> New project</button>
       <button id="ld-folder" hidden title="Open a folder of this device as a project (changes are written back)">Open folder…</button>
       <button id="ld-import" title="A .zip of a project, or single files">Import…</button>
+      <button id="ld-url" title="A GitHub repository or folder, or a .zip, .com or .exe file on a site that allows it">Open URL…</button>
       <input id="ld-file" type="file" multiple hidden accept=".zip,.asm,.inc,.s,.txt,.json,application/zip">
     </div>
     <h2>Recent projects</h2>
@@ -60,6 +61,8 @@
     <ul id="ld-examples" class="ld-examples" aria-label="Examples"></ul>
   </div>
 </div>
+
+<div id="dropzone" class="dropzone" hidden><span data-icon="upload" data-size="20"></span><span id="dropzone-text"></span></div>
 
 <div id="trustbar" class="trustbar" role="status" hidden>
   <span id="trust-text"></span>

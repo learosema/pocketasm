@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready, run } from './harness.mjs';
 import { EXAMPLES } from '../../js/examples.js';
 import { assemble } from '../../js/asm.js';
+import { makeZip } from '../../js/zip.js';
 
 /** Desktop: opens a sidebar view (a click on the open one would close the sidebar). */
 async function openView(page, view) {
@@ -1277,5 +1278,77 @@ msg     db 'exe without source$'`, { syntax: 'fasm' });
     assert.match(await page.textContent('#srcpane'), /inc ax/);
     assert.deepEqual(page.errors, []);
     await page.context().close();
+  });
+
+  describe('opening programs from anywhere', () => {
+    let page;
+    before(async () => { page = await openApp(browser, server.url); });
+    after(async () => { await page.context().close(); });
+    const COM = [...assemble('org 100h\n mov ah, 9\n mov dx, m\n int 21h\n mov ax, 4c00h\n int 21h\nm db "from afar$"', { syntax: 'nasm' }).bytes];
+
+    it('Open URL: a GitHub repository becomes a project, its program the main file', async () => {
+      // GitHub is mocked: the tests don't go to the network
+      await page.route('https://api.github.com/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify({ tree: [{ path: 'GAME.COM', type: 'blob', size: COM.length }, { path: 'README.md', type: 'blob', size: 5 }, { path: '.gitignore', type: 'blob', size: 1 }] }) }));
+      await page.route('https://raw.githubusercontent.com/**', (r) => r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' },
+        body: r.request().url().endsWith('GAME.COM') ? Buffer.from(COM) : 'hello' }));
+      page.once('dialog', (d) => d.accept('https://github.com/someone/afar'));
+      await menu(page, 'File', 'Open URL…');
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'afar');
+      assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['GAME.COM', 'README.md', 'pasm.json']);
+      assert.equal(await app(page, (p) => p.project.config.main), 'GAME.COM');
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), page.click('#btn-pause')]);
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'from afar');
+      await popup.close();
+    });
+
+    it('Open URL: a site that blocks it gets a clear message', async () => {
+      await page.route('https://blocked.example/**', (r) => r.abort());
+      page.once('dialog', (d) => d.accept('https://blocked.example/prod.zip'));
+      await menu(page, 'File', 'Open URL…');
+      await page.waitForFunction(() => /use Import/.test(document.getElementById('sb-status').textContent));
+      page.errors = page.errors.filter((e) => !/net::ERR_FAILED/.test(e)); // the browser logs the blocked request itself
+    });
+
+    it('drag and drop: files dropped on an open project are added to it', async () => {
+      await page.evaluate((bytes) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array(bytes)], 'DROP.COM'));
+        for (const type of ['dragenter', 'dragover', 'drop']) window.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }, COM);
+      await page.waitForFunction(() => window.__pocketasm.project.files.has('DROP.COM'));
+      assert.ok(await page.locator('#dropzone').isHidden());
+      assert.equal(await app(page, (p) => p.project.name), 'afar');
+    });
+
+    it('drag and drop on the landing screen: a .zip becomes a new project', async () => {
+      await page.click('#btn-home');
+      await page.waitForFunction(() => !document.getElementById('landing').hidden);
+      const zip = [...makeZip([{ path: 'pack/RUN.EXE', data: new Uint8Array([0x4d, 0x5a]) }, { path: 'pack/notes.txt', data: new TextEncoder().encode('hi') }])];
+      await page.evaluate((bytes) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array(bytes)], 'pack.zip'));
+        window.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, bubbles: true, cancelable: true }));
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }, zip);
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'pack');
+      assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['RUN.EXE', 'notes.txt', 'pasm.json'], 'the zip\'s one folder is the project');
+      assert.equal(await app(page, (p) => p.project.config.main), 'RUN.EXE');
+    });
+
+    it('share target: files shared to the app (kept by the service worker) become a project', async () => {
+      await page.evaluate(async (bytes) => {
+        const c = await caches.open('pocketasm-shared');
+        await c.put(new URL('shared/SHARED.COM', location.href).href, new Response(new Uint8Array(bytes)));
+      }, COM);
+      await page.goto(server.url + '?share-target');
+      await ready(page);
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'SHARED');
+      assert.equal(await app(page, (p) => p.project.config.main), 'SHARED.COM');
+      assert.equal(await page.evaluate(() => location.search), '', 'the address is clean again');
+      assert.equal(await page.evaluate(async () => (await (await caches.open('pocketasm-shared')).keys()).length), 0, 'the shared files are gone from the cache');
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
 });

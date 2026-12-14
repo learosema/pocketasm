@@ -1,9 +1,9 @@
 // Cache-first app shell. Bump VERSION when files change so that clients pick up the update.
-const VERSION = 'pocketasm-v27';
+const VERSION = 'pocketasm-v28';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/asm.js', 'js/nasm.js', 'js/x86.js', 'js/remote.js', 'js/core/machine.js', 'js/core/worker.js', 'js/core/dosfs.js',
   'js/core/pocketasm-core.wasm', 'js/audio-worklet.js', 'js/midi.js', 'js/cp437.js', 'js/editor.js', 'js/export.js',
-  'js/examples.js', 'js/snippets.js', 'js/files.js', 'js/help.js', 'js/screen.js', 'js/theme.js', 'js/project.js', 'js/explorer.js', 'js/landing.js', 'js/zip.js', 'js/disasm.js', 'js/icons.js', 'js/menubar.js',
+  'js/examples.js', 'js/snippets.js', 'js/files.js', 'js/help.js', 'js/screen.js', 'js/theme.js', 'js/project.js', 'js/explorer.js', 'js/landing.js', 'js/zip.js', 'js/disasm.js', 'js/openurl.js', 'js/icons.js', 'js/menubar.js',
   'docs/index.md', 'docs/getting-started.md', 'docs/projects.md', 'docs/assembler.md', 'docs/instructions.md', 'docs/machine.md', 'docs/bios-dos.md',
   'docs/debugger.md', 'docs/export.md', 'docs/snippets.md'];
 
@@ -11,7 +11,22 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== SHARED_CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+});
+// Android share target (manifest share_target): keep the shared files, then open the app, which makes a project of them
+const SHARED_CACHE = 'pocketasm-shared';
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'POST' || url.origin !== location.origin || !url.pathname.endsWith('/share-target')) return;
+  e.respondWith((async () => {
+    const form = await e.request.formData();
+    const cache = await caches.open(SHARED_CACHE);
+    for (const f of form.getAll('files')) {
+      if (typeof f === 'string') continue;
+      await cache.put(new URL('shared/' + encodeURIComponent(f.name), self.registration.scope).href, new Response(f));
+    }
+    return Response.redirect(new URL('./?share-target', self.registration.scope).href, 303);
+  })());
 });
 self.addEventListener('fetch', (e) => {
   const req = e.request;
