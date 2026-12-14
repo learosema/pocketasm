@@ -3,6 +3,7 @@
 import { baseOf, parentOf, joinPath, isValidName, isTextFile, CONFIG_FILE } from './project.js';
 import { isDosName } from './core/dosfs.js';
 import { CP437 } from './cp437.js';
+import { iconEl } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
 const size = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
@@ -63,10 +64,11 @@ export class Explorer {
         const changed = p.untrusted && (p.overlay.has(e.path) || (e.dir && [...p.overlay.keys()].some((k) => k.startsWith(e.path + '/'))));
         b.className = (e.path === this.sel ? 'sel ' : '') + (e.path === active ? 'open ' : '') + (dos ? '' : 'nodos ') + (changed ? 'changed' : '');
         const tw = document.createElement('span'); tw.className = 'tw'; tw.setAttribute('aria-hidden', 'true');
-        tw.textContent = e.dir ? (this.expanded.has(e.path) ? '▾' : '▸') : '';
+        if (e.dir) tw.append(iconEl(this.expanded.has(e.path) ? 'chevronDown' : 'chevronRight', 12));
         const fn = document.createElement('span'); fn.className = 'fn'; fn.textContent = e.name;
         b.append(tw, fn);
-        if (e.path === main) { const m = document.createElement('span'); m.className = 'badge'; m.textContent = '▶ main'; b.append(m); }
+        if (e.path === main) { const m = document.createElement('span'); m.className = 'badge'; m.append(iconEl('play', 10), ' main'); b.append(m); }
+        if (changed) { const c = document.createElement('span'); c.className = 'chg'; c.append(iconEl('dot', 10)); b.append(c); }
         if (!e.dir) { const s = document.createElement('span'); s.className = 'fs'; s.textContent = size(e.size); b.append(s); }
         if (e.dir) li.setAttribute('aria-expanded', this.expanded.has(e.path) ? 'true' : 'false');
         b.title = dos ? `C:\\${e.path.replace(/\//g, '\\').toUpperCase()}` : `${e.path}: not visible to DOS programs (not an 8.3 name)`;

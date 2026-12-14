@@ -1,6 +1,7 @@
 // landing.js - the start screen: recent projects, new project, open a folder, import, start from an example.
 
 import { listProjects, needsPermission } from './project.js';
+import { iconEl } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,7 +48,7 @@ export async function renderLanding({ actions, examples, onExample, current }) {
     const menu = document.createElement('details');
     menu.className = 'menu';
     const sum = document.createElement('summary');
-    sum.innerHTML = '<span aria-hidden="true">⋯</span>';
+    sum.append(iconEl('more'));
     sum.setAttribute('aria-label', `More for ${meta.name}`);
     const box = document.createElement('div');
     box.append(button('Rename', () => { menu.open = false; actions.rename(meta); }));

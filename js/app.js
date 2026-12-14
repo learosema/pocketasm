@@ -5,6 +5,7 @@ import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
 import { TextRenderer, TEXT_W, TEXT_H } from './screen.js';
+import { iconEl, fillIcons } from './icons.js';
 import { themePreference, setTheme } from './theme.js';
 import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
@@ -21,6 +22,7 @@ import { renderLanding } from './landing.js';
 import { makeZip, readZip } from './zip.js';
 
 const $ = (id) => document.getElementById(id);
+fillIcons(); // the SVG icons of the static markup (index.html)
 const store = {
   get(k, d = '') { try { return localStorage.getItem('pocketasm.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('pocketasm.' + k, v); } catch { /* storage unavailable */ } },
@@ -42,20 +44,15 @@ let rafId = 0;
 let prevRegs = null;
 let lastDbg = 0;
 
-/** Button content: a decorative symbol hidden from screen readers plus a text label (visible or visually hidden). */
-function iconLabel(el, icon, label, showLabel = false) {
+/** Button content: an SVG icon (js/icons.js, hidden from screen readers) plus a text label (visible or visually hidden). */
+function iconLabel(el, name, label, showLabel = false, size = 16) {
   el.textContent = '';
-  const i = document.createElement('span');
-  i.setAttribute('aria-hidden', 'true');
-  if (icon.startsWith('<svg')) { i.innerHTML = icon; i.className = 'svgicon'; } else i.textContent = icon;
   const t = document.createElement('span');
   t.textContent = showLabel ? ' ' + label : label;
   if (!showLabel) t.className = 'visually-hidden';
-  el.append(i, t);
+  el.append(iconEl(name, size), t);
 }
-// the pause sign (U+23F8) is missing from many fonts: draw it
-const PAUSE_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3" y="2" width="3.5" height="12" rx="1" fill="currentColor"/><rect x="9.5" y="2" width="3.5" height="12" rx="1" fill="currentColor"/></svg>';
-const setRunning = (on) => { running = on; iconLabel($('btn-pause'), on ? PAUSE_ICON : '▶', on ? 'Pause' : 'Continue'); };
+const setRunning = (on) => { running = on; iconLabel($('btn-pause'), on ? 'pause' : 'play', on ? 'Pause' : 'Continue', false, 14); };
 
 const status = (msg, cls = '') => { const s = $('status'); s.textContent = msg; s.className = cls; };
 
@@ -191,11 +188,11 @@ function renderTabs() {
     const b = document.createElement('button');
     b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', path === activePath ? 'true' : 'false');
     b.title = path;
-    if (path === main) { const m = document.createElement('span'); m.className = 'main'; m.textContent = '▶'; m.title = 'Run assembles this file'; b.append(m); }
+    if (path === main) { const m = document.createElement('span'); m.className = 'main'; m.title = 'Run assembles this file'; m.append(iconEl('play', 10)); b.append(m); }
     b.append(baseOf(path));
     b.addEventListener('click', () => openFile(path));
     const x = document.createElement('button');
-    x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.innerHTML = '<span aria-hidden="true">×</span>';
+    x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
     x.setAttribute('aria-label', `Close ${baseOf(path)}`);
     x.addEventListener('click', () => closeTab(path));
     tab.append(b, x);
@@ -330,7 +327,7 @@ async function openProjectNow(meta, { ask = true } = {}) {
   updateTrustBar();
   const notes = [];
   if (project.skipped) notes.push(`${project.skipped} hidden or very large entries not loaded`);
-  if (project.untrusted) notes.push('programs work on a copy of the folder; ⚙ to let them write to it');
+  if (project.untrusted) notes.push('programs work on a copy of the folder; Settings can let them write to it');
   status(`Opened ${project.name}${notes.length ? ` (${notes.join('; ')})` : ''}`, 'ok');
   if (project.configError) status(project.configError, 'err');
   return true;
@@ -651,7 +648,7 @@ function applySound(on) {
   machine.muted = !on;
   const b = $('btn-sound');
   b.setAttribute('aria-pressed', on ? 'true' : 'false');
-  iconLabel(b, on ? '🔊' : '🔇', 'Sound');
+  iconLabel(b, on ? 'sound' : 'mute', 'Sound');
 }
 applySound(store.get('sound', 'on') !== 'off');
 // MIDI: the device lists are filled (and access requested) only when the user opens a list, or a device was chosen before
@@ -803,7 +800,7 @@ canvas.addEventListener('pointerdown', () => canvas.focus());
 
 // on-screen keys for touch devices
 const PAD_NAMES = { ArrowLeft: 'Left arrow', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowRight: 'Right arrow' };
-const PAD = [['←', 'ArrowLeft', 'ArrowLeft'], ['↑', 'ArrowUp', 'ArrowUp'], ['↓', 'ArrowDown', 'ArrowDown'], ['→', 'ArrowRight', 'ArrowRight'],
+const PAD = [['arrowLeft', 'ArrowLeft', 'ArrowLeft'], ['arrowUp', 'ArrowUp', 'ArrowUp'], ['arrowDown', 'ArrowDown', 'ArrowDown'], ['arrowRight', 'ArrowRight', 'ArrowRight'],
   ['Space', 'Space', ' '], ['Enter', 'Enter', 'Enter'], ['Esc', 'Escape', 'Escape'], ['Y', 'KeyY', 'y'], ['N', 'KeyN', 'n']];
 for (const [label, code, key] of PAD) {
   const b = document.createElement('button');
@@ -935,7 +932,7 @@ function renderSnippets() {
     li.addEventListener('click', () => { editor.insertSnippet(snippetText(code, editor.value)); showTab('code'); status(`Inserted “${s.name}”`); });
     if (s.user) {
       const d = document.createElement('button');
-      d.className = 'del'; iconLabel(d, '✕', `Delete snippet “${s.name}”`); d.title = 'Delete snippet';
+      d.className = 'del'; iconLabel(d, 'close', `Delete snippet “${s.name}”`, false, 14); d.title = 'Delete snippet';
       d.addEventListener('click', (e) => {
         e.stopPropagation();
         if (confirm(`Delete snippet “${s.name}”?`)) { userSnippets = userSnippets.filter((u) => u.id !== s.id); saveUserSnippets(userSnippets); renderSnippets(); }
@@ -1086,7 +1083,7 @@ function renderDrives() {
     box.append(row);
   }
   const add = document.createElement('button');
-  add.type = 'button'; add.textContent = '+ Add drive'; add.id = 'set-drive-add';
+  add.type = 'button'; add.id = 'set-drive-add'; add.append(iconEl('plus', 14), ' Add drive');
   const free = [...'DEFGHIJKLMNOPQRSTUVWXYZ'].find((l) => !used.has(l));
   add.disabled = !folders.length || !free;
   add.addEventListener('click', () => save({ ...Object.fromEntries(Object.entries(drives).map(([k, v]) => [k.replace(/:$/, '').toUpperCase(), v])), [free]: folders[0] }));
