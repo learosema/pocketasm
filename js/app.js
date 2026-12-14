@@ -1174,9 +1174,10 @@ function updateDebug(force = false, reveal = false) {
   // stopped in another file (an include): show that one
   if (file && file !== activePath && reveal && project?.files.has(file)) openFile(file);
   editor.setCurrent(file === activePath ? line : 0, reveal);
-  // stopped where there's no source (a .COM/.EXE without it, the BIOS, …): the disassembly (desktop: a tab of its own)
+  // a program without source (.COM/.EXE/.IMG): the disassembly opens by itself (desktop: a tab of its own). A source
+  // program paused elsewhere (the BIOS waiting for a key, …) keeps the editor: View → Disassembly shows it.
   const noSource = !stmt && loaded && !running && !machine.exited;
-  if (reveal && wide()) { if (noSource) showDisasmPane(); else if (stmt && $('codemain').dataset.pane === 'disasm') showEditorPane(); }
+  if (reveal && wide()) { if (noSource && result?.binary) showDisasmPane(); else if (stmt && $('codemain').dataset.pane === 'disasm') showEditorPane(); }
   if (!running) renderDisasm();
 
   const visible = wide() ? !$('side').hidden && $('side').dataset.view === 'debug' : document.querySelector('.panel.active')?.dataset.panel === 'run';
@@ -1653,6 +1654,7 @@ menuBar($('menubar'), [
     { label: 'Snippets', action: () => setView('snippets') },
     { label: 'Debug', action: () => setView('debug') },
     { label: 'Export', action: () => showTab('export'), disabled: noProject() },
+    { label: 'Disassembly', action: showDisasmPane, disabled: noProject() },
     '-',
     { label: $('side').hidden ? 'Show the sidebar' : 'Hide the sidebar', action: () => { $('side').hidden = !$('side').hidden; updateActivity(); } },
     { label: 'Screen', action: showScreen },

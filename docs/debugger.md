@@ -43,8 +43,8 @@ land in the BIOS. A step on `hlt` waits for the next interrupt.
 A `.COM`, `.EXE` or boot sector image (`.IMG`, loaded at 0000:7C00) in the project runs without assembling: select it in
 the explorer and press **Run** (it becomes the [main file](projects.md#the-main-file)). Where there is no source (such a
 program, or the BIOS, or code the program wrote itself), the debugger shows the **disassembly** around `CS:IP`
-instead: on the desktop in a *Disassembly* tab next to the files (it opens by itself when the program stops there),
-on a phone in the run screen. Click a line for a breakpoint on that address. **Over** (F8) runs a `call`, `int`,
+instead: on the desktop in a *Disassembly* tab next to the files (it opens by itself for a program without source;
+**View → Disassembly** opens it any time), on a phone in the run screen. Click a line for a breakpoint on that address. **Over** (F8) runs a `call`, `int`,
 `loop` or `rep` instruction to its end.
 
 The disassembly uses NASM syntax, the way `ndisasm` writes it (`mov ax,[bx+si+0x5]`, jumps with their target address).
