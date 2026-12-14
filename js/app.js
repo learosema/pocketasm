@@ -11,6 +11,7 @@ import { themePreference, setTheme } from './theme.js';
 import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
+import { disasmMem } from './disasm.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
 import { download } from './files.js';
@@ -175,6 +176,12 @@ function showExportPane() {
   $('codemain').dataset.pane = 'export';
   renderTabs(); updateActivity(); refreshExport();
 }
+let disasmOpen = false;
+function showDisasmPane() {
+  disasmOpen = true;
+  $('codemain').dataset.pane = 'disasm';
+  renderTabs(); updateActivity(); renderDisasm();
+}
 function showEditorPane() {
   if ($('codemain').dataset.pane === 'editor') return;
   $('codemain').dataset.pane = 'editor';
@@ -271,7 +278,7 @@ function openScreenWindow() {
     clearInterval(watch);
     for (const el of screenParts()) $('screenpark').append(el);
     canvas.style.width = ''; canvas.style.maxWidth = ''; canvas.style.flex = '';
-    if (running) { stopRun().then(() => { render(); status('Paused (the screen window was closed)'); }); }
+    if (running) { stopRun().then(() => { render(); status('Paused (the screen window was closed)'); updateDebug(true, true); }); }
   };
   w.addEventListener('pagehide', gone);
   const watch = setInterval(() => { if (w.closed) gone(); }, 500);
@@ -441,6 +448,20 @@ function renderTabs() {
     x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
     x.setAttribute('aria-label', 'Close Export');
     x.addEventListener('click', () => { exportOpen = false; $('codemain').dataset.pane = 'editor'; renderTabs(); updateActivity(); });
+    tab.append(b, x);
+    box.append(tab);
+  }
+  if (disasmOpen && wide()) {
+    // desktop: the disassembly is a read-only editor tab too
+    const tab = document.createElement('div');
+    tab.className = 'edtab' + ($('codemain').dataset.pane === 'disasm' ? ' active' : '');
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.append(iconEl('debug', 12), ' Disassembly');
+    b.addEventListener('click', showDisasmPane);
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
+    x.setAttribute('aria-label', 'Close Disassembly');
+    x.addEventListener('click', () => { disasmOpen = false; $('codemain').dataset.pane = 'editor'; renderTabs(); updateActivity(); });
     tab.append(b, x);
     box.append(tab);
   }
@@ -735,7 +756,22 @@ for (const [label, text] of QUICK) {
 function mainSource() {
   const main = project?.mainFile(activePath);
   if (!main) return null;
+  if (BINARY_RE.test(main)) return { main, binary: true };
   return { main, text: main === activePath ? editor.value : project.readText(main) };
+}
+
+// A program without source: .EXE (by its MZ signature), .IMG (a boot sector at 0000:7C00), otherwise a .COM
+const BINARY_RE = /\.(com|exe|img)$/i;
+function binaryResult(path) {
+  const bytes = project.read(path) || new Uint8Array(0);
+  const exe = bytes.length >= 2 && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d));
+  const boot = !exe && /\.img$/i.test(path);
+  const r = { ...EMPTY, ok: true, bytes, org: exe ? 0 : boot ? 0x7c00 : 0x100, main: path, binary: true };
+  if (exe) r.format = 'mz', r.mz = { headerSize: (bytes[8] | (bytes[9] << 8)) * 16, relocs: bytes[6] | (bytes[7] << 8) };
+  const fail = (msg) => Object.assign(r, { ok: false, errors: [{ line: 1, msg }] });
+  if (!bytes.length) fail('the file is empty');
+  else if (!exe && !boot && bytes.length > 0xff00) fail('a .COM program can be at most 65,280 bytes (FF00h)');
+  return r;
 }
 const fileOf = (s) => s.file || result?.main;
 const EMPTY = { ok: false, errors: [], org: 0, bytes: new Uint8Array(0), stmts: [], symbols: new Map(), addrLine: new Map(), listing: '' };
@@ -744,6 +780,7 @@ function doAssemble(toast = true, refresh = true) {
   const src = mainSource();
   let r;
   if (!src) r = { ...EMPTY, main: null };
+  else if (src.binary) r = binaryResult(src.main);
   else {
     const include = (name, from) => {
       const got = project.resolveInclude(name, from, src.main);
@@ -772,6 +809,7 @@ function doAssemble(toast = true, refresh = true) {
   sp.disabled = !n;
   sp.onclick = n ? () => openFile(where(r.errors[0]), { line: r.errors[0].line }) : null;
   if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
+  else if (r.ok && r.binary) status(`${baseOf(r.main)} · ${r.bytes.length} bytes · ${r.format === 'mz' ? '.EXE' : r.org === 0x7c00 ? 'boot sector' : '.COM'}, no source: the debugger shows the disassembly`, 'ok');
   else if (r.ok) status(`OK · ${baseOf(r.main)} · ${r.bytes.length} bytes · org 0x${hex(r.org, 4)}`, 'ok');
   else status(`${r.errors.length} error${r.errors.length > 1 ? 's' : ''} — ${label(r.errors[0]).toLowerCase()}: ${r.errors[0].msg}`, 'err');
   if (refresh && (wide() ? $('codemain').dataset.pane === 'export' : document.querySelector('.panel.active')?.dataset.panel === 'export')) refreshExport();
@@ -799,8 +837,10 @@ function stmtAt(cs, ip) {
   return result.stmts.find((s) => s.bytes.length && stmtLin(s) === lin) || null;
 }
 
+const addrBps = new Set(); // breakpoints set in the disassembly (linear addresses)
 function applyBreakpoints() {
   machine.breakpoints.clear();
+  for (const lin of addrBps) machine.breakpoints.add(lin);
   if (!result || !result.ok) return;
   for (const [file, lines] of bpsByFile) {
     for (const line of lines) {
@@ -819,7 +859,7 @@ async function start() {
   if (!r.ok) { showTab('code'); openFile(r.errors[0].file || r.main, { line: r.errors[0].line }); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   stopRun();
-  writeOutput(r);
+  if (!r.binary) writeOutput(r);
   const run = project.config.run || {};
   let stdin = null;
   if (run.stdin) {
@@ -833,6 +873,8 @@ async function start() {
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
   loaded = true;
   loadedBytes = r.bytes; loadedOrg = r.org;
+  knownStarts.clear();
+  knownStarts.add(((machine.cpu.s[CS] << 4) + machine.cpu.ip) & 0xfffff); // the entry point
   updateRunButton();
   prevRegs = null;
   applyBreakpoints();
@@ -989,8 +1031,15 @@ async function stepOver() {
   await stopRun();
   const cpu = machine.cpu;
   const cur = stmtAt(cpu.s[CS], cpu.ip);
-  if (!cur) return finishStep(await machine.stepOne());
-  const res = await machine.stepOver((cpu.ip + cur.bytes.length) & 0xffff);
+  let len = cur?.bytes.length;
+  if (!cur) {
+    // no source here: the disassembler says whether the instruction calls something (call, int, loop, rep …)
+    const d = disasmMem(machine.mem, cpu.s[CS], cpu.ip, 1)[0];
+    const calls = /^(?:(?:lock|[c-gs]s) )*(?:call|int|into|loop\w*)\b/.test(d.text) || /^rep/.test(d.text);
+    if (!calls) return finishStep(await machine.stepOne());
+    len = d.len;
+  }
+  const res = await machine.stepOver((cpu.ip + len) & 0xffff);
   if (res === 'running') {
     setRunning(true); startRenderLoop();
     return;
@@ -1125,6 +1174,10 @@ function updateDebug(force = false, reveal = false) {
   // stopped in another file (an include): show that one
   if (file && file !== activePath && reveal && project?.files.has(file)) openFile(file);
   editor.setCurrent(file === activePath ? line : 0, reveal);
+  // stopped where there's no source (a .COM/.EXE without it, the BIOS, …): the disassembly (desktop: a tab of its own)
+  const noSource = !stmt && loaded && !running && !machine.exited;
+  if (reveal && wide()) { if (noSource) showDisasmPane(); else if (stmt && $('codemain').dataset.pane === 'disasm') showEditorPane(); }
+  if (!running) renderDisasm();
 
   const visible = wide() ? !$('side').hidden && $('side').dataset.view === 'debug' : document.querySelector('.panel.active')?.dataset.panel === 'run';
   if (!force && !visible) return;
@@ -1141,7 +1194,7 @@ function updateDebug(force = false, reveal = false) {
   $('flags').innerHTML = FLAGS.map(([n, m]) => `<span class="${cpu.fl & m ? 'on' : ''}">${n}${cpu.fl & m ? 1 : 0}</span>`).join('') + `<span>fl ${hex(cpu.fl, 4)}</span>`;
   prevRegs = cur;
 
-  renderSourcePane(file, line);
+  if (!stmt && loaded && !running && !machine.exited) renderDisasmSrcPane(); else renderSourcePane(file, line);
 
   // stack
   const ss = cpu.s[SS] << 4, sp = cpu.r[4] & 0xffff;
@@ -1189,6 +1242,64 @@ function renderSourcePane(file, line) {
     html += `<div class="sl${cls}"><span class="ln">${n}</span>${highlightLine(src[n - 1]) || ' '}</div>`;
   }
   pane.innerHTML = html;
+}
+
+/**
+ * Instructions around CS:IP: `before` earlier ones (found by decoding from up to 24 bytes back: the longest chain of valid
+ * instructions that ends exactly at IP) and `after` from IP on.
+ */
+// linear addresses known to start an instruction: the entry point and every place the program stopped at. Decoding
+// forward from one of them is reliable; guessing backwards from IP isn't (data or the PSP's zeros decode too).
+const knownStarts = new Set();
+function disasmWindow(before, after) {
+  const cpu = machine.cpu, cs = cpu.s[CS], ip = cpu.ip, mem = machine.mem;
+  knownStarts.add(((cs << 4) + ip) & 0xfffff);
+  let best = [];
+  for (let back = 256; back >= 1 && best.length < before; back--) {
+    const from = (ip - back) & 0xffff;
+    if (!knownStarts.has(((cs << 4) + from) & 0xfffff)) continue;
+    const chain = [];
+    let p = from, used = 0;
+    while (used < back) { const d = disasmMem(mem, cs, p, 1)[0]; chain.push(d); used += d.len; p = (p + d.len) & 0xffff; }
+    if (used === back) best = chain;
+  }
+  if (!best.length) for (let back = 24; back >= 1; back--) { // no known start: the longest chain of valid instructions
+    const chain = [];
+    let p = (ip - back) & 0xffff, used = 0;
+    while (used < back) { const d = disasmMem(mem, cs, p, 1)[0]; if (d.bad) break; chain.push(d); used += d.len; p = (p + d.len) & 0xffff; }
+    if (used === back && chain.length > best.length) best = chain;
+  }
+  return [...best.slice(-before), ...disasmMem(mem, cs, ip, after + 1)];
+}
+const hexBytes = (bs) => bs.map((v) => hex(v, 2)).join('');
+function renderDisasm() {
+  const box = $('disasmview');
+  if (!wide() || $('codemain').dataset.pane !== 'disasm') return;
+  if (!loaded || machine.exited) { box.innerHTML = '<p class="hint">Run or step the program: the disassembly follows CS:IP. Click a line for a breakpoint.</p>'; return; }
+  const cs = machine.cpu.s[CS], ip = machine.cpu.ip;
+  let html = '';
+  for (const d of disasmWindow(8, 40)) {
+    const cls = (d.ip === ip ? ' cur' : '') + (addrBps.has(d.lin) ? ' bp' : '');
+    html += `<button type="button" class="dl${cls}" data-lin="${d.lin}" aria-label="${hex4(cs)}:${hex4(d.ip)} ${esc(d.text)}${addrBps.has(d.lin) ? ', breakpoint' : ''}"><span class="ad">${hex4(cs)}:${hex4(d.ip)}</span><span class="hx">${hexBytes(d.bytes)}</span><span class="tx">${esc(d.text)}</span></button>`;
+  }
+  box.innerHTML = html;
+  box.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
+}
+$('disasmview').addEventListener('click', (e) => {
+  const row = e.target.closest('.dl');
+  if (!row) return;
+  const lin = +row.dataset.lin;
+  if (addrBps.has(lin)) addrBps.delete(lin); else addrBps.add(lin);
+  applyBreakpoints(); renderDisasm(); renderBreakpoints();
+  status(`${addrBps.has(lin) ? 'Breakpoint set at' : 'Breakpoint removed from'} ${row.querySelector('.ad').textContent}`);
+});
+/** Phones: the run screen's source pane shows the instructions around CS:IP when there's no source. */
+function renderDisasmSrcPane() {
+  const pane = $('srcpane');
+  pane.hidden = false;
+  const cs = machine.cpu.s[CS], ip = machine.cpu.ip;
+  pane.innerHTML = disasmWindow(SRC_CONTEXT, SRC_CONTEXT + 1).map((d) =>
+    `<div class="sl${d.ip === ip ? ' cur' : ''}${addrBps.has(d.lin) ? ' bp' : ''}"><span class="ln">${hex4(cs)}:${hex4(d.ip)}</span>${esc(d.text)}</div>`).join('');
 }
 
 function parseAddr(text) {
@@ -1331,7 +1442,7 @@ function fillProjectSettings() {
   main.textContent = '';
   const auto = project.mainFile(null);
   main.append(option('', `Automatic${auto && !c.main ? ` (${auto})` : ''}`));
-  for (const f of files.filter((x) => SOURCE_RE.test(x))) main.append(option(f, f));
+  for (const f of files.filter((x) => SOURCE_RE.test(x) || BINARY_RE.test(x))) main.append(option(f, f));
   main.value = c.main && project.findPath(String(c.main)) ? project.findPath(String(c.main)) : '';
   for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === project.syntaxOf(project.mainFile(activePath) || '', syntax);
   if (document.activeElement !== $('set-args')) $('set-args').value = c.run?.args ?? '';
@@ -1447,6 +1558,7 @@ const explorer = new Explorer({
   mainPath: () => project?.mainFile(activePath),
   openFile: (path) => { openFile(path); if (!wide()) showTab('code'); },
   setMain: (path) => { project.setConfig({ main: path }); explorer.render(); renderTabs(); doAssemble(false); },
+  runFile: (path) => { project.setConfig({ main: path }); explorer.render(); renderTabs(); runFresh(); },
   download: (name, data) => download(name, data),
   status,
 });

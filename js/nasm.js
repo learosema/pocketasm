@@ -26,6 +26,12 @@ const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolut
 export function translateNasm(lines, { readableParams = false, mz = false } = {}) {
   const out = [];
   let macro = null; // { name, params: [names for %1, %2, ...] }
+  // conditional assembly: %ifdef / %ifndef / %if, %elif…, %else, %endif. A skipped line becomes an empty line (or, when
+  // the code is converted for the user, a comment), so the line numbers stay the same.
+  const defines = new Map(); // %define / %assign name -> value text ('' for a flag)
+  const conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
+  const active = () => !conds.length || conds[conds.length - 1].on;
+  const skip = (raw) => out.push(readableParams && raw.trim() ? '; ' + raw.trim() : '');
 
   const toLocal = (name) => 'L_' + name;
 
@@ -33,6 +39,31 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
     const raw = lines[idx];
     let s = stripComment(raw);
     let t = s.trim();
+
+    const c = /^%(ifdef|ifndef|if|elifdef|elifndef|elif|else|endif)\b\s*(.*)$/i.exec(t);
+    if (c && !macro) {
+      const kind = c[1].toLowerCase(), arg = c[2].trim();
+      const fail = (msg) => { throw Object.assign(new Error(msg), { nasmLine: idx + 1 }); };
+      const test = (k) => {
+        if (k.endsWith('def')) { if (!/^[A-Za-z_.@?$][\w.@$?#~]*$/.test(arg)) fail(`%${kind} needs a name`); return defines.has(arg) === !k.endsWith('ndef'); }
+        return condValue(arg, defines, fail) !== 0;
+      };
+      if (kind.startsWith('if')) { const outer = active(); const on = outer && test(kind.slice(2)); conds.push({ on, done: on, outer }); }
+      else {
+        const top = conds[conds.length - 1];
+        if (!top) fail(`'%${kind}' without '%if'`);
+        if (kind === 'endif') conds.pop();
+        else if (kind === 'else') { top.on = top.outer && !top.done; top.done = true; }
+        else { const on = top.outer && !top.done && test(kind.slice(4)); top.on = on; top.done ||= on; }
+      }
+      skip(raw);
+      continue;
+    }
+    if (!active()) { skip(raw); continue; }
+    let dm;
+    if (!macro && (dm = /^%(?:define|assign|xdefine)\s+([A-Za-z_.@?$][\w.@$?#~]*)(?:\s+(.*))?$/i.exec(t))) defines.set(dm[1], (dm[2] ?? '').trim());
+    if (!macro && (dm = /^%undef\s+([A-Za-z_.@?$][\w.@$?#~]*)\s*$/i.exec(t))) { defines.delete(dm[1]); out.push(''); continue; }
+    if (!macro && (dm = /^%define\s+([A-Za-z_.@?$][\w.@$?#~]*)\s*$/i.exec(t))) { out.push(''); continue; } // a flag for %ifdef
 
     // [bits 16] / [org 100h] style directives
     let m = /^\[\s*(.*?)\s*\]$/.exec(t);
@@ -108,7 +139,61 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
       .replace(/^(\s*(?:[A-Za-z_.@?$][\w.@$?#~]*\s*:?\s+)?)alignb\b/i, '$1align');
     out.push(s);
   }
+  if (conds.length) throw Object.assign(new Error("'%if' without '%endif'"), { nasmLine: lines.length });
   return out;
+}
+
+/**
+ * Value of a %if / %elif condition: numbers, %define'd names, ( ), unary - ! ~, * / % + - << >> < <= > >= == != & ^ |
+ * && ||. Comparisons and logic give 1 or 0, like NASM.
+ */
+function condValue(text, defines, fail, depth = 0) {
+  if (depth > 20) fail('%if: definitions nest too deep');
+  const toks = text.match(/0x[0-9a-f]+|\$[0-9a-f]+|[0-9][0-9a-f]*[hbqod]?|[A-Za-z_.@?$][\w.@$?#~]*|<<|>>|<=|>=|==|!=|<>|&&|\|\||\S/gi) || [];
+  let i = 0;
+  const num = (w) => {
+    let m;
+    if ((m = /^0x([0-9a-f]+)$/i.exec(w)) || (m = /^\$([0-9a-f]+)$/i.exec(w)) || (m = /^([0-9][0-9a-f]*)h$/i.exec(w))) return parseInt(m[1], 16);
+    if ((m = /^([01]+)b$/i.exec(w))) return parseInt(m[1], 2);
+    if ((m = /^([0-7]+)[qo]$/i.exec(w))) return parseInt(m[1], 8);
+    if (/^[0-9]+d?$/i.test(w)) return parseInt(w, 10);
+    return null;
+  };
+  const prim = () => {
+    const t = toks[i++];
+    if (t === undefined) fail('%if: expression expected');
+    if (t === '(') { const v = expr(0); if (toks[i++] !== ')') fail("%if: missing ')'"); return v; }
+    if (t === '-') return -prim();
+    if (t === '+') return prim();
+    if (t === '!') return prim() ? 0 : 1;
+    if (t === '~') return ~prim();
+    const n = num(t);
+    if (n !== null) return n;
+    if (defines.has(t)) { const d = defines.get(t); return d === '' ? 0 : condValue(d, defines, fail, depth + 1); }
+    return fail(`%if: '${t}' is not a number or a %define`);
+  };
+  const LEVELS = [['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!=', '<>', '<', '<=', '>', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
+  const ap = (op, a, b) => {
+    switch (op) {
+      case '||': return a || b ? 1 : 0; case '&&': return a && b ? 1 : 0;
+      case '|': return a | b; case '^': return a ^ b; case '&': return a & b;
+      case '==': return a === b ? 1 : 0; case '!=': case '<>': return a !== b ? 1 : 0;
+      case '<': return a < b ? 1 : 0; case '<=': return a <= b ? 1 : 0; case '>': return a > b ? 1 : 0; case '>=': return a >= b ? 1 : 0;
+      case '<<': return a << b; case '>>': return a >> b;
+      case '+': return a + b; case '-': return a - b; case '*': return a * b;
+      case '/': if (!b) fail('%if: division by zero'); return Math.trunc(a / b);
+      default: if (!b) fail('%if: division by zero'); return a % b;
+    }
+  };
+  const expr = (lv) => {
+    if (lv === LEVELS.length) return prim();
+    let a = expr(lv + 1);
+    while (LEVELS[lv].includes(toks[i])) { const op = toks[i++]; a = ap(op, a, expr(lv + 1)); }
+    return a;
+  };
+  const v = expr(0);
+  if (i < toks.length) fail(`%if: unexpected '${toks[i]}'`);
+  return v;
 }
 
 /* ------------------------------------------------------------ expressions: NASM operators -> FASM */

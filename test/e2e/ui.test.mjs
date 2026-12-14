@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready, run } from './harness.mjs';
 import { EXAMPLES } from '../../js/examples.js';
+import { assemble } from '../../js/asm.js';
 
 /** Desktop: opens a sidebar view (a click on the open one would close the sidebar). */
 async function openView(page, view) {
@@ -1172,5 +1173,109 @@ segment stack stack
     });
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
+  describe('running programs without source (.COM, .EXE)', () => {
+    let page;
+    before(async () => { page = await openApp(browser, server.url); });
+    after(async () => { await page.context().close(); });
+    const bin = (src, opts = { syntax: 'nasm' }) => { const r = assemble(src, opts); assert.deepEqual(r.errors, []); return [...r.bytes]; };
+    // a .COM: prints, then counts in a loop (with a call) until a key comes
+    const COM = bin(`org 100h
+        mov ah, 9
+        mov dx, msg
+        int 21h
+again:  call count
+        mov ah, 1
+        int 16h
+        jz again
+        xor ax, ax
+        int 16h
+        mov ax, 4c05h
+        int 21h
+count:  inc word [n]
+        ret
+n       dw 0
+msg     db 'binary$'`);
+    const writeBin = (name, bytes) => app(page, `(p) => p.project.write(${JSON.stringify(name)}, new Uint8Array(${JSON.stringify(bytes)}))`);
+
+    it('runs a .COM from the explorer (it becomes the main file)', async () => {
+      await writeBin('PROG.COM', COM);
+      await openView(page, 'files');
+      await page.click('#ex-tree button:has-text("PROG.COM")');
+      assert.ok(await page.locator('#ex-run').isVisible(), 'a program gets a Run button');
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), page.click('#ex-run')]);
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+      assert.equal(await app(page, (p) => p.project.config.main), 'PROG.COM');
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'binary');
+      await popup.close();
+      await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    });
+
+    it('shows the disassembly where there is no source, with breakpoints on addresses', async () => {
+      // paused somewhere in the loop: the Disassembly tab opens on its own, the current line marked
+      await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'disasm');
+      assert.ok(await page.locator('#edtabs button:has-text("Disassembly")').isVisible());
+      const cur = await page.textContent('#disasmview .dl.cur .tx');
+      assert.ok(cur.length > 0, 'the current instruction is marked');
+      // a breakpoint on `inc word [n]` (count), then continue: it stops there
+      const row = page.locator('#disasmview .dl:has-text("inc word")').first();
+      await row.click();
+      assert.equal(await app(page, (p) => p.machine.breakpoints.size), 1);
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning && /inc word/.test(document.querySelector('#disasmview .dl.cur')?.textContent || ''));
+      await row.click(); // remove it again
+      assert.equal(await app(page, (p) => p.machine.breakpoints.size), 0);
+    });
+
+    it('steps over a call without source', async () => {
+      // step until the call, then step over it: IP lands right after the call (count returned)
+      for (let k = 0; k < 12 && !/^call/.test(await page.textContent('#disasmview .dl.cur .tx')); k++) {
+        const ip = await app(page, (p) => p.machine.cpu.ip);
+        await page.keyboard.press('F7');
+        await page.waitForFunction((v) => window.__pocketasm.machine.cpu.ip !== v, ip);
+      }
+      assert.match(await page.textContent('#disasmview .dl.cur .tx'), /^call/);
+      const ip = await app(page, (p) => p.machine.cpu.ip);
+      await page.keyboard.press('F8');
+      await page.waitForFunction((v) => window.__pocketasm.machine.cpu.ip === v + 3, ip);
+    });
+
+    it('runs an .EXE that is the main file (settings list programs too)', async () => {
+      const exe = bin(`format MZ
+entry main:start
+segment main
+start:  mov ax, text
+        mov ds, ax
+        mov dx, msg
+        mov ah, 9
+        int 21h
+        mov ax, 4c09h
+        int 21h
+segment text
+msg     db 'exe without source$'`, { syntax: 'fasm' });
+      await writeBin('TOOL.EXE', exe);
+      await settings(page, () => page.selectOption('#set-main', 'TOOL.EXE'));
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.equal(await app(page, (p) => p.machine.output), 'exe without source');
+      assert.equal(await app(page, (p) => p.machine.exitCode), 9);
+      assert.match(await page.textContent('#sb-status'), /TOOL\.EXE|ended|exit/i);
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
+  it('phone: the run screen shows the disassembly around CS:IP when there is no source', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    const r = assemble('org 100h\nagain: inc ax\n jmp again', { syntax: 'nasm' });
+    await app(page, `(p) => { p.project.write('LOOP.COM', new Uint8Array(${JSON.stringify([...r.bytes])})); p.project.setConfig({ main: 'LOOP.COM' }); }`);
+    await page.click('#btn-run');
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !document.getElementById('srcpane').hidden && /1000:010[01]/.test(document.querySelector('#srcpane .sl.cur')?.textContent || ''));
+    assert.match(await page.textContent('#srcpane'), /inc ax/);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
   });
 });

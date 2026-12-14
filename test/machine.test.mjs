@@ -143,6 +143,33 @@ msg db 'Hello, DOS!', 13, 10, '$'`);
       assert.equal(m.cpu.r[3] & 0xffff, (0x1e << 8) | 0x61);
     });
 
+    it('reports Shift, Ctrl and Alt with INT 16h AH=02h and at 0040:0017, without buffering them as keys', () => {
+      const { m, res, r } = run(`org 100h
+again:  mov ah, 2
+        int 16h
+        mov [state], al
+        mov ah, 1
+        int 16h
+        jz again
+        xor ax, ax
+        int 16h
+        ret
+state   db 0`);
+      assert.equal(res, 'ok');
+      const state = () => m.mem[0x10000 + r.symbols.get('state').v];
+      for (const [code, bit] of [['ShiftRight', 1], ['ShiftLeft', 2], ['ControlLeft', 4], ['AltLeft', 8]]) {
+        m.key(code, '', true); m.run(2000);
+        assert.equal(state() & bit, bit, code + ' down');
+        assert.equal(m.mem[0x417] & bit, bit, code + ' at 0040:0017');
+      }
+      for (const code of ['ShiftRight', 'ShiftLeft', 'ControlLeft', 'AltLeft']) m.key(code, '', false);
+      m.run(2000);
+      assert.equal(state(), 0, 'all released');
+      assert.notEqual(m.run(2000), 'exit', 'the modifier keys are not in the key buffer');
+      m.key('KeyA', 'a', true);
+      assert.equal(m.run(100000), 'exit');
+    });
+
     it('calls a hooked INT 9 handler that reads port 60h', () => {
       const { m, res, r } = run(`org 100h
   xor ax, ax

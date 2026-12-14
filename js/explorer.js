@@ -26,6 +26,7 @@ export class Explorer {
     $('ex-delete').addEventListener('click', () => this.remove());
     $('ex-download').addEventListener('click', () => { const p = this.host.project(); if (p && this.sel && p.files.has(this.sel)) this.host.download(baseOf(this.sel), p.read(this.sel)); });
     $('ex-main').addEventListener('click', () => { if (this.sel) this.host.setMain(this.sel); });
+    $('ex-run').addEventListener('click', () => { if (this.sel) this.host.runFile(this.sel); });
   }
 
   reset() { this.expanded = new Set(['']); this.sel = null; this.render(); }
@@ -105,7 +106,8 @@ export class Explorer {
     const isFile = p.files.has(this.sel);
     $('ex-name').textContent = this.sel + (isFile ? ` · ${size(p.read(this.sel).length)}` : '/');
     $('ex-download').hidden = !isFile;
-    $('ex-main').hidden = !isFile || !/\.(asm|s|nasm|fasm)$/i.test(this.sel) || this.sel === this.host.mainPath();
+    $('ex-main').hidden = !isFile || !/\.(asm|s|nasm|fasm|com|exe|img)$/i.test(this.sel) || this.sel === this.host.mainPath();
+    $('ex-run').hidden = !isFile || !/\.(com|exe|img)$/i.test(this.sel); // a program: run it (it becomes the main file)
     const pre = $('ex-preview');
     if (!isFile || isTextFile(this.sel, p.read(this.sel))) { pre.hidden = true; return; }
     // binary: a hex dump of the start (text files open in the editor)

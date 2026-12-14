@@ -62,7 +62,7 @@ The ROM fonts are at `C000:0100` (8×16), `C000:1100` (8×14) and `C000:1F00` (8
 |----|----------|--------|
 | 00h, 10h | wait for a key | AH = scan code, AL = ASCII (0 for special keys); waits while there's none, interrupts keep running |
 | 01h, 11h | key available? | ZF = 1: none; ZF = 0: AX = the key (it stays in the buffer) |
-| 02h | shift flags | AL = 0 |
+| 02h | shift flags | AL: bit 0 right Shift, 1 left Shift, 2 Ctrl, 3 Alt held down (also at 0040:0017). Shift, Ctrl and Alt alone don't go into the key buffer |
 
 ## INT 1Ah: time
 

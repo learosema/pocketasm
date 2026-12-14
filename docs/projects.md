@@ -41,7 +41,8 @@ explorer (and in the folder).
 
 **Run** assembles the project's main file, marked **▶** in the explorer and in its tab: the file named in
 `pasm.json` (`"main"`), otherwise the open `.asm` file, otherwise the first `.asm` file. **Set as main** writes it to
-`pasm.json`.
+`pasm.json`. The main file can also be a program: a `.COM`, an `.EXE` or a boot sector (`.IMG`) runs as it is, without
+assembling (see [Programs without source](debugger.md#programs-without-source)).
 
 ## Include files
 
@@ -74,7 +75,7 @@ when you edit it.
 
 | Setting | Meaning |
 |---------|---------|
-| `main` | the file **Run** assembles |
+| `main` | the file **Run** assembles (or runs, for a `.COM`, `.EXE` or `.IMG`) |
 | `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use that syntax) |
 | `run.args` | the command line for the program |
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |

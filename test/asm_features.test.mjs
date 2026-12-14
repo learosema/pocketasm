@@ -161,3 +161,22 @@ lods word [si]`);
     });
   });
 });
+
+describe('NASM conditional assembly', () => {
+  const nasm = (src) => assemble(src, { syntax: 'nasm' });
+  it('keeps the line numbers (skipped lines are empty) and reports bad nesting', () => {
+    const r = nasm('%if 0\n db 1\n%endif\n mov ax, bogus');
+    assert.deepEqual(r.errors.map((e) => e.line), [4]);
+    assert.match(nasm('%if 1\n db 1').errors[0].msg, /without '%endif'/);
+    assert.match(nasm('%endif').errors[0].msg, /without '%if'/);
+    assert.match(nasm('%if FOO\n%endif').errors[0].msg, /not a number or a %define/);
+  });
+  it('shows the inactive branch as comments when converting to FASM', async () => {
+    const { nasmToFasm } = await import('../js/nasm.js');
+    const out = nasmToFasm('%define com_file\n%ifdef com_file\norg 100h\n%else\norg 7c00h\n%endif\n');
+    assert.match(out, /; %ifdef com_file/);
+    assert.match(out, /^org 100h$/m);
+    assert.match(out, /; org 7c00h/);
+    assert.deepEqual(assemble(out, { syntax: 'fasm' }).errors, []);
+  });
+});

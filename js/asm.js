@@ -605,8 +605,9 @@ class Assembler {
     let word = m[1].toLowerCase();
     let rest = m[2];
     const prefix = [];
-    while (['rep', 'repe', 'repz', 'repne', 'repnz', 'lock'].includes(word)) {
-      prefix.push(word === 'lock' ? 0xf0 : word === 'repne' || word === 'repnz' ? 0xf2 : 0xf3);
+    // prefixes: rep…, lock, and a segment register on its own (NASM: `cs xlat`, `es lodsb`)
+    while (['rep', 'repe', 'repz', 'repne', 'repnz', 'lock'].includes(word) || (SEGS.includes(word) && /^[A-Za-z_]/.test(rest.trim()))) {
+      prefix.push(SEGS.includes(word) ? SEG_PREFIX[SEGS.indexOf(word)] : word === 'lock' ? 0xf0 : word === 'repne' || word === 'repnz' ? 0xf2 : 0xf3);
       m = /^([A-Za-z_]\w*)\b\s*(.*)$/.exec(rest);
       if (!m) err(`'${word}' needs an instruction`);
       word = m[1].toLowerCase();

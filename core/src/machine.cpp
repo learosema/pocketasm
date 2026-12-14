@@ -201,7 +201,7 @@ void Machine::setupPsp(uint32_t seg, bool exe) {
  */
 bool Machine::loadExe(const uint8_t *b, uint32_t len) {
   auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
-  if (len < 0x1c || b[0] != 'M' || b[1] != 'Z') return false;
+  if (len < 0x1c || !((b[0] == 'M' && b[1] == 'Z') || (b[0] == 'Z' && b[1] == 'M'))) return false; // (ZM: very old linkers)
   const uint32_t hdr = w(8) * 16, pages = w(4), last = w(2), nrel = w(6), relAt = w(0x18);
   uint32_t size = pages * 512 - (last ? 512 - last : 0); // the file's size by the header
   if (size > len) size = len;
@@ -427,6 +427,13 @@ void Machine::key(uint32_t sc, uint32_t ascii, bool down) {
   if (sc) {
     if (scanLen < 256) { scanQ[(scanHead + scanLen) & 255] = uint8_t(down ? sc : sc | 0x80); scanLen++; }
     nextEvent = 0;
+  }
+  // Shift, Ctrl and Alt: the BIOS keeps their state (INT 16h AH=02h, 0040:0017) and doesn't buffer them as keys
+  const uint32_t bit = sc == 0x36 ? 0x01 : sc == 0x2a ? 0x02 : sc == 0x1d ? 0x04 : sc == 0x38 ? 0x08 : 0;
+  if (bit) {
+    keyShift = down ? (keyShift | bit) : (keyShift & ~bit);
+    mem[0x417] = uint8_t((mem[0x417] & 0xf0) | keyShift);
+    return;
   }
   if (!down) return;
   if (keyLen == 15) { std::memmove(keyBuf, keyBuf + 1, 14 * sizeof keyBuf[0]); keyLen = 14; }
