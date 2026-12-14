@@ -397,6 +397,13 @@ describe('UI (browser)', { skip: skipReason }, () => {
     });
   });
 
+  it('fits a 360 px phone without sideways scrolling (header with the project menu and icon buttons)', async () => {
+    const page = await openApp(browser, server.url, { width: 360, height: 760 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+    assert.ok(await page.locator('#btn-run').isVisible());
+    await page.context().close();
+  });
+
   describe('phone without the File System Access API', () => {
     let page, dir;
     before(async () => {
