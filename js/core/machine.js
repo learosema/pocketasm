@@ -120,13 +120,18 @@ export class Machine {
 
   reset() { this.x.pa_reset(); this.output = ''; }
 
-  /** Load an assembled program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org */
-  load(bytes, org, { cmdline = '' } = {}) {
+  /**
+   * Load a program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org.
+   * exe: an .exe (MZ) file, loaded like DOS does (PSP at 1000:0000, the image at 1010:0000, relocated).
+   */
+  load(bytes, org, { cmdline = '', exe = false } = {}) {
     this.output = '';
+    if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
     new Uint8Array(this.x.memory.buffer, this.x.pa_load_buf(), bytes.length).set(bytes);
-    if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
+    if (exe) { if (!this.x.pa_load_exe(bytes.length)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
+    else if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
     this.dos.reset(this.loadSeg);
-    if (org === 0x100) {
+    if (org === 0x100 || exe) {
       // command line in the PSP: length at 80h, the text (starting with a space) from 81h, ended by CR
       const psp = this.loadSeg << 4;
       const text = cmdline ? (' ' + cmdline.trim()).slice(0, 126) : '';

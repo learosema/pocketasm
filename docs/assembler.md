@@ -2,7 +2,8 @@
 
 PocketASM assembles 16-bit x86 code in **NASM** or **FASM** syntax (**⚙ Settings**, or the file extension `.nasm` / `.fasm`). Both produce the same
 machine code; the built-in examples and snippets are written in NASM syntax and converted when FASM is selected.
-The result is a flat binary: what you write is what ends up in memory, starting at the `org` address.
+The result is a flat binary (what you write is what ends up in memory, starting at the `org` address), or a DOS
+`.exe` file with segments: see [EXE files](#exe-files-mz).
 
 ## Program layout
 
@@ -11,6 +12,7 @@ The result is a flat binary: what you write is what ends up in memory, starting 
 | `100h` | a DOS `.COM` program | segment 1000h, after the PSP: `CS = DS = ES = SS = 1000h`, `SP = FFFEh`. A plain `ret` ends the program |
 | `7C00h` | a boot sector | segment 0 at 7C00h, `SP = 7C00h` |
 | anything else (e.g. `0`) | raw code, e.g. a QBasic routine | segment 1000h at the `org` offset |
+| — (an `.exe`) | a DOS `.EXE` program, see [EXE files](#exe-files-mz) | the PSP at 1000h, the program from 1010h on |
 
 ## Directives
 
@@ -25,7 +27,66 @@ The result is a flat binary: what you write is what ends up in memory, starting 
 | `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants |
 | `align` `alignb` | `align 4` | `align 4` | pad to a multiple (with `nop` = 90h) |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
-| `section` `global` `extern` `cpu` | accepted | — | ignored (flat binary) |
+| `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
+
+## EXE files (MZ)
+
+An `.exe` has segments: code, data and stack can each be up to 64 KB, and DOS puts the program wherever there is room,
+so the segment values in it are *relocated* when it's loaded. PocketASM writes the same `.exe` as FASM (byte for byte).
+
+**NASM**: choose **⚙ Settings → Output format → EXE (MZ)** for the main file (it's saved in [pasm.json](projects.md#pasmjson)
+as `"files": { "main.asm": { "format": "mz" } }`). The source uses NASM's `-f obj` syntax, so it also assembles with
+real NASM and a linker:
+
+```nasm
+segment code
+..start:                        ; the entry point
+        mov     ax, data        ; a segment name is its segment (relocated)
+        mov     ds, ax
+        mov     dx, msg
+        mov     ah, 9
+        int     21h
+        mov     ax, seg msg     ; the segment of a label
+        mov     ax, 4c00h
+        int     21h
+
+segment data
+msg     db 'Hello from an EXE$'
+
+segment stack stack             ; the combine type "stack": SS:SP = this segment, its end
+        resb    256
+```
+
+**FASM**: the source says it:
+
+```fasm
+format MZ
+entry main:start                ; CS:IP (without it: the first byte)
+stack 400h                      ; stack size (default 1000h), or stack seg:label
+heap 0                          ; extra memory in paragraphs (default: all of it)
+
+segment main
+start:  mov     ax, text
+        mov     ds, ax
+        call    far main:print  ; far calls and jumps to seg:label are relocated too
+        mov     ax, 4c00h
+        int     21h
+print:  mov     dx, msg
+        mov     ah, 9
+        int     21h
+        retf
+
+segment text
+msg     db 'Hello$'
+```
+
+- Every segment starts on a paragraph (16 bytes); labels are offsets in their segment, `$` too.
+- Segment values can be used where a 16-bit value goes: `mov ax, data`, `push data`, `dw data`, `dd data:label`,
+  `jmp far seg:label`, plus or minus a number. Not in memory addresses or as a byte.
+- Reserved data (`resb`, `rb`, …) at the very end isn't stored in the file, only requested as memory.
+- When it starts: `DS = ES =` the PSP (1000h, with the command line at 80h), `CS:IP` and `SS:SP` from the header.
+  End it with `int 21h` / `AH = 4Ch`.
+- **Run** loads it like DOS, the debugger shows the source in every segment, and **Export** downloads it as `.EXE`.
 
 ## Include files
 
@@ -83,4 +144,4 @@ comment of the `%macro` line (as above) when it lists one name per parameter.
 ## Not supported
 
 FPU instructions, 32-bit code (`bits 32` / `use32`), conditional assembly (`%if`, `if`),
-`repeat`, structures, and output formats other than a flat binary.
+`repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

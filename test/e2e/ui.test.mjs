@@ -1104,4 +1104,73 @@ buf rb 50`);
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
+
+  describe('.exe output (MZ)', () => {
+    let page;
+    before(async () => { page = await openApp(browser, server.url); });
+    after(async () => { await page.context().close(); });
+
+    const EXE = `segment code
+..start:
+        mov ax, data
+        mov ds, ax
+        call far helper:greet
+        mov ax, 4c03h
+        int 21h
+
+segment helper
+greet:  mov dx, msg
+        mov ah, 9
+        int 21h
+        retf
+
+segment data
+msg     db 'Hello from an EXE$'
+
+segment stack stack
+        resb 256
+`;
+
+    it('NASM: the output format is a setting of the main file (pasm.json "files"); Run loads the .exe', async () => {
+      await setSource(page, EXE);
+      await settings(page, async () => {
+        assert.ok(await page.locator('#set-format').isVisible(), 'shown for a NASM main file');
+        await page.selectOption('#set-format', 'mz');
+      });
+      assert.deepEqual(await app(page, (p) => p.project.config.files), { 'main.asm': { format: 'mz' } });
+      await page.waitForFunction(() => window.__pocketasm.result?.format === 'mz' && window.__pocketasm.result.ok);
+      await app(page, (p) => p.editor.toggleBreakpoint(11)); // mov dx, msg (in the second segment)
+      await run(page);
+      await waitForStop(page, 11);
+      assert.equal(await app(page, (p) => p.machine.cpu.s[1]), 0x1010 + 1, 'CS is the helper segment (code is 15 bytes), relocated');
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      assert.equal(await app(page, (p) => p.machine.output), 'Hello from an EXE');
+      assert.equal(await app(page, (p) => p.machine.exitCode), 3);
+    });
+
+    it('steps over a far call and exports a .EXE', async () => {
+      await app(page, (p) => p.editor.toggleBreakpoint(11));
+      await app(page, (p) => p.editor.toggleBreakpoint(5));
+      await run(page);
+      await waitForStop(page, 5);
+      await page.keyboard.press('F8');
+      await waitForStop(page, 6);
+      await app(page, (p) => p.editor.toggleBreakpoint(5));
+      await openView(page, 'export');
+      assert.match(await page.textContent('#exportinfo'), /DOS \.EXE program/);
+      assert.equal((await page.textContent('#btn-dl-bin')).trim(), 'Download .EXE');
+    });
+
+    it('FASM decides in the source (format MZ): no output format setting', async () => {
+      page.once('dialog', (d) => d.dismiss()); // don't convert the current program
+      await settings(page, async () => {
+        await page.check('#set-syntax input[value=fasm]');
+        await page.waitForFunction(() => document.getElementById('set-format').offsetParent === null);
+      });
+      await settings(page, () => page.check('#set-syntax input[value=nasm]'));
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
 });

@@ -750,7 +750,7 @@ function doAssemble(toast = true, refresh = true) {
       if (got && got.file === activePath) got.text = editor.value; // the editor's text, even before it's saved
       return got;
     };
-    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
     r.main = src.main;
   }
   result = r;
@@ -788,13 +788,24 @@ for (const ev of ['keyup', 'click', 'select', 'focus']) editor.ta.addEventListen
 
 /* ------------------------------------------------------------------ running */
 
+// Where the program's statements are in memory: a .COM (or raw binary) from the load segment on (its addresses include
+// the org), an .exe's image one paragraph block (100h bytes) after the PSP; s.lin is a statement's place in the image.
+const codeBase = () => (machine.loadSeg + (result?.format === 'mz' ? 0x10 : 0)) << 4;
+const stmtLin = (s) => codeBase() + (s.lin ?? s.addr);
+/** The statement at CS:IP, if it's in the loaded program. */
+function stmtAt(cs, ip) {
+  if (!loaded || !result || machine.exited) return null;
+  const lin = ((cs << 4) + ip) & 0xfffff;
+  return result.stmts.find((s) => s.bytes.length && stmtLin(s) === lin) || null;
+}
+
 function applyBreakpoints() {
   machine.breakpoints.clear();
   if (!result || !result.ok) return;
   for (const [file, lines] of bpsByFile) {
     for (const line of lines) {
       const s = result.stmts.find((st) => st.line === line && st.bytes.length && fileOf(st) === file);
-      if (s) machine.breakpoints.add((machine.loadSeg << 4) + s.addr);
+      if (s) machine.breakpoints.add(stmtLin(s));
     }
   }
 }
@@ -816,7 +827,7 @@ async function start() {
     if (!f || !project.files.has(f)) { status(`Standard input: ${run.stdin} not found (Settings)`, 'err'); return false; }
     stdin = project.read(f);
   }
-  try { await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin }); } catch (e) { status(e.message, 'err'); return false; }
+  try { await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz' }); } catch (e) { status(e.message, 'err'); return false; }
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
@@ -977,9 +988,9 @@ async function stepOver() {
   if (machine.exited || machine.cpu.error) return;
   await stopRun();
   const cpu = machine.cpu;
-  const cur = cpu.s[CS] === machine.loadSeg && result ? result.stmts.find((s) => s.addr === cpu.ip && s.bytes.length) : null;
+  const cur = stmtAt(cpu.s[CS], cpu.ip);
   if (!cur) return finishStep(await machine.stepOne());
-  const res = await machine.stepOver(cur.addr + cur.bytes.length);
+  const res = await machine.stepOver((cpu.ip + cur.bytes.length) & 0xffff);
   if (res === 'running') {
     setRunning(true); startRenderLoop();
     return;
@@ -1109,8 +1120,7 @@ const FLAGS = [['O', OF], ['D', DF], ['I', IF], ['T', TF], ['S', SF], ['Z', ZF],
 function updateDebug(force = false, reveal = false) {
   const cpu = machine.cpu;
   // the statement that is about to execute (only inside the loaded program)
-  const inProg = loaded && result && cpu.s[CS] === machine.loadSeg && !machine.exited;
-  const stmt = inProg ? result.stmts.find((st) => st.addr === cpu.ip && st.bytes.length) : null;
+  const stmt = stmtAt(cpu.s[CS], cpu.ip);
   const file = stmt ? fileOf(stmt) : null, line = stmt ? stmt.line : 0;
   // stopped in another file (an include): show that one
   if (file && file !== activePath && reveal && project?.files.has(file)) openFile(file);
@@ -1326,6 +1336,11 @@ function fillProjectSettings() {
   for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === project.syntaxOf(project.mainFile(activePath) || '', syntax);
   if (document.activeElement !== $('set-args')) $('set-args').value = c.run?.args ?? '';
   if (document.activeElement !== $('set-output')) $('set-output').value = c.output ?? '';
+  // output format (NASM): pasm.json "files": { main: { format } }. FASM says it in the source (format MZ).
+  const mainNow = project.mainFile(activePath);
+  $('set-format').value = project.formatOf(mainNow) || '';
+  $('set-format-row').hidden = $('set-format-label').hidden = !mainNow || project.syntaxOf(mainNow, syntax) !== 'nasm';
+  $('set-format-label').textContent = mainNow ? `Output format of ${baseOf(mainNow)}` : 'Output format';
   const stdin = $('set-stdin');
   stdin.textContent = '';
   stdin.append(option('', 'The keyboard'));
@@ -1390,6 +1405,12 @@ function flushSettings() { if (argsTimer) saveTextSettings(); }
 $('set-main').addEventListener('change', () => { project?.setConfig({ main: $('set-main').value || undefined }); explorer.render(); renderTabs(); syncSyntax(); doAssemble(false); });
 $('set-syntax').addEventListener('change', (e) => setSyntax(e.target.value));
 for (const id of ['set-args', 'set-output']) $(id).addEventListener('input', () => { clearTimeout(argsTimer); argsTimer = setTimeout(saveTextSettings, 500); });
+$('set-format').addEventListener('change', () => {
+  const main = project?.mainFile(activePath);
+  if (!main) return;
+  project.setConfig({ files: { [project.fileKey(main)]: { format: $('set-format').value || undefined } } });
+  doAssemble(false);
+});
 $('set-stdin').addEventListener('change', () => project?.setConfig({ run: { stdin: $('set-stdin').value || undefined } }));
 $('set-trust').addEventListener('change', async () => { await project?.trust($('set-trust').checked); updateTrustBar(); });
 $('settings').addEventListener('close', flushSettings);
@@ -1468,9 +1489,10 @@ function refreshExport() {
   if (!r.ok) { out.value = r.errors.map((e) => `Line ${e.line}: ${e.msg}`).join('\n'); $('exportinfo').textContent = 'Fix the errors first.'; return; }
   const f = FORMATS.find((x) => x.id === $('fmt').value) || FORMATS[0];
   out.value = f.make(r);
-  const com = r.org === 0x100;
-  $('exportinfo').textContent = `${r.bytes.length} bytes, org 0x${hex(r.org, 4)}. ${com ? 'Downloads as a DOS .COM program.' : 'Downloads as a raw .BIN.'}`;
-  $('btn-dl-bin').textContent = com ? 'Download .COM' : 'Download .BIN';
+  const com = r.org === 0x100, exe = r.format === 'mz';
+  $('exportinfo').textContent = exe ? `${r.bytes.length} bytes (header ${r.mz.headerSize}, ${r.mz.relocs} relocation${r.mz.relocs === 1 ? '' : 's'}). Downloads as a DOS .EXE program.`
+    : `${r.bytes.length} bytes, org 0x${hex(r.org, 4)}. ${com ? 'Downloads as a DOS .COM program.' : 'Downloads as a raw .BIN.'}`;
+  $('btn-dl-bin').textContent = exe ? 'Download .EXE' : com ? 'Download .COM' : 'Download .BIN';
 }
 $('btn-copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('exportout').value); status('Copied', 'ok'); }
@@ -1480,7 +1502,7 @@ const baseName = () => (baseOf(result?.main || 'program').replace(/\.[^.]*$/, ''
 $('btn-dl-bin').addEventListener('click', () => {
   const r = doAssemble(false);
   if (!r.ok) return;
-  download(baseName() + (r.org === 0x100 ? '.com' : '.bin'), r.bytes);
+  download(baseName() + (r.format === 'mz' ? '.exe' : r.org === 0x100 ? '.com' : '.bin'), r.bytes);
 });
 $('btn-dl-txt').addEventListener('click', () => {
   const f = FORMATS.find((x) => x.id === $('fmt').value) || FORMATS[0];

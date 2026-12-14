@@ -21,6 +21,7 @@ EXPORT(pa_stop_reason) const char *pa_stop_reason() { return M.stopReason; }
 // machine
 EXPORT(pa_reset) void pa_reset() { M.reset(); }
 EXPORT(pa_load) int pa_load(uint32_t len, uint32_t org) { return len <= sizeof loadBuf && M.load(loadBuf, len, org) ? 1 : 0; }
+EXPORT(pa_load_exe) int pa_load_exe(uint32_t len) { return len <= sizeof loadBuf && M.loadExe(loadBuf, len) ? 1 : 0; }
 EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }
 EXPORT(pa_step_one) int pa_step_one() { return M.stepOne(); }
 EXPORT(pa_step_over) int pa_step_over(uint32_t nextAddr) { return M.stepOver(nextAddr); }

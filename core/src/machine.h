@@ -67,6 +67,8 @@ public:
   Machine();
   void reset();
   bool load(const uint8_t *bytes, uint32_t len, uint32_t org);
+  bool loadExe(const uint8_t *bytes, uint32_t len);
+  void setupPsp(uint32_t seg, bool exe);
   void setIpf(double v);
   double ipf() const { return ipf_; }
   /** BIOS timer ticks since midnight (0040:006C). */

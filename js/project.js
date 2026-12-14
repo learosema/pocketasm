@@ -404,6 +404,19 @@ export class Project {
     return s === 'fasm' || s === 'nasm' ? s : fallback;
   }
 
+  /** pasm.json "files": the key of a file's entry (the name as written there, any case), else the path itself. */
+  fileKey(path) {
+    const files = this.config.files && typeof this.config.files === 'object' ? this.config.files : {};
+    return Object.keys(files).find((k) => this.findPath(k) === path) ?? path;
+  }
+
+  /** Output format of a file: 'mz' (an .exe) when pasm.json says "files": { "GAME.ASM": { "format": "mz" } }, else null. */
+  formatOf(path) {
+    if (!path) return null;
+    const e = this.config.files?.[this.fileKey(path)];
+    return e && typeof e === 'object' && String(e.format).toLowerCase() === 'mz' ? 'mz' : null;
+  }
+
   /** Resolves an include file name for the assembler: relative to the including file, then to the project root. */
   resolveInclude(name, fromFile, mainPath) {
     const rel = name.replace(/\\/g, '/').replace(/^\.\//, '');
