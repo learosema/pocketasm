@@ -25,9 +25,16 @@ the size and the `org`.
 
 ## The screen and the keyboard
 
-The Run tab shows the emulated screen: text mode at the start, VGA mode 13h after `mov ax, 13h` / `int 10h`. On a
-phone, **▶ Run** opens a screen of its own for this, with the debugger below it; the back arrow (or the phone's back
-button) pauses the program and returns to the code. Text that a
+The emulated screen shows text mode at the start, VGA mode 13h after `mov ax, 13h` / `int 10h`.
+
+- **Desktop:** **▶ Run** (or **Screen**) opens the screen in a window of its own, so you can put it on another display.
+  Its toolbar has pause, step, step over, restart, the speed, the size (Fit, 1×, 2×), sound and full screen. Closing
+  the window pauses the program. The browser has to allow pop-ups for PocketASM; if it blocks the window, the status
+  bar says so.
+- **Phone:** **▶ Run** opens a screen of its own, with the debugger below it; the back arrow (or the phone's back
+  button) pauses the program and returns to the code.
+
+Text that a
 program writes with DOS functions also appears in the console box under the screen, which keeps more lines than the
 screen and can be copied.
 
@@ -36,7 +43,7 @@ screen give you the arrows, Space, Enter, Esc, Y and N.
 
 ## Speed
 
-The speed list in the Run tab sets how many instructions run per emulated video frame:
+The speed list (next to the run buttons) sets how many instructions run per emulated video frame:
 
 | Setting | Instructions per frame (70 per second) | Like |
 |---------|------|------|
@@ -69,6 +76,18 @@ automatically; **Ctrl+S** saves right away. The project's name in the header ope
 
 PocketASM can be installed as an app (*Add to Home Screen*, or the install button in the address bar). It then works
 offline and can open `.asm` files.
+
+## The desktop layout
+
+On a desktop the window is laid out like a code editor:
+
+- the **menu bar** (File, Edit, View, Run, Help) and the run buttons;
+- the **activity bar** on the left: **Files**, **Snippets** and **Debug** open in the sidebar (a click on the open one
+  closes the sidebar), **Export** opens as a tab next to your files;
+- the **status bar** at the bottom: messages, the number of problems (click it to go to the first one), the syntax and
+  the cursor position. Errors are also marked in the editor.
+
+On a phone, the tabs at the top (Code, Files, Snippets, Export) switch between these.
 
 ## Settings and themes
 

@@ -1,6 +1,7 @@
 # Export
 
-The Export tab turns the assembled program into other formats. **Copy** puts the text on the clipboard,
+**Export** (desktop: the activity bar or File → Export…, it opens as a tab next to your files; phone: the Export tab)
+turns the assembled program into other formats. **Copy** puts the text on the clipboard,
 **Download text** saves it, **Download .COM / .BIN** saves the machine code (a `.COM` file for `org 100h`, otherwise a
 raw `.BIN`).
 

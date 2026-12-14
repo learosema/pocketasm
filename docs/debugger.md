@@ -1,7 +1,8 @@
 # Debugger
 
-The Run tab is also the debugger: the registers, flags, stack and memory are always visible, and update while the
-program runs.
+The **Debug** view (desktop: in the sidebar, from the activity bar; phone: under the screen on the run screen) shows the
+registers, flags, memory and stack, and updates them while the program runs. On a desktop it also lists the
+breakpoints of all files: click one to go there, **×** removes it.
 
 ## Breakpoints
 
