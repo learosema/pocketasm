@@ -15,7 +15,8 @@ describe('icons', () => {
     const found = [];
     for (const f of UI) {
       read(f).split('\n').forEach((line, i) => {
-        const code = line.replace(/\/\/.*$|\/\*.*?\*\/|<!--.*?-->/g, '');
+        // (comments aside, and "2×" as a size label is text, not an icon)
+        const code = line.replace(/\/\/.*$|\/\*.*?\*\/|<!--.*?-->/g, '').replace(/\d×/g, '');
         const m = SYMBOL.exec(code);
         if (m) found.push(`${f}:${i + 1}: ${m[0]}`);
       });

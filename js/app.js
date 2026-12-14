@@ -6,6 +6,7 @@ import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
 import { TextRenderer, TEXT_W, TEXT_H } from './screen.js';
 import { iconEl, fillIcons } from './icons.js';
+import { menuBar } from './menubar.js';
 import { themePreference, setTheme } from './theme.js';
 import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
@@ -23,6 +24,8 @@ import { makeZip, readZip } from './zip.js';
 
 const $ = (id) => document.getElementById(id);
 fillIcons(); // the SVG icons of the static markup (index.html)
+// these move into the screen window (desktop), out of this document: keep references, don't look them up by id
+const SCREENWRAP = $('screenwrap'), CONSOLE = $('console');
 const store = {
   get(k, d = '') { try { return localStorage.getItem('pocketasm.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('pocketasm.' + k, v); } catch { /* storage unavailable */ } },
@@ -52,10 +55,17 @@ function iconLabel(el, name, label, showLabel = false, size = 16) {
   if (!showLabel) t.className = 'visually-hidden';
   el.append(iconEl(name, size), t);
 }
-const setRunning = (on) => { running = on; iconLabel($('btn-pause'), on ? 'pause' : 'play', on ? 'Pause' : 'Continue', false, 14); };
+const setRunning = (on) => {
+  running = on;
+  iconLabel($('btn-pause'), on ? 'pause' : 'play', on ? 'Pause' : 'Continue', false, 14);
+  const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-pause');
+  if (b) { iconLabel(b, on ? 'pause' : 'play', on ? 'Pause' : 'Continue'); b.title = on ? 'Pause' : 'Continue'; }
+};
 
 const status = (msg, cls = '') => {
-  for (const s of [$('status'), $('run-status')]) { s.textContent = msg; s.className = cls; } // the phone's run screen shows it too
+  for (const s of [$('status'), $('run-status'), $('sb-status')]) { s.textContent = msg; s.className = cls; } // run screen, status bar
+  const sw = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-status');
+  if (sw) { sw.textContent = msg; sw.className = 'screenwin-status ' + cls; }
 };
 
 /* ------------------------------------------------------------------ tabs */
@@ -63,7 +73,16 @@ const status = (msg, cls = '') => {
 const wide = () => matchMedia('(min-width: 900px)').matches;
 let backTab = 'code'; // phones: where the run screen's back arrow goes
 function showTab(name) {
-  if (wide() && name === 'code') name = 'run';
+  if (wide()) {
+    // desktop: no tabs. Files, Snippets and Debug are sidebar views, Export is an editor tab, Run shows the screen
+    document.body.classList.remove('runscreen');
+    if (name === 'files' || name === 'snippets' || name === 'debug') setView(name);
+    else if (name === 'export') showExportPane();
+    else if (name === 'run') { showScreen(); updateDebug(true); }
+    else showEditorPane();
+    return;
+  }
+  if (name === 'debug') name = 'run';
   // phones: Run is a screen of its own; the system back button leaves it too (one history entry while it's open)
   const runScreen = !wide() && name === 'run';
   if (runScreen && !document.body.classList.contains('runscreen')) {
@@ -88,9 +107,188 @@ async function leaveRunScreen() {
 }
 $('run-back').addEventListener('click', () => { if (history.state?.pocketasmRun) history.back(); else leaveRunScreen(); });
 addEventListener('popstate', () => leaveRunScreen());
-if (document.fullscreenEnabled) $('run-full').addEventListener('click', () => $('screenwrap').requestFullscreen().catch(() => {}));
+if (document.fullscreenEnabled) $('run-full').addEventListener('click', () => SCREENWRAP.requestFullscreen().catch(() => {}));
 else $('run-full').hidden = true;
-matchMedia('(min-width: 900px)').addEventListener('change', () => showTab(document.querySelector('#tabs .active')?.dataset.tab || 'code'));
+matchMedia('(min-width: 900px)').addEventListener('change', () => { placeLayout(); showTab(document.querySelector('#tabs .active')?.dataset.tab || 'code'); });
+
+/* ------------------------------------------------------------------ desktop: sidebar views, export tab, screen panel */
+
+// The phone layout and the desktop layout use the same elements: placeLayout() moves them, and a comment node marks
+// each one's place in the phone layout, so it can go back.
+const anchors = new Map();
+function moveTo(el, target) {
+  if (!anchors.has(el)) { const c = document.createComment(el.id); el.before(c); anchors.set(el, c); }
+  target.append(el);
+}
+const moveHome = (el) => anchors.get(el)?.after(el);
+function placeLayout() {
+  const places = [['explorer', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'],
+    ['runbar', 'runslot'], [SCREENWRAP, 'screenpark'], [CONSOLE, 'screenpark']];
+  if (!wide()) closeScreen(); // phones: the screen is in the run screen again
+  for (const [id, target] of places) {
+    const el = typeof id === 'string' ? $(id) : id;
+    if (!wide()) moveHome(el);
+    else if (!(screenWin && !screenWin.closed && target === 'screenpark')) moveTo(el, $(target));
+  }
+}
+
+/** The activity bar marks the open sidebar view (and Export while its tab shows). */
+function updateActivity() {
+  const side = $('side'), pane = $('codemain').dataset.pane;
+  for (const b of $('activity').querySelectorAll('button')) {
+    const on = b.dataset.view === 'export' ? pane === 'export' : !side.hidden && side.dataset.view === b.dataset.view;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+function setView(name) {
+  $('side').dataset.view = name;
+  $('side').hidden = false;
+  store.set('view', name);
+  updateActivity();
+  if (name === 'files') explorer.render();
+  if (name === 'debug') { renderBreakpoints(); updateDebug(true); }
+}
+$('activity').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.view === 'export') { showExportPane(); return; }
+  // a click on the open view closes the sidebar (VS Code style)
+  if (!$('side').hidden && $('side').dataset.view === b.dataset.view) { $('side').hidden = true; updateActivity(); return; }
+  setView(b.dataset.view);
+});
+
+let exportOpen = false;
+function showExportPane() {
+  exportOpen = true;
+  $('codemain').dataset.pane = 'export';
+  renderTabs(); updateActivity(); refreshExport();
+}
+function showEditorPane() {
+  if ($('codemain').dataset.pane === 'editor') return;
+  $('codemain').dataset.pane = 'editor';
+  renderTabs(); updateActivity();
+}
+
+/*
+ * The screen on the desktop: a window of its own (so it can go on another display). The page moves its screen and
+ * output elements into that window, so drawing, keys and the debugger work as before; the window gets a small
+ * toolbar. Closing it pauses the program. Blocked pop-ups: the status line says so (no in-page substitute).
+ */
+let screenWin = null;
+const screenParts = () => [SCREENWRAP, CONSOLE];
+const SCALES = ['fit', '1', '2'];
+let screenScale = SCALES.includes(store.get('screenscale')) ? store.get('screenscale') : 'fit';
+
+function applyScale() {
+  // Fit: as large as the window; 1×/2×: one/two screen pixels per pixel (and 4:3, like a VGA monitor)
+  canvas.style.width = screenScale === 'fit' ? '' : `${canvas.width * +screenScale}px`;
+  canvas.style.maxWidth = screenScale === 'fit' ? '' : 'none';
+  canvas.style.flex = screenScale === 'fit' ? '' : 'none'; // bigger than the window: it scrolls
+  const d = canvas.ownerDocument;
+  for (const b of d.querySelectorAll('[data-scale]')) b.setAttribute('aria-pressed', b.dataset.scale === screenScale ? 'true' : 'false');
+}
+
+function showScreen() {
+  if (!wide()) { showTab('run'); return; }
+  if (screenWin && !screenWin.closed) { screenWin.focus(); return; }
+  if (!openScreenWindow()) status('The screen opens in a window of its own: allow pop-ups for this site, then click Run or Screen again.', 'err');
+}
+
+function openScreenWindow() {
+  let w = null;
+  try { w = window.open('', 'pocketasm-screen', 'popup=yes,width=760,height=700'); } catch { w = null; }
+  if (!w) return false;
+  const d = w.document;
+  d.title = 'Screen · PocketASM';
+  d.documentElement.dataset.theme = document.documentElement.dataset.theme;
+  d.head.innerHTML = '';
+  const meta = d.createElement('meta'); meta.setAttribute('charset', 'utf-8');
+  const css = d.createElement('link'); css.rel = 'stylesheet'; css.href = new URL('style.css', location).href;
+  d.head.append(meta, css);
+  d.body.textContent = '';
+  d.body.className = 'screenwin';
+  // toolbar
+  const bar = d.createElement('div');
+  bar.className = 'bar screenwin-bar';
+  const btn = (iconName, label, onClick, showLabel = false) => {
+    const b = d.createElement('button');
+    b.type = 'button'; b.title = label;
+    iconLabel(b, iconName, label, showLabel);
+    b.addEventListener('click', onClick);
+    bar.append(b);
+    return b;
+  };
+  const pause = btn(running ? 'pause' : 'play', running ? 'Pause' : 'Continue', toggleRun);
+  pause.id = 'sw-pause';
+  btn('stepInto', 'Step', stepInto, true);
+  btn('stepOver', 'Over', stepOver, true);
+  btn('restart', 'Restart', resetProgram);
+  const speed = d.createElement('select');
+  speed.setAttribute('aria-label', 'Speed');
+  for (const o of $('speed').options) speed.append(new Option(o.text, o.value));
+  speed.value = $('speed').value;
+  speed.id = 'sw-speed';
+  speed.addEventListener('change', () => { $('speed').value = speed.value; $('speed').dispatchEvent(new Event('change')); });
+  bar.append(speed);
+  const grow = d.createElement('span'); grow.className = 'grow'; bar.append(grow);
+  const seg = d.createElement('div'); seg.className = 'seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Size');
+  for (const [k, text] of [['fit', 'Fit'], ['1', '1×'], ['2', '2×']]) {
+    const b = d.createElement('button'); b.type = 'button'; b.textContent = text; b.dataset.scale = k;
+    b.addEventListener('click', () => { screenScale = k; store.set('screenscale', k); applyScale(); });
+    seg.append(b);
+  }
+  bar.append(seg);
+  const sound = btn(machine.muted ? 'mute' : 'sound', 'Sound', () => $('btn-sound').click());
+  sound.id = 'sw-sound';
+  if (d.fullscreenEnabled) btn('fullscreen', 'Full screen', () => SCREENWRAP.requestFullscreen().catch(() => {}));
+  const body = d.createElement('div'); body.className = 'screenwin-body';
+  const sb = d.createElement('div'); sb.className = 'screenwin-status'; sb.id = 'sw-status'; sb.textContent = $('status').textContent;
+  d.body.append(bar, body, sb);
+  for (const el of screenParts()) body.append(el);
+  // the keys go to the program (and F7/F8/F9 to the debugger), as in the main window
+  w.addEventListener('keydown', onKeyDown);
+  w.addEventListener('keyup', onKeyUp);
+  new w.ResizeObserver(updateSmoothing).observe(canvas);
+  screenWin = w;
+  applyScale();
+  if (running) startRenderLoop(); // draw with the new window's display frames
+  // closed (or reloaded): take the screen back and pause
+  const gone = () => {
+    if (screenWin !== w) return;
+    screenWin = null;
+    clearInterval(watch);
+    for (const el of screenParts()) $('screenpark').append(el);
+    canvas.style.width = ''; canvas.style.maxWidth = ''; canvas.style.flex = '';
+    if (running) { stopRun().then(() => { render(); status('Paused (the screen window was closed)'); }); }
+  };
+  w.addEventListener('pagehide', gone);
+  const watch = setInterval(() => { if (w.closed) gone(); }, 500);
+  w.focus();
+  return true;
+}
+function closeScreen() { if (screenWin && !screenWin.closed) screenWin.close(); }
+$('btn-screen').addEventListener('click', showScreen);
+
+/** Debug view: the breakpoints of all files (click: go there; x: remove). */
+function renderBreakpoints() {
+  const ul = $('bplist');
+  ul.textContent = '';
+  const items = [...bpsByFile].flatMap(([f, set]) => [...set].sort((a, b) => a - b).map((l) => [f, l]));
+  if (!items.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = 'None. Click a line number to set one.'; ul.append(li); return; }
+  for (const [f, l] of items) {
+    const li = document.createElement('li');
+    const go = document.createElement('button');
+    go.type = 'button'; go.textContent = `${baseOf(f)}, line ${l}`;
+    go.addEventListener('click', () => openFile(f, { line: l }));
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'bpx'; x.append(iconEl('close', 12));
+    x.setAttribute('aria-label', `Remove the breakpoint in ${baseOf(f)}, line ${l}`);
+    x.addEventListener('click', () => { bpsOf(f).delete(l); if (f === activePath) editor.render(); saveSession(); applyBreakpoints(); renderBreakpoints(); });
+    li.append(go, x);
+    ul.append(li);
+  }
+}
 
 /* ------------------------------------------------------------------ editor */
 
@@ -100,7 +298,7 @@ const editor = new Editor($('editor'), {
     clearTimeout(saveTimer); saveTimer = setTimeout(commitEditor, 300);
     clearTimeout(asmTimer); asmTimer = setTimeout(() => doAssemble(false), 600);
   },
-  onBreakpoint: () => { saveSession(); applyBreakpoints(); },
+  onBreakpoint: () => { saveSession(); applyBreakpoints(); renderBreakpoints(); },
 });
 
 /** The project's syntax (Settings). Switching to FASM offers to convert the open file. */
@@ -166,6 +364,7 @@ function bpsOf(path) {
 function openFile(path, { line = 0 } = {}) {
   if (!project?.files.has(path)) return;
   if (!isTextFile(path, project.read(path))) { showTab('files'); explorer.select(path); return; }
+  showEditorPane();
   if (path !== activePath) {
     commitEditor();
     if (activePath) editorState.set(activePath, { sel: editor.ta.selectionStart, top: editor.scroll.scrollTop });
@@ -206,7 +405,7 @@ function renderTabs() {
   const main = project?.mainFile(activePath);
   for (const path of openTabs) {
     const tab = document.createElement('div');
-    tab.className = 'edtab' + (path === activePath ? ' active' : '');
+    tab.className = 'edtab' + (path === activePath && $('codemain').dataset.pane === 'editor' ? ' active' : '');
     const b = document.createElement('button');
     b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', path === activePath ? 'true' : 'false');
     b.title = path;
@@ -220,7 +419,22 @@ function renderTabs() {
     tab.append(b, x);
     box.append(tab);
   }
+  if (exportOpen && wide()) {
+    // desktop: Export is a read-only editor tab
+    const tab = document.createElement('div');
+    tab.className = 'edtab' + ($('codemain').dataset.pane === 'export' ? ' active' : '');
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.append(iconEl('export', 12), ' Export');
+    b.addEventListener('click', showExportPane);
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
+    x.setAttribute('aria-label', 'Close Export');
+    x.addEventListener('click', () => { exportOpen = false; $('codemain').dataset.pane = 'editor'; renderTabs(); updateActivity(); });
+    tab.append(b, x);
+    box.append(tab);
+  }
   editor.ta.readOnly = !activePath;
+  $('win-title').textContent = project ? `${project.name}${activePath ? ' · ' + baseOf(activePath) : ''}` : '';
   $('proj-name').textContent = project ? project.name : '';
   $('proj-menu').hidden = !project;
 }
@@ -230,6 +444,7 @@ function syncSyntax() {
   if (!project) return;
   syntax = project.syntaxOf(project.mainFile(activePath) || activePath, syntax);
   for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === syntax;
+  $('sb-syntax').textContent = syntax.toUpperCase();
 }
 
 /** Sends the project's drives to the emulated PC (C: = the project, plus pasm.json "drives"). */
@@ -360,12 +575,14 @@ async function closeProject({ toLanding = true } = {}) {
   if (project) {
     commitEditor(); saveSession();
     await stopRun();
+    closeScreen();
     await project.flush();
     project.onChange = null;
   }
   project = null; activePath = null; openTabs = []; loaded = false;
   $('trustbar').hidden = true;
   $('proj-menu').hidden = true;
+  $('win-title').textContent = '';
   if (toLanding) { store.del('lastProject'); await showLanding(); }
   return true;
 }
@@ -538,12 +755,25 @@ function doAssemble(toast = true, refresh = true) {
     li.addEventListener('click', () => { showTab('code'); openFile(where(er), { line: er.line }); });
     ul.append(li);
   }
+  // desktop: the status bar counts the problems; a click goes to the first
+  const n = r.errors.length, sp = $('sb-problems');
+  sp.textContent = n ? `${n} problem${n > 1 ? 's' : ''}` : 'No problems';
+  sp.disabled = !n;
+  sp.onclick = n ? () => openFile(where(r.errors[0]), { line: r.errors[0].line }) : null;
   if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
   else if (r.ok) status(`OK · ${baseOf(r.main)} · ${r.bytes.length} bytes · org 0x${hex(r.org, 4)}`, 'ok');
   else status(`${r.errors.length} error${r.errors.length > 1 ? 's' : ''} — ${label(r.errors[0]).toLowerCase()}: ${r.errors[0].msg}`, 'err');
-  if (refresh && document.querySelector('.panel.active')?.dataset.panel === 'export') refreshExport();
+  if (refresh && (wide() ? $('codemain').dataset.pane === 'export' : document.querySelector('.panel.active')?.dataset.panel === 'export')) refreshExport();
   return r;
 }
+
+/** Status bar: line and column; on a line with an error, its message. */
+function caretMoved() {
+  const ta = editor.ta, pos = ta.selectionStart, line = editor.cursorLine();
+  $('sb-pos').textContent = `Ln ${line}, Col ${pos - ta.value.lastIndexOf('\n', pos - 1)}`;
+  if (editor.errors.has(line)) status(`Line ${line}: ${editor.errors.get(line)}`, 'err');
+}
+for (const ev of ['keyup', 'click', 'select', 'focus']) editor.ta.addEventListener(ev, caretMoved);
 
 /* ------------------------------------------------------------------ running */
 
@@ -589,7 +819,7 @@ async function start() {
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
 function stopRun() {
   const was = running;
-  setRunning(false); cancelAnimationFrame(rafId); rafId = 0;
+  setRunning(false); cancelRaf(); rafId = 0;
   midi.panic(); // no hanging notes on an external MIDI device
   return was ? machine.pause() : Promise.resolve();
 }
@@ -618,9 +848,9 @@ function renderLoop() {
     waitShown = machine.cpu.waiting;
     status(waitShown ? 'Waiting for a key… (click the screen first)' : 'Running…');
   }
-  rafId = requestAnimationFrame(renderLoop);
+  rafId = raf(renderLoop);
 }
-function startRenderLoop() { cancelAnimationFrame(rafId); waitShown = false; rafId = requestAnimationFrame(renderLoop); }
+function startRenderLoop() { cancelRaf(); waitShown = false; rafId = raf(renderLoop); }
 machine.onStop = (res) => { if (running) handleStop(res); };
 
 function handleStop(res) {
@@ -644,7 +874,7 @@ async function go() {
   if (machine.exited || machine.cpu.error) { if (!(await start())) return; }
   setRunning(true);
   status('Running…');
-  $('screen').focus({ preventScroll: true });
+  canvas.focus({ preventScroll: true });
   machine.go();
   startRenderLoop();
 }
@@ -672,6 +902,8 @@ function applySound(on) {
   const b = $('btn-sound');
   b.setAttribute('aria-pressed', on ? 'true' : 'false');
   iconLabel(b, on ? 'sound' : 'mute', 'Sound');
+  const sws = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-sound');
+  if (sws) iconLabel(sws, on ? 'sound' : 'mute', 'Sound');
   $('run-sound').setAttribute('aria-pressed', on ? 'true' : 'false');
   iconLabel($('run-sound'), on ? 'sound' : 'mute', 'Sound');
 }
@@ -750,6 +982,10 @@ const ctx = canvas.getContext('2d', { alpha: false });
 // nearest-neighbour scaling drops pixel rows/columns when the screen is shown below 2x its size: scale smoothly then
 const updateSmoothing = () => canvas.classList.toggle('smooth', canvas.clientWidth > 0 && canvas.clientWidth < canvas.width * 2);
 new ResizeObserver(updateSmoothing).observe(canvas);
+// display frames come from the window the screen is in (the screen window keeps drawing while the main one is minimised)
+let rafWin = window;
+function raf(fn) { rafWin = screenWin && !screenWin.closed ? screenWin : window; return rafWin.requestAnimationFrame(fn); }
+function cancelRaf() { try { rafWin.cancelAnimationFrame(rafId); } catch { /* that window is gone */ } }
 let img13 = null, imgText = null;
 const textRenderer = new TextRenderer();
 let curMode = 0;
@@ -759,13 +995,13 @@ function render() {
   if (mode === 0x13) {
     const { width, height } = machine.size();
     if (curMode !== 0x13 || canvas.width !== width || canvas.height !== height) {
-      canvas.width = width; canvas.height = height; img13 = ctx.createImageData(width, height); curMode = 0x13; updateSmoothing();
+      canvas.width = width; canvas.height = height; img13 = ctx.createImageData(width, height); curMode = 0x13; updateSmoothing(); if (screenWin) applyScale();
     }
     machine.renderMode13(img13);
     ctx.putImageData(img13, 0, 0);
   } else {
     if (curMode !== 3) {
-      canvas.width = TEXT_W; canvas.height = TEXT_H; curMode = 3; updateSmoothing();
+      canvas.width = TEXT_W; canvas.height = TEXT_H; curMode = 3; updateSmoothing(); if (screenWin) applyScale();
       imgText = ctx.createImageData(TEXT_W, TEXT_H); textRenderer.state = '';
     }
     const blink = (performance.now() >> 9) & 1;
@@ -774,7 +1010,7 @@ function render() {
       charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, cursorShape: m.cursorShape, fontVersion: m.fontVersion,
       paletteVersion: m.paletteVersion })) ctx.putImageData(imgText, 0, 0);
   }
-  const out = $('console');
+  const out = CONSOLE;
   // standard output (INT 21h) also goes to a console box, which keeps more than the screen and can be copied
   if (machine.output) {
     out.hidden = false;
@@ -787,8 +1023,9 @@ setInterval(() => { if (!running && curMode === 3 && document.querySelector('.pa
 /* keyboard input for the emulated machine */
 const CAPTURE = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab', 'Backspace', 'Enter', 'Escape']);
 function guestKey(e, down) {
-  if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select')) return;
-  if (e.target instanceof HTMLElement && e.target.closest('button') && e.code === 'Space') return;
+  // (closest?.: the target may be an element of the screen window, a different document)
+  if (e.target.closest?.('input, textarea, select')) return;
+  if (e.target.closest?.('button') && e.code === 'Space') return;
   if (DEBUG_KEYS.has(e.key)) return;
   if (!(running || (loaded && !machine.exited))) return;
   if (document.querySelector('.panel.active')?.dataset.panel !== 'run' && !wide()) return;
@@ -805,9 +1042,9 @@ function toggleBreakpointAtCursor() {
 function resetProgram() { $('btn-reset').click(); }
 function toggleRun() { $('btn-pause').click(); }
 const DEBUG_KEYS = new Map([['F7', stepInto], ['F11', stepInto], ['F8', stepOver], ['F10', stepOver], ['F9', toggleRun], ['F2', toggleBreakpointAtCursor]]);
-document.addEventListener('keydown', (e) => {
+function onKeyDown(e) {
   // F1: help (context-sensitive in the editor); a running program gets F1 while the screen has the focus
-  if (e.key === 'F1' && !(running && document.activeElement === canvas)) {
+  if (e.key === 'F1' && !(running && canvas.ownerDocument.activeElement === canvas)) {
     e.preventDefault();
     const inEditor = document.activeElement === editor.ta;
     const lines = editor.value.split('\n'), n = editor.cursorLine();
@@ -820,8 +1057,10 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runFresh(); return; }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); saveNow(); return; }
   guestKey(e, true);
-});
-document.addEventListener('keyup', (e) => guestKey(e, false));
+}
+const onKeyUp = (e) => guestKey(e, false);
+document.addEventListener('keydown', onKeyDown);
+document.addEventListener('keyup', onKeyUp);
 canvas.addEventListener('pointerdown', () => canvas.focus());
 
 // on-screen keys for touch devices
@@ -855,7 +1094,8 @@ function updateDebug(force = false, reveal = false) {
   if (file && file !== activePath && reveal && project?.files.has(file)) openFile(file);
   editor.setCurrent(file === activePath ? line : 0, reveal);
 
-  if (!force && document.querySelector('.panel.active')?.dataset.panel !== 'run') return;
+  const visible = wide() ? !$('side').hidden && $('side').dataset.view === 'debug' : document.querySelector('.panel.active')?.dataset.panel === 'run';
+  if (!force && !visible) return;
   const cur = [...cpu.r, ...cpu.s, cpu.ip, cpu.fl];
   const parts = [];
   const add = (name, val, w, i) => {
@@ -887,10 +1127,11 @@ function updateDebug(force = false, reveal = false) {
   const ipLen = machine.exited ? 0 : stmt ? stmt.bytes.length : 1;
   const isIp = (lin) => lin >= ipLin && lin < ipLin + ipLen;
   const rows = [];
+  const per = wide() || innerWidth < 520 ? 8 : 16; // bytes per row: the sidebar and phones have room for 8
   for (let r = 0; r < 8; r++) {
-    const off = (a.off + r * 16) & 0xffff;
+    const off = (a.off + r * per) & 0xffff;
     let h = '', t = '';
-    for (let c = 0; c < 16; c++) {
+    for (let c = 0; c < per; c++) {
       const lin = ((a.seg << 4) + ((off + c) & 0xffff)) & 0xfffff;
       const b = machine.mem[lin];
       const ch = b >= 32 && b < 127 ? esc(String.fromCharCode(b)) : '.';
@@ -1166,11 +1407,11 @@ const explorer = new Explorer({
   download: (name, data) => download(name, data),
   status,
 });
-// wide screens: the explorer is a sidebar next to the editor; narrow ones: the Files tab
-function placeExplorer() { (wide() ? $('side') : $('panel-files')).append($('explorer')); }
-placeExplorer();
+// desktop: the explorer, snippets, debugger and export go into the sidebar and the editor area; phones: tabs
+placeLayout();
+$('side').dataset.view = store.get('view', 'files');
+updateActivity();
 $('ex-help').addEventListener('click', () => openHelp({ page: 'projects.md', anchor: 'files' }));
-matchMedia('(min-width: 900px)').addEventListener('change', placeExplorer);
 
 /** pasm.json "output": Run also writes the assembled program into the project (e.g. to run it from another program). */
 function writeOutput(r) {
@@ -1223,6 +1464,64 @@ $('btn-dl-txt').addEventListener('click', () => {
   download(baseName() + '-' + f.id + '.txt', $('exportout').value, 'text/plain');
 });
 
+/* ------------------------------------------------------------------ menu bar (desktop) */
+
+const noProject = () => !project;
+menuBar($('menubar'), [
+  { label: 'File', items: () => [
+    { label: 'New file…', action: () => explorer.create(false), disabled: noProject() },
+    { label: 'New project…', action: () => $('ld-new').click() },
+    ...('showDirectoryPicker' in window ? [{ label: 'Open folder…', action: () => $('ld-folder').click() }] : []),
+    { label: 'Import…', action: () => $('ld-import').click() },
+    '-',
+    { label: 'All projects…', action: () => showLanding() },
+    { label: 'Rename project…', action: () => landingActions.rename(project.meta), disabled: noProject() },
+    { label: 'Download project (.zip)', action: () => landingActions.download(project.meta), disabled: noProject() },
+    { label: 'Save', kbd: 'Ctrl+S', action: saveNow, disabled: noProject() },
+    '-',
+    { label: 'Export…', action: () => showTab('export'), disabled: noProject() },
+    { label: 'Settings…', action: openSettings },
+    '-',
+    { label: 'Close project', action: () => closeProject(), disabled: noProject() },
+  ] },
+  { label: 'Edit', items: () => [
+    { label: 'Undo', kbd: 'Ctrl+Z', action: () => { editor.ta.focus(); document.execCommand('undo'); } },
+    { label: 'Redo', kbd: 'Ctrl+Y', action: () => { editor.ta.focus(); document.execCommand('redo'); } },
+    '-',
+    { label: 'Insert a snippet…', action: () => setView('snippets') },
+    { label: 'Toggle breakpoint', kbd: 'F2', action: toggleBreakpointAtCursor, disabled: !activePath },
+  ] },
+  { label: 'View', items: () => [
+    { label: 'Files', action: () => setView('files') },
+    { label: 'Snippets', action: () => setView('snippets') },
+    { label: 'Debug', action: () => setView('debug') },
+    { label: 'Export', action: () => showTab('export'), disabled: noProject() },
+    '-',
+    { label: $('side').hidden ? 'Show the sidebar' : 'Hide the sidebar', action: () => { $('side').hidden = !$('side').hidden; updateActivity(); } },
+    { label: 'Screen', action: showScreen },
+  ] },
+  { label: 'Run', items: () => [
+    { label: 'Run', kbd: 'Ctrl+Enter', action: runFresh, disabled: noProject() },
+    { label: running ? 'Pause' : 'Continue', kbd: 'F9', action: toggleRun, disabled: noProject() },
+    { label: 'Step into', kbd: 'F7', action: stepInto, disabled: noProject() },
+    { label: 'Step over', kbd: 'F8', action: stepOver, disabled: noProject() },
+    { label: 'Restart', kbd: 'Ctrl+F2', action: resetProgram, disabled: noProject() },
+    '-',
+    { label: 'Toggle breakpoint', kbd: 'F2', action: toggleBreakpointAtCursor, disabled: !activePath },
+    { label: 'Show the screen', action: showScreen },
+    '-',
+    { label: machine.muted ? 'Sound on' : 'Sound off', action: () => $('btn-sound').click() },
+  ] },
+  { label: 'Help', items: () => [
+    { label: 'Contents', kbd: 'F1', action: () => openHelp({ page: 'index.md' }) },
+    { label: 'Getting started', action: () => openHelp({ page: 'getting-started.md' }) },
+    { label: 'Projects', action: () => openHelp({ page: 'projects.md' }) },
+    { label: 'Instructions', action: () => openHelp({ page: 'instructions.md' }) },
+    { label: 'BIOS and DOS', action: () => openHelp({ page: 'bios-dos.md' }) },
+    { label: 'Debugger', action: () => openHelp({ page: 'debugger.md' }) },
+  ] },
+]);
+
 /* ------------------------------------------------------------------ start up */
 
 store.del('token'); // remove a GitHub token remembered by the former gist feature
@@ -1264,4 +1563,5 @@ window.__pocketasm = {
   machine, editor, midi, openHelp, runFresh, stepInto, stepOver, openFile, explorer,
   get result() { return result; }, get project() { return project; }, get activePath() { return activePath; },
   get settled() { return started && !opening; },
+  canvas, get screenWindow() { return screenWin && !screenWin.closed ? screenWin : null; },
 };

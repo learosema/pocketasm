@@ -151,16 +151,68 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 #exportout { flex: 1; min-height: 200px; background: var(--bg2); color: var(--fg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 8px; font: 12px/1.4 var(--mono); resize: none; white-space: pre; }
 
 /* wide screens: code on the left, everything else on the right */
+/* desktop (900 px and wider): VS Code-like. Menu bar, activity bar + sidebar (Files, Snippets, Debug), the editor
+   (Export as an editor tab), the screen in its own panel, a status bar. The same elements as on phones, moved by
+   placeLayout() in app.js. */
+.menubar, .win-title, .desk, .activity, .statusbar, .runslot { display: none; }
 @media (min-width: 900px) {
   main { display: flex; }
   .panel { position: static; inset: auto; flex: 1; min-width: 0; }
-  #panel-code { display: flex !important; flex: 1.5; border-right: 1px solid var(--bg3); }
-  .panel:not(#panel-code) { display: none; }
-  .panel.active:not(#panel-code) { display: flex; }
-  nav button[data-tab=code] { display: none; }
-  #panel-run { flex: 1; }
-  .srcpane { display: none; } /* the editor is visible next to the run panel */
+  #panel-code { display: flex !important; flex: 1; padding: 0; }
+  .panel:not(#panel-code) { display: none !important; }
+  #tabs, #proj-menu, #status, #btn-help, #errors { display: none !important; }
+  .srcpane { display: none; }
+  .desk { display: revert; }
+  header { gap: 4px; padding: 3px 8px; }
+  header button, header select { min-height: 30px; padding: 2px 8px; }
+  .menubar { display: flex; margin-left: 6px; }
+  .menubar > button { border: 0; background: none; color: var(--on-chrome); font-size: 14px; padding: 4px 9px; }
+  .menubar > button:hover, .menubar > button[aria-expanded=true] { background: var(--hl); }
+  .win-title { display: block; flex: 1; min-width: 0; text-align: center; font-size: 13px; color: var(--chrome-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .runslot { display: flex; }
+  .runslot .bar { flex-wrap: nowrap; gap: 4px; }
+  #btn-screen { margin-left: 8px; }
+  #panel-code .codewrap { gap: 0; }
+  .activity { display: flex; flex-direction: column; width: 44px; flex: none; background: var(--bg3); border-right: 1px solid var(--line); }
+  .activity button { border: 0; border-radius: 0; background: none; width: 44px; height: 44px; padding: 0; color: var(--dim); }
+  .activity button.active { color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
+  #side.side { display: flex; flex-direction: column; width: 250px; flex: none; min-height: 0; overflow: auto; padding: 8px; border-right: 1px solid var(--bg3); background: var(--bg2); }
+  #side.side[hidden] { display: none !important; }
+  #side > * { display: none !important; }
+  #side[data-view=files] > #explorer, #side[data-view=snippets] > #panel-snippets, #side[data-view=debug] > #debugview { display: flex !important; flex-direction: column; flex: 1; min-height: 0; }
+  #side > #panel-snippets { position: static; padding: 0; overflow: visible; }
+  #codemain.codemain { padding: 8px; }
+  #codemain > #panel-export { display: none !important; }
+  #codemain[data-pane=export] > :not(#panel-export):not(.bar) { display: none !important; }
+  #codemain[data-pane=export] > #panel-export { display: flex !important; position: static; flex: 1; padding: 0; }
+  .statusbar { display: flex; align-items: center; gap: 14px; min-height: 24px; padding: 0 10px; background: var(--primary); color: var(--on-primary); font: 12px var(--mono); }
+  .statusbar button { border: 0; background: none; color: inherit; min-height: 22px; padding: 0 4px; font: inherit; }
+  .statusbar button:hover { text-decoration: underline; }
+  /* the Debug view in the sidebar: one column, 8 bytes per memory row */
+  #debugview { gap: 2px; }
+  #debugview .dbg { display: flex; flex-direction: column; gap: 2px; }
+  #debugview #regs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #debugview .memctl label:last-child, #debugview .memctl label { font-size: 0; }
+  #debugview .memctl input { font-size: 12px; width: 100%; }
+  #debugview .memctl label:last-child { display: none; }
+  .dbg-h { font: 600 11px var(--ui-font); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 10px 0 4px; }
+  .dbg-h:first-child { margin-top: 0; }
+  .bplist { list-style: none; margin: 0; padding: 0; font: 12px var(--mono); }
+  .bplist li { display: flex; align-items: center; gap: 4px; }
+  .bplist button { border: 0; background: none; color: var(--fg); padding: 2px 4px; min-height: 26px; font: inherit; text-align: left; }
+  .bplist .bpx { color: var(--dim); }
+  .bplist .empty { color: var(--dim); padding: 2px 4px; }
 }
+/* the screen window (desktop): a browser window of its own, filled by app.js */
+body.screenwin { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #000; }
+.screenwin-bar { padding: 6px 8px; background: var(--chrome); color: var(--on-chrome); border-bottom: 1px solid var(--bg3); flex-wrap: nowrap; }
+.screenwin-bar button, .screenwin-bar select { min-height: 30px; padding: 2px 8px; }
+.screenwin-bar .seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--btn); }
+.screenwin-bar .seg button { border: 0; min-height: 26px; padding: 0 8px; background: none; }
+.screenwin-bar .seg button[aria-pressed=true] { background: var(--bg2); font-weight: 700; }
+.screenwin-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; background: var(--bg); }
+.screenwin-body #screenwrap { flex: none; justify-content: safe center; }
+.screenwin-status { flex: none; padding: 3px 10px; font: 12px var(--mono); background: var(--primary); color: var(--on-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 899px) { #panel-code:not(.active) { display: none; } }
 
 /* help */
@@ -242,10 +294,8 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 .ex-sel .bar button { padding: 4px 8px; min-height: 30px; font-size: 13px; }
 .ex-preview { margin: 6px 0 0; max-height: 40vh; overflow: auto; background: var(--bg2); border-radius: var(--radius); padding: 8px; font: 12px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (min-width: 900px) {
-  .side { display: flex; flex-direction: column; width: 210px; flex: none; min-height: 0; }
   .side .explorer { flex: 1; }
   .side .ex-tree { flex: 1; }
-  nav button[data-tab=files] { display: none; }
 }
 
 /* settings form */
@@ -291,3 +341,25 @@ label.check small { grid-column: 2; color: var(--dim); font-size: 12px; }
   header button:not(.primary) { padding-inline: 6px; }
   #status { display: none; } /* no room: errors show under the editor, the run screen has its own status */
 }
+
+/* the menu bar's menus (desktop) */
+.menu-drop { position: fixed; z-index: 100; display: flex; flex-direction: column; min-width: 230px; padding: 4px; background: var(--bg2); color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.menu-drop button { display: flex; align-items: center; gap: 16px; border: 0; background: none; color: var(--fg); text-align: left; min-height: 30px; padding: 4px 10px; font-size: 13px; }
+.menu-drop button:hover:not(:disabled), .menu-drop button:focus-visible { background: var(--hl); outline: none; }
+.menu-drop kbd { margin-left: auto; font: 12px var(--mono); color: var(--dim); }
+.menu-drop hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
+@media (min-width: 900px) {
+  header > h1 { order: 0; } #menubar { order: 1; } #win-title { order: 2; } #btn-run { order: 3; }
+  #runslot { order: 4; } #btn-screen { order: 5; } #btn-sound { order: 6; } #btn-settings { order: 7; }
+}
+@media (min-width: 900px) {
+  /* the base `nav` / `nav button` rules are for the phone tabs */
+  .menubar, .activity { overflow: visible; border-bottom: 0; }
+  .menubar { background: none; }
+  .menubar > button, .activity button { flex: none; border-bottom: 0; }
+  #side.side { width: 280px; }
+  #debugview #mem, #debugview #stack { font-size: 11px; padding: 4px 6px; }
+}
+@media (min-width: 900px) { .statusbar button:disabled { opacity: 1; cursor: default; text-decoration: none; } }
+/* the screen window's "Fit": as large as fits in width and height (4:3) */
+body.screenwin #screen { width: min(100%, calc((100vh - 96px) * 4 / 3)); max-width: none; }

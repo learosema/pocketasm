@@ -25,6 +25,7 @@
 <body>
 <header>
   <h1><button id="btn-home" class="logo" title="Projects">Pocket<span>ASM</span></button></h1>
+  <nav id="menubar" class="menubar" aria-label="Menu"></nav>
   <details id="proj-menu" class="proj-menu" hidden>
     <summary title="Project"><span id="proj-name"></span><span class="caret" data-icon="chevronDown" data-size="14"></span></summary>
     <div class="menu-pop" role="menu">
@@ -35,7 +36,10 @@
       <button id="pm-close" role="menuitem">Close project</button>
     </div>
   </details>
+  <span id="win-title" class="win-title"></span>
   <div id="status" role="status" aria-live="polite">Ready</div>
+  <div id="runslot" class="runslot"></div>
+  <button id="btn-screen" class="desk" title="Show the screen"><span data-icon="screen"></span> Screen</button>
   <button id="btn-sound" title="Sound on/off (PC speaker, Sound Blaster, AdLib, MIDI synth)" aria-pressed="true"><span data-icon="sound"></span><span class="visually-hidden">Sound</span></button>
   <button id="btn-settings" title="Settings"><span data-icon="settings"></span><span class="visually-hidden">Settings</span></button>
   <button id="btn-help" title="Help (F1)"><span data-icon="help"></span><span class="visually-hidden">Help</span></button>
@@ -76,8 +80,14 @@
 <main>
   <section id="panel-code" class="panel active" data-panel="code">
     <div class="codewrap">
+      <nav id="activity" class="activity" aria-label="Views">
+        <button data-view="files" title="Files"><span data-icon="files" data-size="20"></span><span class="visually-hidden">Files</span></button>
+        <button data-view="snippets" title="Snippets"><span data-icon="snippets" data-size="20"></span><span class="visually-hidden">Snippets</span></button>
+        <button data-view="debug" title="Debug"><span data-icon="debug" data-size="20"></span><span class="visually-hidden">Debug</span></button>
+        <button data-view="export" title="Export"><span data-icon="export" data-size="20"></span><span class="visually-hidden">Export</span></button>
+      </nav>
       <div id="side" class="side"></div>
-      <div class="codemain">
+      <div id="codemain" class="codemain" data-pane="editor">
         <div class="bar">
           <div id="edtabs" class="edtabs" role="tablist" aria-label="Open files"></div>
         </div>
@@ -95,7 +105,7 @@
       <button id="run-sound" class="icon" title="Sound on/off" aria-pressed="true"><span data-icon="sound"></span><span class="visually-hidden">Sound</span></button>
       <button id="run-full" class="icon" title="Full screen"><span data-icon="fullscreen"></span><span class="visually-hidden">Full screen</span></button>
     </div>
-    <div class="bar">
+    <div id="runbar" class="bar">
       <button id="btn-pause" title="Run / pause (F9)"><span data-icon="play" data-size="14"></span><span class="visually-hidden">Continue</span></button>
       <button id="btn-step" title="Step into (F7 or F11)"><span data-icon="stepInto"></span> Step</button>
       <button id="btn-over" title="Step over (F8 or F10)"><span data-icon="stepOver"></span> Over</button>
@@ -112,15 +122,23 @@
     <div id="pad" aria-label="On-screen keys"></div>
     <pre id="console" hidden></pre>
     <div id="srcpane" class="srcpane" role="region" aria-label="Source around the current line" hidden></div>
-    <div class="dbg">
-      <div id="regs"></div>
-      <div id="flags"></div>
-      <div class="memctl">
-        <label>Memory <input id="memaddr" name="mem-address" value="cs:100" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
-        <label>Stack</label>
+    <div id="debugview" class="debugview">
+      <h3 class="dbg-h desk">Registers</h3>
+      <div class="dbg">
+        <div id="regs"></div>
+        <h3 class="dbg-h desk">Flags</h3>
+        <div id="flags"></div>
+        <h3 class="dbg-h desk">Memory</h3>
+        <div class="memctl">
+          <label>Memory <input id="memaddr" name="mem-address" value="cs:100" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+          <label>Stack</label>
+        </div>
+        <pre id="mem"></pre>
+        <h3 class="dbg-h desk">Stack</h3>
+        <pre id="stack"></pre>
       </div>
-      <pre id="mem"></pre>
-      <pre id="stack"></pre>
+      <h3 class="dbg-h desk">Breakpoints</h3>
+      <ul id="bplist" class="bplist desk" aria-label="Breakpoints"></ul>
     </div>
   </section>
 
@@ -242,6 +260,17 @@
     </section>
   </div>
 </dialog>
+
+<!-- desktop: the screen and the output wait here while the screen window is closed -->
+<div id="screenpark" hidden></div>
+
+<footer id="statusbar" class="statusbar">
+  <span id="sb-status"></span>
+  <span class="grow"></span>
+  <button id="sb-problems" title="Go to the first problem"></button>
+  <span id="sb-syntax"></span>
+  <span id="sb-pos"></span>
+</footer>
 
 <script type="module" src="js/app.js"></script>
 </body>

@@ -26,6 +26,11 @@ const PATHS = {
   upload: `<path ${S} d="M8 10.5V2M4.5 5.5 8 2l3.5 3.5M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/>`,
   info: `<circle ${S} cx="8" cy="8" r="6.5"/><path ${S} d="M8 7.25V11.5M8 4.75v.01"/>`,
   dot: '<circle cx="8" cy="8" r="3" fill="currentColor"/>',
+  files: `<path ${S} d="M1.5 4a1 1 0 0 1 1-1h3.5l1.5 1.5h6a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/>`,
+  snippets: `<path ${S} d="M5.5 2.5c-1.5 0-2 .7-2 2v1.5c0 1-.5 1.5-1.5 2 1 .5 1.5 1 1.5 2v1.5c0 1.3.5 2 2 2M10.5 2.5c1.5 0 2 .7 2 2v1.5c0 1 .5 1.5 1.5 2-1 .5-1.5 1-1.5 2v1.5c0 1.3-.5 2-2 2"/>`,
+  debug: `<rect ${S} x="4.5" y="4.5" width="7" height="9" rx="3.5"/><path ${S} d="M8 4.5V2.5M6 3 5 1.5M10 3l1-1.5M4.5 8H2M11.5 8H14M4.8 11.5l-2 1.5M11.2 11.5l2 1.5M8 7.5v5"/>`,
+  export: `<path ${S} d="M8 2v8.5M4.5 7 8 10.5 11.5 7M2.5 13.5h11"/>`,
+  screen: `<rect ${S} x="1.5" y="2.5" width="13" height="9" rx="1"/><path ${S} d="M5.5 14h5M8 11.5V14"/>`,
   fullscreen: `<path ${S} d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>`,
 };
 

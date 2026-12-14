@@ -5,8 +5,9 @@ with the project's settings. The project is also drive **C:** of the emulated PC
 
 ## Starting
 
-PocketASM opens the project you used last. The project's name in the header is a menu: **All projects…**, **Rename…**,
-**Download .zip** and **Close project** (after closing, the next start shows the list instead of reopening it). The
+PocketASM opens the project you used last. The **File** menu (desktop) or the project's name in the header (phone) has
+**All projects…**, **Rename…**, **Download .zip** and **Close project** (after closing, the next start shows the list
+instead of reopening it). The
 **PocketASM** logo also shows the list; the open project stays open, click it (or the logo) to go back. In the list:
 
 - **+ New project** creates a project in this browser with a `main.asm` to start from.

@@ -7,6 +7,17 @@ import { join } from 'node:path';
 import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready } from './harness.mjs';
 import { EXAMPLES } from '../../js/examples.js';
 
+/** Desktop: opens a sidebar view (a click on the open one would close the sidebar). */
+async function openView(page, view) {
+  if (!(await page.locator(`#activity [data-view=${view}].active`).count())) await page.click(`#activity [data-view=${view}]`);
+}
+
+/** Desktop: picks an item of the menu bar. */
+async function menu(page, top, item) {
+  await page.click(`#menubar > button:has-text("${top}")`);
+  await page.click(`.menu-drop button:has-text("${item}")`);
+}
+
 /** Opens the settings dialog, runs `fn`, closes it again. */
 async function settings(page, fn) {
   await page.click('#btn-settings');
@@ -179,7 +190,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
     describe('screen', () => {
       /** Canvas pixels of a character cell as '#'/'.' rows (not black / black). */
       const cell = (x0, y0, w, h) => page.evaluate(([x0, y0, w, h]) => {
-        const c = document.querySelector('#screen'), d = c.getContext('2d').getImageData(x0, y0, w, h).data, rows = [];
+        const c = window.__pocketasm.canvas, d = c.getContext('2d').getImageData(x0, y0, w, h).data, rows = [];
         for (let y = 0; y < h; y++) { let s = ''; for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; s += d[i] | d[i + 1] | d[i + 2] ? '#' : '.'; } rows.push(s); }
         return rows;
       }, [x0, y0, w, h]);
@@ -192,7 +203,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('draws text mode pixel-exact with the VGA font in 9-dot cells (720x400)', async () => {
         await runAndWait('org 100h\n  push 0B800h\n  pop es\n  mov word [es:0], 0FC4h\n  mov word [es:2], 0FC4h\n  mov word [es:4], 0F41h\n  xor ax, ax\n  int 16h\n');
-        assert.deepEqual(await page.evaluate(() => [document.querySelector('#screen').width, document.querySelector('#screen').height]), [720, 400]);
+        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [720, 400]);
         // the horizontal line (C4h) runs through both cells without a gap, including the 9th column
         const line = await cell(0, 0, 18, 16);
         assert.ok(line.includes('##################'), line.join('\n'));
@@ -201,7 +212,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.equal(a[2], '...#.....');
         assert.equal(a[7], '#######..');
         // shown below 2x (720 canvas pixels in a ~600 px wide box): scaled smoothly, so no pixel columns get dropped
-        assert.ok(await page.evaluate(() => { const c = document.querySelector('#screen'); return c.clientWidth < 1440 && c.classList.contains('smooth'); }));
+        assert.ok(await page.evaluate(() => { const c = window.__pocketasm.canvas; return c.clientWidth < 1440 && c.classList.contains('smooth'); }));
       });
 
       it('shows a glyph the program redefines with INT 10h AX=1100h', async () => {
@@ -212,19 +223,19 @@ describe('UI (browser)', { skip: skipReason }, () => {
       it('shows Mode X (320x240) and scrolls it with the start address', async () => {
         await setSource(page, EXAMPLES.find((e) => e.id === 'modex').code);
         await page.click('#btn-run');
-        await page.waitForFunction(() => document.querySelector('#screen').height === 240, null, { timeout: 10000 });
-        assert.equal(await page.evaluate(() => document.querySelector('#screen').width), 320);
-        const shot = () => page.evaluate(() => [...document.querySelector('#screen').getContext('2d').getImageData(0, 0, 8, 1).data].join());
+        await page.waitForFunction(() => window.__pocketasm.canvas.height === 240, null, { timeout: 10000 });
+        assert.equal(await page.evaluate(() => window.__pocketasm.canvas.width), 320);
+        const shot = () => page.evaluate(() => [...window.__pocketasm.canvas.getContext('2d').getImageData(0, 0, 8, 1).data].join());
         const a = await shot();
-        await page.waitForFunction((a) => [...document.querySelector('#screen').getContext('2d').getImageData(0, 0, 8, 1).data].join() !== a, a, { timeout: 5000 });
+        await page.waitForFunction((a) => [...window.__pocketasm.canvas.getContext('2d').getImageData(0, 0, 8, 1).data].join() !== a, a, { timeout: 5000 });
         await page.click('#btn-pause');
       });
 
       it('shows the console in full, draws the pause sign, and hides the quick keys without a touch screen', async () => {
         await setSource(page, "org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n.l: jmp .l\nmsg db 'line 1', 13, 10, 'line 2$'\n");
         await page.click('#btn-run');
-        await page.waitForFunction(() => /line 2/.test(document.querySelector('#console').textContent));
-        const c = await page.evaluate(() => { const e = document.querySelector('#console'); return [e.scrollHeight, e.clientHeight]; });
+        await page.waitForFunction(() => /line 2/.test(window.__pocketasm.canvas.ownerDocument.getElementById('console').textContent));
+        const c = await page.evaluate(() => { const e = window.__pocketasm.canvas.ownerDocument.getElementById('console'); return [e.scrollHeight, e.clientHeight]; });
         assert.ok(c[1] >= c[0] - 1, `console squashed: ${c}`);
         assert.ok(await page.locator('#btn-pause svg').count(), 'the pause sign is an SVG (the U+23F8 character is missing from many fonts)');
         assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#quick')).display), 'none');
@@ -233,7 +244,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('shows INT 21h text in mode 13h', async () => {
         await runAndWait("org 100h\n  mov ax, 13h\n  int 10h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  xor ax, ax\n  int 16h\nmsg db 'A$'\n");
-        assert.deepEqual(await page.evaluate(() => [document.querySelector('#screen').width, document.querySelector('#screen').height]), [320, 200]);
+        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [320, 200]);
         // 'A' in the 8x8 font: 30h 78h CCh CCh FCh CCh CCh 00h
         assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
       });
@@ -266,7 +277,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
     describe('help', () => {
       it('opens the contents with the ? button and follows links', async () => {
-        await page.click('#btn-help');
+        await menu(page, 'Help', 'Contents');
         await page.waitForFunction(() => document.querySelector('#help').open && /PocketASM documentation/.test(document.querySelector('#help-body').textContent));
         await page.click('#help-body a[href="debugger.md"]');
         await page.waitForFunction(() => /Breakpoints/.test(document.querySelector('#help-body h2')?.textContent || ''));
@@ -296,8 +307,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.equal(await page.locator('#btn-pause [aria-hidden=true], #btn-reset [aria-hidden=true], #btn-run [aria-hidden=true]').count(), 3);
         const snap = await page.locator('header').ariaSnapshot();
         assert.match(snap, /button "Run"/);
-        assert.match(await page.locator('#panel-run .bar:not(.io)').ariaSnapshot(), /button "(Continue|Pause)"/);
-        assert.match(await page.locator('#panel-run .bar:not(.io)').ariaSnapshot(), /button "Restart"/);
+        assert.match(await page.locator('#runbar').ariaSnapshot(), /button "(Continue|Pause)"/);
+        assert.match(await page.locator('#runbar').ariaSnapshot(), /button "Restart"/);
       });
     });
 
@@ -305,7 +316,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       it('shows and inserts the snippets in FASM syntax in FASM mode (macro parameters named, comments kept)', async () => {
         page.once('dialog', (d) => d.dismiss()); // don't convert the current program
         await settings(page, () => page.check('#set-syntax input[value=fasm]'));
-        await page.click('[data-tab=snippets]');
+        await openView(page, 'snippets');
         await page.fill('#snipsearch', 'setdac');
         await page.waitForFunction(() => /macro setdac index, r, g, b/.test(document.querySelector('#sniplist').textContent));
         await setSource(page, '');
@@ -318,7 +329,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       });
 
       const insertSkeleton = async () => {
-        await page.click('[data-tab=snippets]');
+        await openView(page, 'snippets');
         await page.locator('#sniplist li', { hasText: 'COM program skeleton' }).click();
         return app(page, (p) => p.editor.value);
       };
@@ -395,6 +406,83 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.equal(await theme(page), 'light');
       await ctx.close();
     });
+  });
+
+  describe('desktop: menu bar, sidebar views, Export tab, status bar, the screen window', () => {
+    let page;
+    before(async () => { page = await openApp(browser, server.url); });
+    after(async () => { await page.context().close(); });
+
+    it('has no tab strip, but a menu bar, an activity bar and a status bar', async () => {
+      assert.ok(await page.locator('#tabs').isHidden());
+      assert.ok(await page.locator('#menubar').isVisible() && await page.locator('#activity').isVisible() && await page.locator('#statusbar').isVisible());
+      await page.click('#menubar > button:has-text("File")');
+      assert.ok(await page.locator('.menu-drop button:has-text("Close project")').isVisible());
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.menu-drop').count(), 0);
+    });
+
+    it('switches the sidebar views; a click on the open one closes the sidebar', async () => {
+      await openView(page, 'snippets');
+      assert.ok(await page.locator('#sniplist').isVisible());
+      await openView(page, 'debug');
+      assert.ok(await page.locator('#regs').isVisible());
+      await page.click('#activity [data-view=debug]');
+      assert.ok(await page.locator('#side').isHidden());
+      await openView(page, 'files');
+      assert.ok(await page.locator('#ex-tree').isVisible());
+    });
+
+    it('shows Export as a read-only editor tab next to the source', async () => {
+      await page.click('#activity [data-view=export]');
+      await page.waitForFunction(() => /0100/.test(document.querySelector('#exportout').value));
+      assert.ok(await page.locator('#exportout').isVisible());
+      assert.ok(await page.locator('#editor').isHidden());
+      await page.click('.edtab button:has-text("main.asm")');
+      assert.ok(await page.locator('#editor').isVisible());
+      await page.click('.edtab button[aria-label="Close Export"]');
+      assert.equal(await page.locator('.edtab:has-text("Export")').count(), 0);
+    });
+
+    it('counts the problems in the status bar and goes to the first one', async () => {
+      await setSource(page, 'org 100h\n  nop\n  bogus\n  ret\n');
+      await page.waitForFunction(() => document.querySelector('#sb-problems').textContent === '1 problem');
+      await page.click('#sb-problems');
+      assert.equal(await app(page, (p) => p.editor.cursorLine()), 3);
+      await setSource(page, 'org 100h\n  nop\n  ret\n');
+      await page.waitForFunction(() => document.querySelector('#sb-problems').textContent === 'No problems');
+    });
+
+    it('lists the breakpoints in the Debug view and removes them there', async () => {
+      await app(page, (p) => p.editor.toggleBreakpoint(2));
+      await openView(page, 'debug');
+      assert.match(await page.textContent('#bplist'), /main\.asm, line 2/);
+      await page.click('#bplist .bpx');
+      assert.equal(await app(page, (p) => p.editor.breakpoints.size), 0);
+    });
+
+    it('runs the program in a screen window of its own; closing it pauses the program', async () => {
+      await setSource(page, 'org 100h\nstart:  inc ax\n        jmp start\n');
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), page.click('#btn-run')]);
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning && window.__pocketasm.screenWindow);
+      assert.ok(await popup.locator('#screen').isVisible(), 'the screen is in the new window');
+      assert.ok(await popup.locator('button[title=Step]').isVisible(), 'with its own toolbar');
+      assert.equal(await page.locator('#screen').count(), 0, 'and no longer in the main window');
+      await popup.click('[data-scale="2"]');
+      assert.equal(await popup.evaluate(() => document.getElementById('screen').getBoundingClientRect().width), 2 * await popup.evaluate(() => document.getElementById('screen').width));
+      await popup.close();
+      await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning && !window.__pocketasm.screenWindow);
+      assert.match(await page.textContent('#sb-status'), /Paused/);
+    });
+
+    it('logs no page errors', () => assert.deepEqual(page.errors, []));
+  });
+
+  it('says to allow pop-ups when the browser blocks the screen window', async () => {
+    const page = await openApp(browser, server.url, { init: () => { window.open = () => null; } });
+    await page.click('#btn-screen');
+    assert.match(await page.textContent('#sb-status'), /allow pop-ups/);
+    await page.context().close();
   });
 
   it('fits a 360 px phone without sideways scrolling (header with the project menu and icon buttons)', async () => {
@@ -564,9 +652,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
     });
 
     it('has a project menu in the header: rename, all projects (keeps the project open), close', async () => {
-      await page.click('#proj-menu summary');
       page.once('dialog', (d) => d.accept('Game renamed'));
-      await page.click('#pm-rename');
+      await menu(page, 'File', 'Rename project…');
       await page.waitForFunction(() => document.querySelector('#proj-name').textContent === 'Game renamed');
       assert.ok(!(await page.evaluate(() => document.body.classList.contains('landing'))), 'renaming stays in the project');
       // the logo (or "All projects…") shows the list; the open project is still open, a click brings it back
@@ -577,10 +664,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.waitForFunction(() => !document.body.classList.contains('landing'));
       assert.equal(await app(page, (p) => p.activePath), 'lib/print.inc', 'same state as before, not reopened');
       // close
-      await page.click('#proj-menu summary');
-      await page.click('#pm-close');
+      await menu(page, 'File', 'Close project');
       await page.waitForFunction(() => document.body.classList.contains('landing') && !window.__pocketasm.project);
-      assert.ok(await page.locator('#proj-menu').isHidden());
+      assert.equal(await page.textContent('#win-title'), '');
       await page.reload();
       await ready(page);
       assert.ok(await page.evaluate(() => document.body.classList.contains('landing')), 'a closed project isn\'t reopened on start');
@@ -966,7 +1052,7 @@ buf rb 100`);
   ret
 buf rb 50`);
       await page.waitForFunction(() => window.__pocketasm.machine.output === 'piped text hello args');
-      assert.ok(await page.locator('#console').isVisible(), 'the console shows standard output in text mode too');
+      assert.ok(await app(page, (p) => !p.canvas.ownerDocument.getElementById('console').hidden), 'the console shows standard output in text mode too');
       assert.equal(await app(page, (p) => p.project.config.run.args), 'hello args', 'the command line is a project setting (pasm.json)');
       assert.equal(await app(page, (p) => p.project.config.run.stdin), 'IN.TXT');
       await settings(page, async () => { await page.fill('#set-args', ''); await page.selectOption('#set-stdin', ''); });
