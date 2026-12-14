@@ -499,6 +499,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
     for (const w of [900, 915, 960, 1000, 1100]) {
       await page.setViewportSize({ width: w, height: 412 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), w, `no sideways scrolling at ${w} px`);
+      // the window title is the header's stretchy part: room left there means the header fits even with wider fonts (CI)
+      assert.ok(await page.evaluate(() => document.getElementById('win-title').getBoundingClientRect().width) >= 40, `room to spare at ${w} px`);
     }
     assert.ok(await page.locator('#btn-run').isHidden(), 'no separate Run button on desktop');
     assert.equal((await page.innerText('#btn-pause')).trim(), 'Run');

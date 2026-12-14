@@ -204,6 +204,10 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   .bplist .bpx { color: var(--dim); }
   .bplist .empty { color: var(--dim); padding: 2px 4px; }
 }
+/* narrow desktops and phones in landscape: Step, Over and Screen show only their icons (the words stay for screen readers) */
+@media (min-width: 900px) and (max-width: 1099px) {
+  #btn-step, #btn-over, #btn-screen { font-size: 0; padding-inline: 7px; }
+}
 /* the screen window (desktop): a browser window of its own, filled by app.js */
 body.screenwin { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #000; }
 .screenwin-bar { padding: 6px 8px; background: var(--chrome); color: var(--on-chrome); border-bottom: 1px solid var(--bg3); flex-wrap: nowrap; }
