@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready } from './harness.mjs';
+import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready, run } from './harness.mjs';
 import { EXAMPLES } from '../../js/examples.js';
 
 /** Desktop: opens a sidebar view (a click on the open one would close the sidebar). */
@@ -57,7 +57,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       it('continues from a breakpoint with the play button', async () => {
         await setSource(page, LOOP);
         await app(page, (p) => { p.editor.breakpoints.clear(); p.editor.toggleBreakpoint(3); });
-        await page.click('#btn-run');
+        await run(page);
         await waitForStop(page, 3);
         const ax = () => app(page, (p) => p.machine.cpu.r[0] & 0xffff);
         assert.equal(await ax(), 0);
@@ -114,7 +114,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         let long = 'org 100h\nstart:\n';
         for (let i = 0; i < 200; i++) long += `        nop ; line ${i}\n`;
         await setSource(page, long + '        jmp     start\n');
-        await page.click('#btn-run');
+        await run(page);
         await page.waitForTimeout(300);
       });
 
@@ -196,7 +196,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       }, [x0, y0, w, h]);
       const runAndWait = async (src) => {
         await setSource(page, src);
-        await page.click('#btn-run');
+        await run(page);
         await page.waitForFunction(() => window.__pocketasm.machine.cpu.waiting);
         await page.waitForTimeout(100);
       };
@@ -222,7 +222,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('shows Mode X (320x240) and scrolls it with the start address', async () => {
         await setSource(page, EXAMPLES.find((e) => e.id === 'modex').code);
-        await page.click('#btn-run');
+        await run(page);
         await page.waitForFunction(() => window.__pocketasm.canvas.height === 240, null, { timeout: 10000 });
         assert.equal(await page.evaluate(() => window.__pocketasm.canvas.width), 320);
         const shot = () => page.evaluate(() => [...window.__pocketasm.canvas.getContext('2d').getImageData(0, 0, 8, 1).data].join());
@@ -233,7 +233,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('shows the console in full, draws the pause sign, and hides the quick keys without a touch screen', async () => {
         await setSource(page, "org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n.l: jmp .l\nmsg db 'line 1', 13, 10, 'line 2$'\n");
-        await page.click('#btn-run');
+        await run(page);
         await page.waitForFunction(() => /line 2/.test(window.__pocketasm.canvas.ownerDocument.getElementById('console').textContent));
         const c = await page.evaluate(() => { const e = window.__pocketasm.canvas.ownerDocument.getElementById('console'); return [e.scrollHeight, e.clientHeight]; });
         assert.ok(c[1] >= c[0] - 1, `console squashed: ${c}`);
@@ -263,7 +263,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('sends the PC speaker samples to the audio worklet while the melody plays', async () => {
         await setSource(page, EXAMPLES.find((e) => e.id === 'music').code);
-        await page.click('#btn-run');
+        await run(page);
         await page.waitForFunction(() => window.__pocketasm.machine.audioSent > 4800, null, { timeout: 5000 });
         assert.equal(await app(page, (p) => p.machine.audioCtx?.state), 'running');
         // the melody has short gaps between the notes: the audio stream must keep playing through them
@@ -463,7 +463,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
     it('runs the program in a screen window of its own; closing it pauses the program', async () => {
       await setSource(page, 'org 100h\nstart:  inc ax\n        jmp start\n');
-      const [popup] = await Promise.all([page.context().waitForEvent('page'), page.click('#btn-run')]);
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), run(page)]);
       await page.waitForFunction(() => window.__pocketasm.machine.coreRunning && window.__pocketasm.screenWindow);
       assert.ok(await popup.locator('#screen').isVisible(), 'the screen is in the new window');
       assert.ok(await popup.locator('button[title=Step]').isVisible(), 'with its own toolbar');
@@ -494,6 +494,48 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('fits narrow desktops and phones in landscape without sideways scrolling (one run button)', async () => {
+    const page = await openApp(browser, server.url, { width: 915, height: 412 });
+    for (const w of [900, 915, 960, 1000, 1100]) {
+      await page.setViewportSize({ width: w, height: 412 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), w, `no sideways scrolling at ${w} px`);
+      // the window title is the header's stretchy part: room left there means the header fits even with wider fonts (CI)
+      assert.ok(await page.evaluate(() => document.getElementById('win-title').getBoundingClientRect().width) >= 40, `room to spare at ${w} px`);
+    }
+    assert.ok(await page.locator('#btn-run').isHidden(), 'no separate Run button on desktop');
+    assert.equal((await page.innerText('#btn-pause')).trim(), 'Run');
+    await page.context().close();
+  });
+
+  it('desktop: the one run button runs, pauses, continues, and starts over when the code changed', async () => {
+    const page = await openApp(browser, server.url);
+    const label = async () => (await page.innerText('#btn-pause')).trim();
+    await setSource(page, 'org 100h\nstart:  inc ax\n        jmp start\n');
+    const [popup] = await Promise.all([page.context().waitForEvent('page'), page.click('#btn-pause')]);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    assert.equal(await label(), 'Pause');
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.equal(await label(), 'Continue');
+    const ax = await app(page, (p) => p.machine.cpu.r[0]);
+    assert.ok(ax > 0);
+    // unchanged code: continues where it stopped
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.ok(await app(page, (p) => p.machine.cpu.r[0]) !== ax || ax === 0xffff, 'kept running from where it was');
+    assert.ok(await app(page, (p) => p.machine.cpu.r[3]) === 0, 'bx untouched');
+    // changed code: starts over with the new program
+    await setSource(page, 'org 100h\n        mov bx, 1234h\nstart:  inc ax\n        jmp start\n');
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => window.__pocketasm.machine.cpu.r[3] === 0x1234);
+    await popup.close();
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   describe('phone without the File System Access API', () => {
     let page, dir;
     before(async () => {
@@ -505,7 +547,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
     it('shows the source around the current line in the Run tab while paused', async () => {
       await setSource(page, LOOP);
       await app(page, (p) => p.editor.toggleBreakpoint(3));
-      await page.click('#btn-run');
+      await run(page);
       await waitForStop(page, 3);
       assert.ok(await page.locator('#srcpane').isVisible());
       assert.match(await page.locator('#srcpane .sl.cur').innerText(), /inc\s+ax/);
@@ -525,7 +567,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.ok(await page.locator('#panel-code').isVisible());
       await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
       // the phone's back button leaves it too
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => document.body.classList.contains('runscreen'));
       await page.goBack();
       await page.waitForFunction(() => !document.body.classList.contains('runscreen'));
@@ -592,7 +634,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.waitForFunction(() => window.__pocketasm.result?.ok && window.__pocketasm.result.bytes.length === 15);
       // a breakpoint on "int 21h" in the include file: the debugger opens that file when it stops there
       await app(page, (p) => { p.openFile('lib/print.inc'); p.editor.toggleBreakpoint(3); p.openFile('main.asm'); });
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__pocketasm.activePath === 'lib/print.inc' && window.__pocketasm.editor.current === 3);
       assert.ok(await page.locator('.edtab.active:has-text("print.inc")').count());
       await page.click('#btn-pause'); // continue to the end
@@ -714,7 +756,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
     it('writes the program into the project on Run (output file)', async () => {
       await settings(page, async () => { await page.fill('#set-output', 'OTHER.COM'); });
       assert.equal((await config()).output, 'OTHER.COM', 'saved when the dialog closes');
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       assert.deepEqual(await app(page, (p) => [...p.project.read('OTHER.COM')]), [0xb8, 0x05, 0x4c, 0xcd, 0x21]);
       await settings(page, async () => { await page.fill('#set-output', ''); await page.selectOption('#set-main', ''); });
@@ -856,7 +898,7 @@ text db '${text}'`;
     it('lets programs work on a copy of an untrusted folder: apply writes their changes, discard drops them', async () => {
       await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
       await setSource(page, writeProgram('D:\\RESULT.TXT', 'saved'));
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       await page.waitForFunction(() => window.__pocketasm.project.readText('data/RESULT.TXT') === 'saved');
       // in the copy only: the bar says so, the explorer marks it, the folder doesn't have it
@@ -870,7 +912,7 @@ text db '${text}'`;
       assert.ok(await page.locator('#trustbar').isHidden());
       // a second run that's discarded
       await setSource(page, writeProgram('C:\\TEMP.TXT', 'junk'));
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__pocketasm.project.files.has('TEMP.TXT'), null, { timeout: 5000 }).catch(() => { throw new Error('no TEMP.TXT'); });
       await page.click('#trust-discard');
       await page.waitForFunction(() => !window.__pocketasm.project.files.has('TEMP.TXT'));
@@ -883,7 +925,7 @@ text db '${text}'`;
       await page.check('#set-trust');
       await page.click('#settings-close');
       await setSource(page, writeProgram('C:\\DIRECT.TXT', 'direct'));
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       assert.equal(await waitOnHost('DIRECT.TXT', 'direct'), 'direct');
       assert.ok(await page.locator('#trustbar').isHidden());
@@ -931,7 +973,7 @@ text db '${text}'`;
       assert.equal(await app(page, (p) => p.machine.midiMode), 'external');
       assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.midiout')), 'dev:out1');
       await setSource(page, EXAMPLES.find((e) => e.id === 'midi').code);
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__midiSent.filter((m) => m.data[0] === 0x90).length >= 3, null, { timeout: 5000 });
       const sent = await page.evaluate(() => window.__midiSent);
       assert.deepEqual(sent.find((m) => m.data[0] === 0xc0).data, [0xc0, 0]); // program change, as one message
@@ -962,7 +1004,7 @@ text db '${text}'`;
         in      al, dx
         mov     bl, al
         ret`);
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__midiInput.onmidimessage && window.__pocketasm.machine.coreRunning);
       await page.waitForTimeout(200); // the program is polling the MPU-401 now
       await page.evaluate(() => window.__midiInput.onmidimessage({ data: new Uint8Array([0x99]) }));
@@ -980,7 +1022,7 @@ text db '${text}'`;
     const runProgram = async (src) => {
       await app(page, (p) => p.openFile('main.asm'));
       await setSource(page, src);
-      await page.click('#btn-run');
+      await run(page);
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
     };
 
