@@ -107,7 +107,8 @@ code { font-family: var(--mono); }
 .hl.bp { box-shadow: inset 3px 0 var(--bp-mark); }
 .hl i { font-style: normal; }
 .c { color: var(--syn-c); } .s { color: var(--syn-s); } .n { color: var(--syn-n); } .k { color: var(--syn-k); } .d { color: var(--syn-d); } .r { color: var(--syn-r); } .l { color: var(--syn-l); }
-#quick { display: flex; gap: 4px; overflow-x: auto; flex: none; }
+#quick { display: none; gap: 4px; overflow-x: auto; flex: none; }
+@media (pointer: coarse) { #quick { display: flex; } } /* phones and tablets: a physical keyboard has these keys */
 #quick button { padding: 4px 11px; font-family: var(--mono); min-height: 32px; flex: none; }
 #errors { list-style: none; margin: 0; padding: 0; max-height: 22vh; overflow: auto; font: 12px var(--mono); flex: none; }
 #errors li { padding: 5px 8px; border-left: 3px solid var(--err); background: var(--bg2); margin-bottom: 3px; cursor: pointer; }
@@ -127,7 +128,7 @@ code { font-family: var(--mono); }
 .srcpane .ln { display: inline-block; min-width: 3.5ch; margin-right: 1ch; padding-right: 4px; text-align: right; color: var(--dim); user-select: none; }
 .srcpane i { font-style: normal; }
 #mem mark { background: var(--sel); color: var(--fg); border-radius: 2px; }
-#console { margin: 0; background: var(--bg2); padding: 6px 8px; border-radius: var(--radius); font: 13px var(--mono); white-space: pre-wrap; max-height: 20vh; overflow: auto; }
+#console { flex: none; margin: 0; background: var(--bg2); padding: 6px 8px; border-radius: var(--radius); font: 13px var(--mono); white-space: pre-wrap; max-height: 20vh; overflow: auto; }
 .dbg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font: 12px/1.35 var(--mono); }
 #regs, #flags { grid-column: 1 / -1; }
 #regs { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 2px 8px; }
@@ -222,6 +223,10 @@ body.landing nav, body.landing main, body.landing #btn-run { display: none !impo
 .explorer { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .ex-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .ex-bar button { padding: 4px 8px; min-height: 30px; font-size: 13px; }
+span.svgicon { display: inline-flex; vertical-align: -2px; }
+button.icon { display: inline-flex; align-items: center; justify-content: center; padding: 4px 7px; }
+.ex-bar { flex-wrap: nowrap; }
+.ex-title { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
 .ex-tree { list-style: none; margin: 0; padding: 4px 0; border: 1px solid var(--bg3); border-radius: var(--radius); background: var(--bg2); overflow: auto; }
 .ex-tree li > button { display: flex; gap: 6px; width: 100%; border: 0; border-radius: 0; background: none; color: var(--fg); text-align: left; font: 13px var(--mono); align-items: center; min-height: 30px; padding: 3px 8px; }
 .ex-tree li > button.sel { background: var(--hl); }
@@ -239,7 +244,6 @@ body.landing nav, body.landing main, body.landing #btn-run { display: none !impo
   .side { display: flex; flex-direction: column; width: 210px; flex: none; min-height: 0; }
   .side .explorer { flex: 1; }
   .side .ex-tree { flex: 1; }
-  .side .ex-bar .ex-title { flex: 1 1 100%; }
   nav button[data-tab=files] { display: none; }
 }
 

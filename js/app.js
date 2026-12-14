@@ -46,13 +46,16 @@ let lastDbg = 0;
 function iconLabel(el, icon, label, showLabel = false) {
   el.textContent = '';
   const i = document.createElement('span');
-  i.setAttribute('aria-hidden', 'true'); i.textContent = icon;
+  i.setAttribute('aria-hidden', 'true');
+  if (icon.startsWith('<svg')) { i.innerHTML = icon; i.className = 'svgicon'; } else i.textContent = icon;
   const t = document.createElement('span');
   t.textContent = showLabel ? ' ' + label : label;
   if (!showLabel) t.className = 'visually-hidden';
   el.append(i, t);
 }
-const setRunning = (on) => { running = on; iconLabel($('btn-pause'), on ? '⏸' : '▶', on ? 'Pause' : 'Continue'); };
+// the pause sign (U+23F8) is missing from many fonts: draw it
+const PAUSE_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3" y="2" width="3.5" height="12" rx="1" fill="currentColor"/><rect x="9.5" y="2" width="3.5" height="12" rx="1" fill="currentColor"/></svg>';
+const setRunning = (on) => { running = on; iconLabel($('btn-pause'), on ? PAUSE_ICON : '▶', on ? 'Pause' : 'Continue'); };
 
 const status = (msg, cls = '') => { const s = $('status'); s.textContent = msg; s.className = cls; };
 
@@ -1143,6 +1146,7 @@ const explorer = new Explorer({
 // wide screens: the explorer is a sidebar next to the editor; narrow ones: the Files tab
 function placeExplorer() { (wide() ? $('side') : $('panel-files')).append($('explorer')); }
 placeExplorer();
+$('ex-help').addEventListener('click', () => openHelp({ page: 'projects.md', anchor: 'files' }));
 matchMedia('(min-width: 900px)').addEventListener('change', placeExplorer);
 
 /** pasm.json "output": Run also writes the assembled program into the project (e.g. to run it from another program). */

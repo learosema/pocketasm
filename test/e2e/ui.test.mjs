@@ -220,6 +220,17 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await page.click('#btn-pause');
       });
 
+      it('shows the console in full, draws the pause sign, and hides the quick keys without a touch screen', async () => {
+        await setSource(page, "org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n.l: jmp .l\nmsg db 'line 1', 13, 10, 'line 2$'\n");
+        await page.click('#btn-run');
+        await page.waitForFunction(() => /line 2/.test(document.querySelector('#console').textContent));
+        const c = await page.evaluate(() => { const e = document.querySelector('#console'); return [e.scrollHeight, e.clientHeight]; });
+        assert.ok(c[1] >= c[0] - 1, `console squashed: ${c}`);
+        assert.ok(await page.locator('#btn-pause svg').count(), 'the pause sign is an SVG (the U+23F8 character is missing from many fonts)');
+        assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#quick')).display), 'none');
+        await page.click('#btn-pause');
+      });
+
       it('shows INT 21h text in mode 13h', async () => {
         await runAndWait("org 100h\n  mov ax, 13h\n  int 10h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  xor ax, ax\n  int 16h\nmsg db 'A$'\n");
         assert.deepEqual(await page.evaluate(() => [document.querySelector('#screen').width, document.querySelector('#screen').height]), [320, 200]);
