@@ -39,7 +39,13 @@ program writes with DOS functions also appears in the console box under the scre
 screen and can be copied.
 
 To type into a running program, click (or tap) the screen first, then type. On phones, the on-screen keys under the
-screen give you the arrows, Space, Enter, Esc, Y and N.
+screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and right Shift (held while you touch
+them, for games that use them as buttons).
+
+A **game controller** (Bluetooth or USB, on phones too) presses keys of the emulated PC: the d-pad and the left stick
+are the arrows, A is Space, B is Ctrl, X is Alt, Y is Shift, R is right Shift, Start is Enter and Select is Esc.
+**⚙ Settings → Game controller** changes that for the project (it's saved in `pasm.json`). Press a button on the
+controller once so the browser sees it.
 
 ## Speed
 
