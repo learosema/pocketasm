@@ -19,7 +19,7 @@ program.
 | ↺ | Ctrl+F2 | restart the program (load it again) |
 | ▶ Run (header) | Ctrl+Enter | assemble, load and run from the start |
 
-When the program stops, the editor scrolls to the current line, which is highlighted. On a phone, the Run tab shows the
+When the program stops, the editor scrolls to the current line, which is highlighted. On a phone, the run screen shows the
 lines around it.
 
 A hardware interrupt (the timer, a key) that arrives during a step runs completely and invisibly, so a step doesn't

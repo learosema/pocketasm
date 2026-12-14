@@ -25,7 +25,9 @@ the size and the `org`.
 
 ## The screen and the keyboard
 
-The Run tab shows the emulated screen: text mode at the start, VGA mode 13h after `mov ax, 13h` / `int 10h`. Text that a
+The Run tab shows the emulated screen: text mode at the start, VGA mode 13h after `mov ax, 13h` / `int 10h`. On a
+phone, **▶ Run** opens a screen of its own for this, with the debugger below it; the back arrow (or the phone's back
+button) pauses the program and returns to the code. Text that a
 program writes with DOS functions also appears in the console box under the screen, which keeps more lines than the
 screen and can be copied.
 

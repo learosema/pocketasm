@@ -26,6 +26,7 @@ const PATHS = {
   upload: `<path ${S} d="M8 10.5V2M4.5 5.5 8 2l3.5 3.5M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/>`,
   info: `<circle ${S} cx="8" cy="8" r="6.5"/><path ${S} d="M8 7.25V11.5M8 4.75v.01"/>`,
   dot: '<circle cx="8" cy="8" r="3" fill="currentColor"/>',
+  fullscreen: `<path ${S} d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>`,
 };
 
 /** SVG markup of an icon (decorative: aria-hidden; give the button a text label). */
