@@ -54,13 +54,24 @@ function iconLabel(el, name, label, showLabel = false, size = 16) {
 }
 const setRunning = (on) => { running = on; iconLabel($('btn-pause'), on ? 'pause' : 'play', on ? 'Pause' : 'Continue', false, 14); };
 
-const status = (msg, cls = '') => { const s = $('status'); s.textContent = msg; s.className = cls; };
+const status = (msg, cls = '') => {
+  for (const s of [$('status'), $('run-status')]) { s.textContent = msg; s.className = cls; } // the phone's run screen shows it too
+};
 
 /* ------------------------------------------------------------------ tabs */
 
 const wide = () => matchMedia('(min-width: 900px)').matches;
+let backTab = 'code'; // phones: where the run screen's back arrow goes
 function showTab(name) {
   if (wide() && name === 'code') name = 'run';
+  // phones: Run is a screen of its own; the system back button leaves it too (one history entry while it's open)
+  const runScreen = !wide() && name === 'run';
+  if (runScreen && !document.body.classList.contains('runscreen')) {
+    backTab = document.querySelector('#tabs .active')?.dataset.tab || 'code';
+    if (backTab === 'run') backTab = 'code';
+    history.pushState({ pocketasmRun: true }, '');
+  }
+  document.body.classList.toggle('runscreen', runScreen);
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
   if (name === 'export') refreshExport();
@@ -68,6 +79,17 @@ function showTab(name) {
   if (name === 'run') updateDebug(true);
 }
 $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
+
+/** Phones: leave the run screen (the program pauses, like closing the screen window on a desktop). */
+async function leaveRunScreen() {
+  if (!document.body.classList.contains('runscreen')) return;
+  if (running) { await stopRun(); render(); status('Paused'); }
+  showTab(backTab);
+}
+$('run-back').addEventListener('click', () => { if (history.state?.pocketasmRun) history.back(); else leaveRunScreen(); });
+addEventListener('popstate', () => leaveRunScreen());
+if (document.fullscreenEnabled) $('run-full').addEventListener('click', () => $('screenwrap').requestFullscreen().catch(() => {}));
+else $('run-full').hidden = true;
 matchMedia('(min-width: 900px)').addEventListener('change', () => showTab(document.querySelector('#tabs .active')?.dataset.tab || 'code'));
 
 /* ------------------------------------------------------------------ editor */
@@ -504,6 +526,7 @@ function doAssemble(toast = true, refresh = true) {
     r.main = src.main;
   }
   result = r;
+  $('run-file').textContent = r.main ? baseOf(r.main) : '';
   const where = (er) => er.file || r.main;
   editor.setErrors(r.errors.filter((er) => where(er) === activePath));
   const ul = $('errors');
@@ -649,6 +672,8 @@ function applySound(on) {
   const b = $('btn-sound');
   b.setAttribute('aria-pressed', on ? 'true' : 'false');
   iconLabel(b, on ? 'sound' : 'mute', 'Sound');
+  $('run-sound').setAttribute('aria-pressed', on ? 'true' : 'false');
+  iconLabel($('run-sound'), on ? 'sound' : 'mute', 'Sound');
 }
 applySound(store.get('sound', 'on') !== 'off');
 // MIDI: the device lists are filled (and access requested) only when the user opens a list, or a device was chosen before
@@ -677,6 +702,7 @@ $('midiout').addEventListener('focus', () => { midi.request(); }, { once: true }
 $('midiout').addEventListener('change', () => { store.set('midiout', $('midiout').value); midi.setOutput($('midiout').value); });
 $('midiin').addEventListener('change', () => { store.set('midiin', $('midiin').value); midi.setInput($('midiin').value); });
 
+$('run-sound').addEventListener('click', () => $('btn-sound').click());
 $('btn-sound').addEventListener('click', () => {
   const on = machine.muted;
   store.set('sound', on ? 'on' : 'off');

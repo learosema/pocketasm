@@ -421,6 +421,27 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.match(await page.locator('#srcpane .sl.cur').innerText(), /inc\s+ax/);
     });
 
+    it('shows Run as a screen of its own: no Run tab, its own top bar, back pauses and returns', async () => {
+      assert.ok(await page.locator('#tabs [data-tab=run]').isHidden(), 'no Run tab on phones');
+      assert.ok(await page.locator('header').isHidden() && await page.locator('#tabs').isHidden());
+      assert.equal(await page.textContent('#run-file'), 'main.asm');
+      await app(page, (p) => p.editor.toggleBreakpoint(3));
+      await setSource(page, 'org 100h\nstart:  inc ax\n        jmp start\n'); // runs until paused
+      await page.click('#btn-reset');
+      await page.click('#btn-pause'); // continue
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+      await page.click('#run-back');
+      await page.waitForFunction(() => !document.body.classList.contains('runscreen'));
+      assert.ok(await page.locator('#panel-code').isVisible());
+      await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+      // the phone's back button leaves it too
+      await page.click('#btn-run');
+      await page.waitForFunction(() => document.body.classList.contains('runscreen'));
+      await page.goBack();
+      await page.waitForFunction(() => !document.body.classList.contains('runscreen'));
+      assert.ok(await page.locator('#tabs').isVisible());
+    });
+
     it('adds a file from the device to the project and opens it', async () => {
       await page.click('[data-tab=files]');
       const file = join(dir, 'upload.asm');
