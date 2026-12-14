@@ -468,6 +468,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.ok(await popup.locator('#screen').isVisible(), 'the screen is in the new window');
       assert.ok(await popup.locator('button[title=Step]').isVisible(), 'with its own toolbar');
       assert.equal(await page.locator('#screen').count(), 0, 'and no longer in the main window');
+      assert.ok(parseFloat(await popup.evaluate(() => getComputedStyle(document.getElementById('screen')).outlineOffset)) >= 0,
+        'the focus ring is drawn outside the canvas, not over the picture');
       await popup.click('[data-scale="2"]');
       assert.equal(await popup.evaluate(() => document.getElementById('screen').getBoundingClientRect().width), 2 * await popup.evaluate(() => document.getElementById('screen').width));
       await popup.close();
