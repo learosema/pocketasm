@@ -19,7 +19,7 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
 | `F000:E100` | the XMS driver's entry point |
 | `F000:E000` | BIOS INT 8 handler (real code you can chain to) |
 | `F000:FF00` | BIOS stubs: the default handler of interrupt n is at `F000:FF00 + n` |
-| above 1 MB | 16 MB of extended memory: XMS blocks from `110000h`, then the EMS pages (real mode reaches it through the drivers) |
+| above 1 MB | 15 MB of extended memory (16 MB of RAM in all): XMS blocks from `110000h`, then the EMS pages; real mode reaches it through the drivers, unreal and protected mode directly (with A20 on) |
 
 ## Video
 
@@ -74,6 +74,41 @@ CGA modes, the horizontal timing, and odd/even addressing in graphics modes.
 | `3DAh` | VGA status | bit 3 = vertical retrace |
 
 Other ports read `FFh`; writes to them are ignored.
+
+## Protected mode
+
+The CPU can switch to **protected mode** like a 386, for learning how operating systems start: load a GDT with
+`lgdt`, set bit 0 of `cr0`, and jump far into a code segment. What it does (step 1 of protected mode):
+
+- Segments from the **GDT**: base, limit (byte or 4 KB granularity) and size: a code segment with the D bit runs
+  **32-bit code** (`bits 32`), a stack segment with the B bit uses ESP. Back in real mode (clear bit 0 of `cr0`, then
+  a far jump), data segments keep their limit: **unreal mode** reaches all 16 MB from real mode.
+- Interrupts and exceptions through the **IDT**: 16- and 32-bit interrupt and trap gates (hardware interrupts too,
+  with the PIC's vectors). The BIOS and DOS don't work in protected mode.
+- The **A20** gate: off at the start (addresses wrap at 1 MB, as DOS programs expect); port `92h` bit 1, the keyboard
+  controller (`64h` command `D1h`, then `60h`), or the XMS driver switch it.
+- Not (yet): privilege levels (everything runs in ring 0), the LDT, task switches, paging, V86 mode. Instead of
+  raising a protection fault, the CPU stops with a message (for example "LDT selectors are not supported"), and the
+  debugger shows where.
+
+```nasm
+        cli
+        lgdt    [gdtr]
+        mov     eax, cr0
+        or      al, 1
+        mov     cr0, eax
+        jmp     dword 08h:10000h + pm32 ; a .COM at 1000:0100: linear = 10000h + offset
+bits 32
+pm32:   mov     ax, 10h
+        mov     ds, ax
+        mov     byte [0B8000h], 'P'     ; flat: the text screen at its linear address
+        jmp     $
+gdt:    dq      0
+        dw      0FFFFh, 0, 9A00h, 0CFh  ; 08h: code, base 0, 4 GB, 32-bit
+        dw      0FFFFh, 0, 9200h, 0CFh  ; 10h: data, base 0, 4 GB
+gdtr:   dw      $ - gdt - 1
+        dd      10000h + gdt
+```
 
 ## Interrupts and the timer
 

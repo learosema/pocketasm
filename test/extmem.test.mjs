@@ -35,7 +35,7 @@ xms dd 0
 installed db 0`;
 
 describe('XMS', () => {
-  it('is found with INT 2Fh, has the hookable entry, and reports version 3.0 and 12 MB free', () => {
+  it('is found with INT 2Fh, has the hookable entry, and reports version 3.0 and 11,200 KB free', () => {
     const { res, byte, word, m, dword } = run(XMS_FIND + `
   mov ah, 0
   call far [xms]
@@ -55,9 +55,9 @@ largest32 dd 0` + XMS_DATA);
     assert.equal(res, 'exit');
     assert.equal(byte('installed'), 0x80);
     assert.equal(word('ver'), 0x0300);
-    assert.equal(word('largest'), 12288);
-    assert.equal(word('total'), 12288);
-    assert.equal(dword('largest32'), 12288);
+    assert.equal(word('largest'), 11200);
+    assert.equal(word('total'), 11200);
+    assert.equal(dword('largest32'), 11200);
     const entry = (word('xms', 1) << 4) + word('xms');
     assert.deepEqual([...m.mem.slice(entry, entry + 5)], [0xeb, 0x03, 0x90, 0x90, 0x90], 'jmp short +3, nop × 3');
   });
@@ -205,7 +205,7 @@ err_big db 0` + XMS_DATA);
   ret
 ext dw 0` + XMS_DATA, { memory: { xms: 0, ems: 0 } });
     assert.equal(byte('installed'), 0);
-    assert.equal(word('ext'), 16448, 'all of it, the HMA included');
+    assert.equal(word('ext'), 15360, 'all of it (15 MB), the HMA included');
   });
 });
 

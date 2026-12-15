@@ -27,6 +27,8 @@ REG32.forEach((name, n) => REGS.set(name, { k: 'r', size: 4, n, name }));
 SEGS.forEach((name, n) => REGS.set(name, { k: 's', size: 2, n, name }));
 for (let n = 0; n < 8; n++) REGS.set('st' + n, { k: 'st', size: 10, n, name: 'st' + n });
 for (let n = 0; n < 8; n++) REGS.set('mm' + n, { k: 'mm', size: 8, n, name: 'mm' + n });
+for (const n of [0, 2, 3, 4]) REGS.set('cr' + n, { k: 'cr', size: 4, n, name: 'cr' + n });
+for (let n = 0; n < 8; n++) REGS.set('dr' + n, { k: 'dr', size: 4, n, name: 'dr' + n });
 
 const CC = {
   o: 0, no: 1, b: 2, c: 2, nae: 2, nb: 3, nc: 3, ae: 3, e: 4, z: 4, ne: 5, nz: 5,
@@ -245,6 +247,7 @@ const SIMPLE = {
   xlat: [0xd7], xlatb: [0xd7], wait: [0x9b], aaa: [0x37], aas: [0x3f], daa: [0x27], das: [0x2f],
   int3: [0xcc], into: [0xce], iret: [0xcf], iretw: [0xcf], iretd: [0x66, 0xcf], salc: [0xd6],
   rdtsc: [0x0f, 0x31], ud2: [0x0f, 0x0b], cpuid: [0x0f, 0xa2], emms: [0x0f, 0x77],
+  clts: [0x0f, 0x06], invd: [0x0f, 0x08], wbinvd: [0x0f, 0x09],
   // x87 without operands
   fnop: [0xd9, 0xd0], fchs: [0xd9, 0xe0], fabs: [0xd9, 0xe1], ftst: [0xd9, 0xe4], fxam: [0xd9, 0xe5], fld1: [0xd9, 0xe8],
   fldl2t: [0xd9, 0xe9], fldl2e: [0xd9, 0xea], fldpi: [0xd9, 0xeb], fldlg2: [0xd9, 0xec], fldln2: [0xd9, 0xed], fldz: [0xd9, 0xee],
@@ -297,6 +300,9 @@ const MMX_OPS = {
 };
 const MMX_SHIFT_IMM = { psrlw: [0x71, 2], psrld: [0x72, 2], psrlq: [0x73, 2], psraw: [0x71, 4], psrad: [0x72, 4], psllw: [0x71, 6], pslld: [0x72, 6], psllq: [0x73, 6] };
 const MMX_MNEMONICS = [...Object.keys(MMX_OPS), 'movd', 'movq'];
+// system instructions (protected mode): 0F 01 /n with memory (lgdt …) or a word (lmsw, smsw); 0F 00 /n with a word
+const SYS_01 = { sgdt: 0, sidt: 1, lgdt: 2, lidt: 3, smsw: 4, lmsw: 6, invlpg: 7 };
+const SYS_00 = { sldt: 0, str: 1, lldt: 2, ltr: 3, verr: 4, verw: 5 };
 
 const FPU_MNEMONICS = [...Object.keys(FPU_ARITH), ...Object.keys(FPU_ARITHP), ...Object.keys(FPU_INT), ...Object.keys(FPU_LDST),
   ...Object.keys(FPU_REG), ...Object.keys(FPU_MEM)];
@@ -362,7 +368,7 @@ const OTHER_MNEMONICS = [
 const CC_NAMES = Object.keys(CC);
 export const MNEMONICS = new Set([
   ...Object.keys(SIMPLE), ...Object.keys(STRING_OPS), ...Object.keys(ALU), ...Object.keys(SHIFT), ...Object.keys(UNARY),
-  ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...MMX_MNEMONICS, 'xadd', 'cmpxchg', 'cmpxchg8b', ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
+  ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...MMX_MNEMONICS, 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
 export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
@@ -869,7 +875,12 @@ class Assembler {
         return true;
       case 'use16': code32 = false; return true;
       case 'use32': code32 = true; return true;
-      case 'bits': case 'cpu': case 'public': case 'align_ignored': return true;
+      case 'bits': { // (NASM's spelling; accepted in FASM mode too)
+        const n = rest.trim();
+        if (n === '32') code32 = true; else if (n === '16') code32 = false; else err('bits 16 or bits 32');
+        return true;
+      }
+      case 'cpu': case 'public': case 'align_ignored': return true;
       case 'include': return err("include needs a file name in quotes: include 'file.inc'");
       case 'label': {
         const name = rest.trim().split(/\s+/)[0];
@@ -1287,7 +1298,27 @@ class Assembler {
     }
     const ops = this.parseOperands(rest);
     const pc = this.pc;
+    if (mn in SYS_01 || mn in SYS_00) {
+      this.want(ops, 1, mn);
+      const o = ops[0], n = SYS_01[mn] ?? SYS_00[mn];
+      const memOnly = mn in SYS_01 && mn !== 'smsw' && mn !== 'lmsw';
+      if (memOnly ? o.k !== 'm' : !this.isMR(o)) err(`invalid operand for ${mn}`);
+      if (!memOnly && o.k === 'r' && o.size === 1) err('invalid operand size');
+      const e = new Enc();
+      if (['smsw', 'sldt', 'str'].includes(mn) && o.k === 'r') e.size(o.size); // (the others always take a word)
+      e.body.push(0x0f, mn in SYS_01 ? 0x01 : 0x00);
+      this.rm(e, n, o);
+      return e.bytes();
+    }
     for (const o of ops) {
+      if (o.k === 'cr' || o.k === 'dr') {
+        // mov r32, crN / drN and back: always 32 bits, no prefix
+        if (mn !== 'mov' || ops.length !== 2) err(`'${o.name}' only works with mov`);
+        const [a, b] = ops;
+        const sys = a.k === 'cr' || a.k === 'dr' ? a : b, reg = sys === a ? b : a;
+        if (reg.k !== 'r' || reg.size !== 4) err(`mov with ${sys.name} needs a 32-bit register`);
+        return [0x0f, (sys.k === 'cr' ? 0x20 : 0x21) | (sys === a ? 2 : 0), 0xc0 | (sys.n << 3) | reg.n];
+      }
       if (o.k === 'st') err(`'${o.name}' is an FPU register`);
       if (o.k === 'mm') err(`'${o.name}' is an MMX register`);
       if (o.size > 4 && o.k === 'm') err('qword and tword operands are for FPU instructions');
@@ -1655,7 +1686,10 @@ class Assembler {
     if (o.k === 'f') {
       if (o.off.reloc) err('the offset of a far jump cannot be a segment value');
       if (o.seg.reloc) { if (o.seg.reloc !== 1) err('invalid segment value'); this.wantReloc = true; }
-      return [isJmp ? 0xea : 0x9a, ...le(o.off.v, code32 ? 4 : 2), ...le(o.seg.v, 2)];
+      // `jmp dword sel:off` from 16-bit code (into 32-bit code) has a 32-bit offset and 66h; `word` from 32-bit code the reverse
+      const offSize = o.size === 4 || o.size === 2 ? o.size : code32 ? 4 : 2;
+      const p66 = offSize !== (code32 ? 4 : 2) ? [0x66] : [];
+      return [...p66, isJmp ? 0xea : 0x9a, ...le(o.off.v, offSize), ...le(o.seg.v, 2)];
     }
     if (o.k === 'i') return this.branch(o, 0xeb, [isJmp ? 0xe9 : 0xe8], isJmp);
     if (o.k === 's') err('invalid operand');
