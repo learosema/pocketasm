@@ -21,7 +21,8 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `org` | `org 100h` | `org 100h` | address of the first byte |
 | `bits` `use16` | `bits 16` | `use16` | 16-bit code (the only mode) |
 | `db` `dw` `dd` | `db 1, 'text', 0` | same | define bytes, words, doublewords (strings in `'…'` or `"…"`) |
-| `resb` `resw` `resd` `rb` `rw` `rd` | `resb 10` | `rb 10` | reserve space (zeros) |
+| `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes) and ten-byte values (FPU) |
+| `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
 | `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`) |
@@ -116,6 +117,23 @@ tighter than `+`. When PocketASM converts NASM code to FASM, it adds parentheses
 (addresses still wrap at 64 KiB). Without a register in the operand, the size must be clear: `mov byte [x], 1`.
 A segment register on its own is a prefix for the next instruction: `cs xlat`, `es lodsb`.
 
+## Floating point (FPU)
+
+The x87 instructions take `st0`…`st7` (also `st(0)`…) and memory operands of `dword`, `qword` and `tword` (FASM
+also `tbyte`); a label defined with `dd`, `dq` or `dt` gives the size: `fld [pi]`. Float constants (`1.5`, `-2.5e-3`,
+`3.`) work in `dd` (single), `dq` (double) and `dt` (80-bit extended), converted exactly like NASM and FASM do (FASM
+rounds ties away from zero, NASM to even). NASM's `fadd to st1` is the same as `fadd st1, st0`.
+
+```nasm
+        fld     qword [radius]
+        fmul    st0, st0
+        fldpi
+        fmulp                   ; st0 = pi * r^2
+        fistp   word [area]     ; rounded by the control word (to nearest)
+radius  dq 2.5
+area    dw 0
+```
+
 ## Macros
 
 NASM:
@@ -145,5 +163,5 @@ comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Not supported
 
-FPU instructions, 32-bit code (`bits 32` / `use32`), FASM's conditional assembly (`if`),
+MMX/SSE, 32-bit code (`bits 32` / `use32`), FASM's conditional assembly (`if`),
 `repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

@@ -54,6 +54,7 @@ void CPU::reset() {
   for (auto &x : s) x = 0;
   ip = 0; fl = 2; icount = 0;
   halted = 0; waiting = 0; hasError = 0; error[0] = 0; irqWindow = 0; shadow = 0; breakHit = 0;
+  fpuReset();
 }
 
 void CPU::fault(const char *msg) {
@@ -319,6 +320,7 @@ void CPU::step() {
 
 void CPU::exec() {
   icount++;
+  ipStart = ip;
   segOv = -1;
   a32 = false;
   int osz = 2, rep = 0;
@@ -598,7 +600,7 @@ void CPU::exec() {
     }
     case 0xff: groupFF(osz); return;
     default: {
-      if (op >= 0xd8 && op <= 0xdf) { fault("FPU instructions are not supported"); return; }
+      if (op >= 0xd8 && op <= 0xdf) { fpu(op, osz); return; }
       char m[48];
       Str(m, sizeof m).add("Invalid or unsupported opcode ").hex(op, 2);
       fault(m);

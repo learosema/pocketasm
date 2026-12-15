@@ -1,7 +1,7 @@
 // nasm.js - translates NASM source into the assembler's internal (FASM-flavoured) dialect.
 // The translation is line-preserving (one output line per input line), so error line numbers stay correct.
 //
-// Supported NASM subset: bits 16, org, db/dw/dd, resb/resw/resd, times N db/dw/dd/nop, equ, %define,
+// Supported NASM subset: bits 16, org, db/dw/dd/dq/dt, resb/resw/resd/resq/rest, times N db/dw/dd/nop, equ, %define,
 // %assign, %macro/%endmacro (positional %1.., %%local labels), align/alignb, section/global/extern/cpu (ignored),
 // local .labels, C-like operator precedence (the expression evaluator switches precedence in NASM mode).
 
@@ -125,7 +125,7 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
 
     // [label[:]] times N db/dw/dd ... (nested times and other instructions: the assembler repeats the statement itself)
     const nested = /\btimes\b.*\btimes\b/i.test(t);
-    if (!nested && (m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+(db|dw|dd)\\b\\s*(.*)$`, 'i').exec(t))) {
+    if (!nested && (m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+(db|dw|dd|dq|dt)\\b\\s*(.*)$`, 'i').exec(t))) {
       out.push(`${m[1]}${m[3]} ${m[2]} dup (${m[4]})`);
       continue;
     }
@@ -134,8 +134,8 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
       continue;
     }
 
-    // resb/resw/resd -> rb/rw/rd ; alignb -> align
-    s = s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?)res([bwd])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`)
+    // resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt ; alignb -> align
+    s = s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`)
       .replace(/^(\s*(?:[A-Za-z_.@?$][\w.@$?#~]*\s*:?\s+)?)alignb\b/i, '$1align');
     out.push(s);
   }
