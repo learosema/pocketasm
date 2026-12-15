@@ -61,6 +61,8 @@ function iconLabel(el, name, label, showLabel = false, size = 16) {
 }
 const setRunning = (on) => {
   running = on;
+  if (!on) setCapture(false);
+  updateCaptureHint();
   updateRunButton();
   const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-pause');
   if (b) { iconLabel(b, on ? 'pause' : 'play', on ? 'Pause' : 'Continue'); b.title = on ? 'Pause' : 'Continue'; }
@@ -259,19 +261,26 @@ function openScreenWindow() {
     seg.append(b);
   }
   bar.append(seg);
+  const cap = btn('keyboard', 'Capture the keyboard (Ctrl+Alt releases it)', () => { setCapture(!captured); canvas.focus(); });
+  cap.id = 'sw-capture'; cap.dataset.captureToggle = ''; cap.setAttribute('aria-pressed', captured ? 'true' : 'false');
+  bar.insertBefore(cap, seg);
   const sound = btn(machine.muted ? 'mute' : 'sound', 'Sound', () => $('btn-sound').click());
   sound.id = 'sw-sound';
   if (d.fullscreenEnabled) btn('fullscreen', 'Full screen', () => SCREENWRAP.requestFullscreen().catch(() => {}));
   const body = d.createElement('div'); body.className = 'screenwin-body';
   const sb = d.createElement('div'); sb.className = 'screenwin-status'; sb.id = 'sw-status'; sb.textContent = $('status').textContent;
-  d.body.append(bar, body, sb);
+  const sbHint = d.createElement('div'); sbHint.className = 'screenwin-hint'; sbHint.id = 'sw-hint';
+  const sbRow = d.createElement('div'); sbRow.className = 'screenwin-statusbar'; sbRow.append(sb, sbHint);
+  d.body.append(bar, body, sbRow);
   for (const el of screenParts()) body.append(el);
   // the keys go to the program (and F7/F8/F9 to the debugger), as in the main window
   w.addEventListener('keydown', onKeyDown);
   w.addEventListener('keyup', onKeyUp);
+  watchCapture(w);
   new w.ResizeObserver(updateSmoothing).observe(canvas);
   screenWin = w;
   applyScale();
+  updateCaptureHint();
   if (running) startRenderLoop(); // draw with the new window's display frames
   // closed (or reloaded): take the screen back and pause
   const gone = () => {
@@ -1276,7 +1285,70 @@ function onKeyDown(e) {
 const onKeyUp = (e) => guestKey(e, false);
 document.addEventListener('keydown', onKeyDown);
 document.addEventListener('keyup', onKeyUp);
-canvas.addEventListener('pointerdown', () => canvas.focus());
+canvas.addEventListener('pointerdown', () => { canvas.focus(); if (running) setCapture(true); });
+
+/*
+ * Input capture: while it's on, every key goes to the program (Ctrl, Alt, Esc, Tab, F1-F12 too); Ctrl+Alt releases it,
+ * and so do a click outside the screen, leaving the window and pausing. In full screen, Keyboard Lock (Chromium) lets
+ * Esc and the browser's shortcuts through as well; holding Esc leaves full screen.
+ */
+let captured = false, hintTimer = 0;
+const screenDoc = () => canvas.ownerDocument;
+const isFullscreen = () => screenDoc().fullscreenElement === SCREENWRAP;
+function setCapture(on) {
+  on = !!on && running;
+  if (captured === on) return;
+  captured = on;
+  const nav = screenDoc().defaultView.navigator;
+  if (on) { if (isFullscreen()) nav.keyboard?.lock?.().catch(() => {}); }
+  else {
+    for (const code of ['ControlLeft', 'AltLeft']) machine.key(code, '', false); // nothing stays held in the program
+    nav.keyboard?.unlock?.();
+  }
+  SCREENWRAP.classList.toggle('captured', on);
+  const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-capture');
+  if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  updateCaptureHint(on && !isFullscreen() ? 'captured' : null);
+}
+/** The hint on the screen: `flash` = 'captured' / 'esc' shows that one for 3 s; otherwise the lasting one (if any). */
+function updateCaptureHint(flash = null) {
+  const el = SCREENWRAP.querySelector('.capturehint'), d = screenDoc();
+  const texts = {
+    captured: 'The keyboard goes to the program · Ctrl+Alt releases it',
+    esc: 'Esc went to the program · hold Esc to leave full screen · Ctrl+Alt releases',
+    click: 'Click to send the keyboard to the program',
+  };
+  clearTimeout(hintTimer);
+  let kind = flash;
+  if (!kind && running && !captured && !isFullscreen() && d.defaultView.matchMedia('(any-pointer: fine)').matches) kind = 'click';
+  el.hidden = !kind;
+  if (kind) { el.textContent = texts[kind]; el.dataset.kind = kind; }
+  if (flash) hintTimer = setTimeout(() => updateCaptureHint(), 3000);
+  const sw = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-hint');
+  if (sw) sw.textContent = captured ? 'Ctrl+Alt releases the keyboard' : running ? 'Click the screen to capture the keyboard' : '';
+}
+function capturedKey(e, down) {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  // Ctrl+Alt: release (AltGr reports itself as AltGraph, so it doesn't count)
+  if (down && ((e.key === 'Control' && e.altKey) || (e.key === 'Alt' && e.ctrlKey))) { setCapture(false); return; }
+  if (down && e.key === 'Escape' && isFullscreen()) updateCaptureHint('esc');
+  machine.key(e.code, e.key, down);
+}
+/** Capture also works in the screen window: its keys, clicks and focus. */
+function watchCapture(w) {
+  w.addEventListener('keydown', (e) => { if (captured) capturedKey(e, true); }, true);
+  w.addEventListener('keyup', (e) => { if (captured) capturedKey(e, false); }, true);
+  w.addEventListener('pointerdown', (e) => { if (captured && e.target !== canvas && !e.target.closest?.('[data-capture-toggle]')) setCapture(false); }, true);
+  w.addEventListener('blur', () => setCapture(false));
+  w.document.addEventListener('visibilitychange', () => { if (w.document.hidden) setCapture(false); });
+  w.document.addEventListener('fullscreenchange', () => {
+    if (isFullscreen() && running) { setCapture(true); screenDoc().defaultView.navigator.keyboard?.lock?.().catch(() => {}); }
+    else screenDoc().defaultView.navigator.keyboard?.unlock?.();
+    updateCaptureHint();
+  });
+}
+watchCapture(window);
 
 // on-screen keys for touch devices
 const PAD_NAMES = { ArrowLeft: 'Left arrow', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowRight: 'Right arrow' };

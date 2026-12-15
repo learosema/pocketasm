@@ -4,6 +4,7 @@
 const S = 'fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"';
 const PATHS = {
   play: '<path d="M4.5 2.5v11l9-5.5z" fill="currentColor"/>',
+  keyboard: `<rect ${S} x="1.5" y="4" width="13" height="8" rx="1.5"/><path ${S} d="M4.5 6.8h.1M7 6.8h.1M9.5 6.8h.1M12 6.8h-.4M5.5 9.4h5"/>`,
   pause: '<rect x="3" y="2" width="3.5" height="12" rx="1" fill="currentColor"/><rect x="9.5" y="2" width="3.5" height="12" rx="1" fill="currentColor"/>',
   stepInto: `<path ${S} d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10"/>`,
   stepOver: `<path ${S} d="M2.5 10a5.5 5.5 0 0 1 10.6-2M13.5 4v4.2H9.3"/><circle cx="8" cy="13" r="1.3" fill="currentColor"/>`,

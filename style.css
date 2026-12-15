@@ -115,7 +115,14 @@ code { font-family: var(--mono); }
 #errors:empty { display: none; }
 
 /* run panel */
-#screenwrap { background: #000; border-radius: var(--radius); display: flex; justify-content: center; flex: none; }
+#screenwrap { background: #000; border-radius: var(--radius); display: flex; justify-content: center; flex: none; position: relative; }
+/* input capture: a frame around the screen while the keys go to the program, and a hint on top of it */
+#screenwrap.captured #screen { outline: 2px solid var(--primary); outline-offset: 2px; }
+#screenwrap:fullscreen.captured #screen { outline: none; }
+.capturehint { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: calc(100% - 24px); padding: 7px 14px;
+  border-radius: 999px; background: rgb(20 20 18 / 0.86); border: 1px solid #55554f; color: #f4f4f1; font: 500 13px system-ui, sans-serif;
+  pointer-events: none; text-align: center; }
+.capturehint[data-kind=captured], .capturehint[data-kind=esc] { top: 16px; bottom: auto; }
 #screen { width: 100%; max-width: 720px; aspect-ratio: 4 / 3; image-rendering: pixelated; background: #000; touch-action: none; outline-offset: 2px; }
 #screen.smooth { image-rendering: auto; }
 #pad { display: none; gap: 4px; flex-wrap: wrap; justify-content: center; }
@@ -230,7 +237,9 @@ body.screenwin { margin: 0; height: 100vh; display: flex; flex-direction: column
 .screenwin-bar .seg button[aria-pressed=true] { background: var(--bg2); font-weight: 700; }
 .screenwin-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; background: var(--bg); }
 .screenwin-body #screenwrap { flex: none; justify-content: safe center; }
-.screenwin-status { flex: none; padding: 3px 10px; font: 12px var(--mono); background: var(--primary); color: var(--on-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.screenwin-statusbar { flex: none; display: flex; background: var(--primary); color: var(--on-primary); }
+.screenwin-hint { flex: none; padding: 3px 10px; font: 12px var(--mono); opacity: .85; white-space: nowrap; }
+.screenwin-status { flex: 1; min-width: 0; padding: 3px 10px; font: 12px var(--mono); background: var(--primary); color: var(--on-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 899px) { #panel-code:not(.active) { display: none; } }
 
 /* help */
