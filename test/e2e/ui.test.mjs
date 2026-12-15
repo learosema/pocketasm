@@ -489,6 +489,18 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('phone: Import takes any file (Android greys out files a picker filter doesn\'t name): a .COM becomes a project and runs', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    assert.equal(await page.getAttribute('#ld-file', 'accept'), null, 'no filter on the Import picker');
+    const com = assemble('org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  ret\nmsg db "demo$"\n').bytes;
+    // a zip from a download site often comes as application/octet-stream
+    await page.setInputFiles('#ld-file', [{ name: 'DEMO.COM', mimeType: 'application/octet-stream', buffer: Buffer.from(com) }]);
+    await page.waitForFunction(() => window.__pocketasm.project?.config?.main === 'DEMO.COM' && window.__pocketasm.settled);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'demo', null, { timeout: 5000 });
+    await page.context().close();
+  });
+
   it('fits a 360 px phone without sideways scrolling (header with the project menu and icon buttons)', async () => {
     const page = await openApp(browser, server.url, { width: 360, height: 760 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
