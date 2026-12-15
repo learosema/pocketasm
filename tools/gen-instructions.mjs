@@ -88,12 +88,27 @@ const GROUPS = [
     [['ffree', 'ffreep', 'fincstp', 'fdecstp', 'fnop'], 'free a register, rotate the stack, no operation'],
     [['feni', 'fneni', 'fdisi', 'fndisi', 'fsetpm'], '8087/287 instructions (do nothing on a 387)'],
   ]],
+  ['MMX', [
+    [['movd', 'movq'], 'move 32 / 64 bits between MMX registers (mm0…mm7), memory and 32-bit registers'],
+    [['paddb', 'paddw', 'paddd', 'psubb', 'psubw', 'psubd'], 'add / subtract packed bytes, words, doublewords (wrapping)'],
+    [['paddsb', 'paddsw', 'psubsb', 'psubsw', 'paddusb', 'paddusw', 'psubusb', 'psubusw'], 'the same with signed / unsigned saturation'],
+    [['pmullw', 'pmulhw', 'pmaddwd'], 'multiply words: low / high halves, multiply and add pairs'],
+    [['pcmpeqb', 'pcmpeqw', 'pcmpeqd', 'pcmpgtb', 'pcmpgtw', 'pcmpgtd'], 'compare: all ones where equal / greater (signed)'],
+    [['pand', 'pandn', 'por', 'pxor'], 'bitwise logic on 64 bits (pandn: not first, then and)'],
+    [['psllw', 'pslld', 'psllq', 'psrlw', 'psrld', 'psrlq', 'psraw', 'psrad'], 'shift lanes left / right / arithmetic right (by an immediate or a register)'],
+    [['packsswb', 'packssdw', 'packuswb'], 'narrow two registers\' lanes into one, with saturation'],
+    [['punpcklbw', 'punpcklwd', 'punpckldq', 'punpckhbw', 'punpckhwd', 'punpckhdq'], 'interleave the low / high halves of two registers'],
+    [['emms'], 'end MMX code: free the FPU registers (before FPU code)'],
+  ]],
   ['Other', [
     [['nop'], 'no operation'],
     [['hlt'], 'halt until the next interrupt'],
     [['wait', 'fwait'], 'wait for the FPU (does nothing: it is always done)'],
     [['lock'], 'lock prefix (accepted, no effect)'],
     [['rdtsc'], 'edx:eax = instruction counter (Pentium)'],
+    [['cpuid'], 'CPU identification: vendor "PocketASMx86", a Pentium MMX (family 5) with FPU, TSC, CX8, CMOV, MMX'],
+    [['xadd', 'cmpxchg'], 'exchange and add / compare with the accumulator and exchange (486)'],
+    [['cmpxchg8b'], 'compare edx:eax with a qword and exchange with ecx:ebx (Pentium)'],
     [['ud2'], 'invalid opcode (the CPU stops with an error)'],
   ]],
 ];
@@ -115,7 +130,7 @@ let md = `# Instructions
 
 The assembler and the CPU support the 8086/80186 instruction set, the 386 registers and these additions:
 ${[...MNEMONICS].length} mnemonics in all. Operand sizes: 8 and 16 bit, 32 bit with the \`eax\`… registers (the assembler adds the
-\`66h\`/\`67h\` prefixes), and the x87 FPU (387, with the Pentium Pro's \`fcomi\`/\`fcmov\`). There is no protected mode.
+\`66h\`/\`67h\` prefixes), the x87 FPU (387, with the Pentium Pro's \`fcomi\`/\`fcmov\`) and MMX. There is no protected mode.
 
 `;
 for (const [group, rows] of GROUPS) {

@@ -88,3 +88,18 @@ for (const m of ['fnop','fchs','fabs','ftst','fxam','fld1','fldl2t','fldl2e','fl
   add(m);
 add('fnstsw ax'); add('fstsw ax');
 add('dq 1.5, -0.1, 1e300'); add('dd 3.14159, -2.5e-3, 0.0'); add('dt 0.1, -1.0e4000, 1.0'); add('dq 1234567890123'); add('dd 1.0e-40');
+// CPUID, XADD, CMPXCHG, CMPXCHG8B, MMX
+add('cpuid'); add('emms');
+for (const m of mems) {
+  add(`xadd ${m}, al`); add(`xadd ${m}, bx`); add(`xadd ${m}, ecx`); add(`cmpxchg ${m}, dl`); add(`cmpxchg ${m}, si`); add(`cmpxchg ${m}, edi`); add(`cmpxchg8b ${m}`);
+  add(`movd mm1, ${m}`); add(`movd ${m}, mm2`); add(`movq mm3, ${m}`); add(`movq ${m}, mm4`); add(`paddw mm5, ${m}`); add(`pmaddwd mm6, ${m}`);
+}
+for (const r of ['ax', 'bx', 'eax', 'esi']) { add(`xadd cx, ${r.length === 2 ? r : 'dx'}`); add(`cmpxchg ${r}, ${r.startsWith('e') ? 'edx' : 'dx'}`); }
+add('xadd al, bl'); add('cmpxchg cl, dl');
+for (const op of ['punpcklbw','punpcklwd','punpckldq','packsswb','pcmpgtb','pcmpgtw','pcmpgtd','packuswb','punpckhbw','punpckhwd','punpckhdq','packssdw',
+  'pcmpeqb','pcmpeqw','pcmpeqd','psrlw','psrld','psrlq','pmullw','psubusb','psubusw','pand','paddusb','paddusw','pandn','psraw','psrad','pmulhw',
+  'psubsb','psubsw','por','paddsb','paddsw','pxor','psllw','pslld','psllq','pmaddwd','psubb','psubw','psubd','paddb','paddw','paddd'])
+  for (const [a, b] of [['mm0', 'mm1'], ['mm7', 'mm2'], ['mm3', 'mm3']]) add(`${op} ${a}, ${b}`);
+for (const op of ['psrlw','psrld','psrlq','psraw','psrad','psllw','pslld','psllq']) for (const i of ['0', '1', '15', '31', '63']) add(`${op} mm2, ${i}`);
+for (const r of ['eax', 'ebx', 'edi']) { add(`movd mm0, ${r}`); add(`movd ${r}, mm7`); }
+add('movq mm0, mm1'); add('movq mm6, mm2');

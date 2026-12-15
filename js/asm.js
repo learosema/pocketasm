@@ -3,7 +3,8 @@
 // Supported: org, use16, db/dw/dd/rb/rw/rd/dup, times, align, label, equ, "=", macro/local,
 // local (.name) and anonymous (@@, @b, @f) labels, 16- and 32-bit addressing modes,
 // the 8086/186 instruction set and the commonly used 386 additions, the x87 FPU (dq/dt, float constants).
-// Not supported: MMX/SSE, protected-mode instructions, use32, include, if/repeat.
+// MMX, cpuid/xadd/cmpxchg/cmpxchg8b.
+// Not supported: SSE, protected-mode instructions, use32, include, if/repeat.
 
 import { translateNasm } from './nasm.js';
 import { UNI_TO_CP437 } from './cp437.js';
@@ -24,6 +25,7 @@ REG16.forEach((name, n) => REGS.set(name, { k: 'r', size: 2, n, name }));
 REG32.forEach((name, n) => REGS.set(name, { k: 'r', size: 4, n, name }));
 SEGS.forEach((name, n) => REGS.set(name, { k: 's', size: 2, n, name }));
 for (let n = 0; n < 8; n++) REGS.set('st' + n, { k: 'st', size: 10, n, name: 'st' + n });
+for (let n = 0; n < 8; n++) REGS.set('mm' + n, { k: 'mm', size: 8, n, name: 'mm' + n });
 
 const CC = {
   o: 0, no: 1, b: 2, c: 2, nae: 2, nb: 3, nc: 3, ae: 3, e: 4, z: 4, ne: 5, nz: 5,
@@ -236,7 +238,7 @@ const SIMPLE = {
   pusha: [0x60], popa: [0x61], pushad: [0x66, 0x60], popad: [0x66, 0x61], leave: [0xc9],
   xlat: [0xd7], xlatb: [0xd7], wait: [0x9b], aaa: [0x37], aas: [0x3f], daa: [0x27], das: [0x2f],
   int3: [0xcc], into: [0xce], iret: [0xcf], iretw: [0xcf], iretd: [0x66, 0xcf], salc: [0xd6],
-  rdtsc: [0x0f, 0x31], ud2: [0x0f, 0x0b],
+  rdtsc: [0x0f, 0x31], ud2: [0x0f, 0x0b], cpuid: [0x0f, 0xa2], emms: [0x0f, 0x77],
   // x87 without operands
   fnop: [0xd9, 0xd0], fchs: [0xd9, 0xe0], fabs: [0xd9, 0xe1], ftst: [0xd9, 0xe4], fxam: [0xd9, 0xe5], fld1: [0xd9, 0xe8],
   fldl2t: [0xd9, 0xe9], fldl2e: [0xd9, 0xea], fldpi: [0xd9, 0xeb], fldlg2: [0xd9, 0xec], fldln2: [0xd9, 0xed], fldz: [0xd9, 0xee],
@@ -279,6 +281,17 @@ const FPU_MEM = {
   fldcw: [0xd9, 5], fnstcw: [0xd9, 7], fstcw: [0xd9, 7, 1], fldenv: [0xd9, 4], fnstenv: [0xd9, 6], fstenv: [0xd9, 6, 1],
   frstor: [0xdd, 4], fnsave: [0xdd, 6], fsave: [0xdd, 6, 1], fnstsw: [0xdd, 7], fstsw: [0xdd, 7, 1],
 };
+// MMX: `op mm, mm/m64` (0F op); shifts also take an immediate (0F 71/72/73 /n ib)
+const MMX_OPS = {
+  punpcklbw: 0x60, punpcklwd: 0x61, punpckldq: 0x62, packsswb: 0x63, pcmpgtb: 0x64, pcmpgtw: 0x65, pcmpgtd: 0x66, packuswb: 0x67,
+  punpckhbw: 0x68, punpckhwd: 0x69, punpckhdq: 0x6a, packssdw: 0x6b, pcmpeqb: 0x74, pcmpeqw: 0x75, pcmpeqd: 0x76,
+  psrlw: 0xd1, psrld: 0xd2, psrlq: 0xd3, pmullw: 0xd5, psubusb: 0xd8, psubusw: 0xd9, pand: 0xdb, paddusb: 0xdc, paddusw: 0xdd, pandn: 0xdf,
+  psraw: 0xe1, psrad: 0xe2, pmulhw: 0xe5, psubsb: 0xe8, psubsw: 0xe9, por: 0xeb, paddsb: 0xec, paddsw: 0xed, pxor: 0xef,
+  psllw: 0xf1, pslld: 0xf2, psllq: 0xf3, pmaddwd: 0xf5, psubb: 0xf8, psubw: 0xf9, psubd: 0xfa, paddb: 0xfc, paddw: 0xfd, paddd: 0xfe,
+};
+const MMX_SHIFT_IMM = { psrlw: [0x71, 2], psrld: [0x72, 2], psrlq: [0x73, 2], psraw: [0x71, 4], psrad: [0x72, 4], psllw: [0x71, 6], pslld: [0x72, 6], psllq: [0x73, 6] };
+const MMX_MNEMONICS = [...Object.keys(MMX_OPS), 'movd', 'movq'];
+
 const FPU_MNEMONICS = [...Object.keys(FPU_ARITH), ...Object.keys(FPU_ARITHP), ...Object.keys(FPU_INT), ...Object.keys(FPU_LDST),
   ...Object.keys(FPU_REG), ...Object.keys(FPU_MEM)];
 
@@ -339,7 +352,7 @@ const OTHER_MNEMONICS = [
 const CC_NAMES = Object.keys(CC);
 export const MNEMONICS = new Set([
   ...Object.keys(SIMPLE), ...Object.keys(STRING_OPS), ...Object.keys(ALU), ...Object.keys(SHIFT), ...Object.keys(UNARY),
-  ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
+  ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...MMX_MNEMONICS, 'xadd', 'cmpxchg', 'cmpxchg8b', ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
 export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
@@ -1197,6 +1210,36 @@ class Assembler {
     return err(`unknown instruction '${mn}'`);
   }
 
+  /** MMX instructions: `op mm, mm/m64`, the shifts with an immediate, movd and movq. */
+  encMmx(mn, rest) {
+    const ops = this.parseOperands(rest);
+    this.want(ops, 2, mn);
+    const [a, b] = ops;
+    const mmx = (o) => o.k === 'mm';
+    const e = new Enc();
+    if (mn === 'movd') {
+      // movd mm, r/m32 (0F 6E) or movd r/m32, mm (0F 7E)
+      if (mmx(a) && (b.k === 'm' || (b.k === 'r' && b.size === 4)) && (!b.size || b.size === 4)) { e.body.push(0x0f, 0x6e); this.rm(e, a.n, b); return e.bytes(); }
+      if (mmx(b) && (a.k === 'm' || (a.k === 'r' && a.size === 4)) && (!a.size || a.size === 4)) { e.body.push(0x0f, 0x7e); this.rm(e, b.n, a); return e.bytes(); }
+      return err('invalid operands for movd');
+    }
+    const m64 = (o) => o.k === 'm' && (!o.size || o.size === 8);
+    if (mn === 'movq') {
+      if (mmx(a) && (mmx(b) || m64(b))) { e.body.push(0x0f, 0x6f); this.rm(e, a.n, mmx(b) ? { k: 'r', n: b.n } : b); return e.bytes(); }
+      if (m64(a) && mmx(b)) { e.body.push(0x0f, 0x7f); this.rm(e, b.n, a); return e.bytes(); }
+      return err('invalid operands for movq');
+    }
+    if (!mmx(a)) err(`invalid operands for ${mn}`);
+    if (b.k === 'i' && MMX_SHIFT_IMM[mn]) {
+      const [opc, ext] = MMX_SHIFT_IMM[mn];
+      return [0x0f, opc, 0xc0 | (ext << 3) | a.n, ...this.imm(b, 1)];
+    }
+    if (!mmx(b) && !m64(b)) err(`invalid operands for ${mn}`);
+    e.body.push(0x0f, MMX_OPS[mn]);
+    this.rm(e, a.n, mmx(b) ? { k: 'r', n: b.n } : b);
+    return e.bytes();
+  }
+
   /** operand size of a two-operand instruction (1, 2 or 4) */
   size2(a, b) {
     let s = 0;
@@ -1216,10 +1259,18 @@ class Assembler {
   instruction(mn, rest) {
     if (SIMPLE[mn]) { if (rest.trim()) err(`'${mn}' takes no operands`); return SIMPLE[mn].slice(); }
     if (FPU_MNEMONICS.includes(mn)) return this.encFpu(mn, rest);
+    if (MMX_MNEMONICS.includes(mn)) return this.encMmx(mn, rest);
+    if (mn === 'cmpxchg8b') {
+      const ops = this.parseOperands(rest);
+      this.want(ops, 1, mn);
+      if (ops[0].k !== 'm' || (ops[0].size && ops[0].size !== 8)) err('cmpxchg8b needs a qword memory operand');
+      const e = new Enc(); e.body.push(0x0f, 0xc7); this.rm(e, 1, ops[0]); return e.bytes();
+    }
     const ops = this.parseOperands(rest);
     const pc = this.pc;
     for (const o of ops) {
       if (o.k === 'st') err(`'${o.name}' is an FPU register`);
+      if (o.k === 'mm') err(`'${o.name}' is an MMX register`);
       if (o.size > 4 && o.k === 'm') err('qword and tword operands are for FPU instructions');
     }
 
@@ -1376,6 +1427,16 @@ class Assembler {
         if (a.k !== 'r' || a.size === 1 || !this.isMR(b)) err(`invalid operands for ${mn}`);
         const e = new Enc(); if (a.size === 4) e.o32 = true;
         e.body.push(0x0f, mn === 'bsf' ? 0xbc : 0xbd); this.rm(e, a.n, b); return e.bytes();
+      }
+      case 'xadd': case 'cmpxchg': {
+        this.want(ops, 2, mn);
+        const [a, b] = ops;
+        if (!this.isMR(a) || b.k !== 'r') err(`invalid operands for ${mn}`);
+        const s = this.size2(a, b);
+        const e = new Enc(); if (s === 4) e.o32 = true;
+        e.body.push(0x0f, (mn === 'xadd' ? 0xc0 : 0xb0) + (s === 1 ? 0 : 1));
+        this.rm(e, b.n, a);
+        return e.bytes();
       }
       case 'bswap': {
         this.want(ops, 1, mn);

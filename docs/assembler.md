@@ -124,6 +124,9 @@ also `tbyte`); a label defined with `dd`, `dq` or `dt` gives the size: `fld [pi]
 `3.`) work in `dd` (single), `dq` (double) and `dt` (80-bit extended), converted exactly like NASM and FASM do (FASM
 rounds ties away from zero, NASM to even). NASM's `fadd to st1` is the same as `fadd st1, st0`.
 
+MMX instructions take `mm0`…`mm7` and 64-bit memory (`movd` 32 bits). On a real CPU the MMX registers share the FPU's:
+end MMX code with `emms` before FPU code (here MMX code marks the FPU registers in use, and `emms` frees them).
+
 ```nasm
         fld     qword [radius]
         fmul    st0, st0
@@ -163,5 +166,5 @@ comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Not supported
 
-MMX/SSE, 32-bit code (`bits 32` / `use32`), FASM's conditional assembly (`if`),
+SSE, 32-bit code (`bits 32` / `use32`), FASM's conditional assembly (`if`),
 `repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

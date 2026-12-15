@@ -20,12 +20,12 @@ if(NOT EMSCRIPTEN)
 endif()
 
 add_executable(pocketasm-core
-  src/cpu.cpp src/fpu.cpp src/machine.cpp src/dos.cpp src/extmem.cpp src/mouse.cpp src/pit.cpp src/speaker.cpp src/sb.cpp src/opl.cpp src/midisynth.cpp src/api.cpp
+  src/cpu.cpp src/fpu.cpp src/mmx.cpp src/machine.cpp src/dos.cpp src/extmem.cpp src/mouse.cpp src/pit.cpp src/speaker.cpp src/sb.cpp src/opl.cpp src/midisynth.cpp src/api.cpp
   third_party/ymfm/ymfm_opl.cpp third_party/ymfm/ymfm_adpcm.cpp third_party/ymfm/ymfm_pcm.cpp)
 set_target_properties(pocketasm-core PROPERTIES SUFFIX ".wasm")
 target_compile_options(pocketasm-core PRIVATE -O3 -flto -fno-exceptions -fno-rtti)
 # warnings for our own code only (third-party code is compiled as is)
-set_source_files_properties(src/cpu.cpp src/fpu.cpp src/machine.cpp src/dos.cpp src/extmem.cpp src/mouse.cpp src/pit.cpp src/speaker.cpp src/sb.cpp src/opl.cpp src/midisynth.cpp src/api.cpp
+set_source_files_properties(src/cpu.cpp src/fpu.cpp src/mmx.cpp src/machine.cpp src/dos.cpp src/extmem.cpp src/mouse.cpp src/pit.cpp src/speaker.cpp src/sb.cpp src/opl.cpp src/midisynth.cpp src/api.cpp
   PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter")
 target_link_options(pocketasm-core PRIVATE
   -O3
