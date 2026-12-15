@@ -97,7 +97,7 @@ void Machine::reset() {
   std::memcpy(mem + (uint32_t(BIOS_SEG) << 4) + INT8_OFF, INT8_CODE, sizeof INT8_CODE);
   wr16(8 * 4, INT8_OFF);
   // BIOS data area
-  wr16(0x410, 0x0021);  // equipment: 80x25 colour, no floppies
+  wr16(0x410, 0x0023);  // equipment: 80x25 colour, a maths coprocessor, no floppies
   wr16(0x413, 640);     // conventional memory in KiB
   mem[0x449] = 3;       // video mode
   wr16(0x44a, 80);      // columns
@@ -628,7 +628,7 @@ bool Machine::hle(int n) {
         return true;
       }
       cpu.setStackedFlags(CF, CF); return true;
-    case 0x11: cpu.setReg(0, 2, 0x0021); return true;
+    case 0x11: cpu.setReg(0, 2, 0x0023); return true; // (bit 1: a maths coprocessor)
     case 0x12: cpu.setReg(0, 2, 640); return true;
     default: return true;
   }

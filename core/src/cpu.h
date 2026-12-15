@@ -28,6 +28,12 @@ public:
   uint8_t irqWindow = 0; // set when interrupts may have become deliverable (sti, popf, iret, PIC/PIT writes)
   uint8_t shadow = 0;    // sti: interrupts are recognized only after the next instruction (so `sti; hlt` can't miss one)
   char error[128] = {};
+  // x87 FPU (fpu.cpp): the registers by physical number, ST(i) = fst[(TOP + i) & 7]
+  double fst[8] = {};
+  uint16_t fcw = 0x037f, fsw = 0, ftw = 0xffff, fop = 0;
+  uint32_t fip = 0, fdp = 0;
+  uint32_t ipStart = 0; // the current instruction's IP (its first prefix)
+  void fpuReset();
 
   uint8_t *mem = nullptr;
   Machine *bus = nullptr; // I/O ports and the host-side BIOS/DOS services (direct calls, no virtual dispatch)
@@ -103,6 +109,32 @@ private:
   void stringOp(int op, int sz, int rep);
   void exec0f(int osz);
   void fault(const char *msg);
+  void fpu(uint32_t op, int osz);
+  int ftop() const;
+  void fsetTop(int t);
+  int fphys(int i) const;
+  bool fempty(int i) const;
+  void fsetTag(int phys, uint16_t t);
+  double fget(int i);
+  void fput(int i, double v);
+  void fpush(double v);
+  void fpop();
+  double fresult(double r, double a, double b);
+  uint64_t rq(int seg, uint32_t off) const;
+  void wq(int seg, uint32_t off, uint64_t v);
+  double rdReal(int sz);
+  void wrReal(int sz, double v);
+  static double f80ToDouble(uint64_t m, uint16_t se);
+  static void doubleToF80(double v, uint64_t &m, uint16_t &se);
+  double fround(double v) const;
+  void fistore(int bytes, double v);
+  void fcompare(double a, double b, bool quiet);
+  void fcomparei(double a, double b, bool quiet);
+  uint16_t fullTags() const;
+  uint32_t fstoreEnv(int osz);
+  uint32_t floadEnv(int osz);
+  void fpremFlags(double x, double y, double r);
+  void fprem(double x, double y, bool nearest);
 };
 
 } // namespace pa

@@ -23,8 +23,8 @@ interrupt call under the cursor.
 
 | Area | Supported | Not supported |
 |------|-----------|---------------|
-| Assembler | NASM and FASM syntax (switchable), 8086/186 + 386 registers and instructions, macros, local labels, `times`/`dup`, `equ`, expressions, include files | FPU, 32-bit code (`bits 32`/`use32`), `%if`/`if`, `repeat` |
-| CPU | 16-bit real mode, 8/16/32-bit operands, all instructions in [the list](instructions.md); ~35–50 million instructions per second | FPU, protected mode, MMX/SSE |
+| Assembler | NASM and FASM syntax (switchable), 8086/186 + 386 registers and instructions, macros, local labels, `times`/`dup`, `equ`, expressions, include files, the FPU (\`dq\`/\`dt\` and float constants) | 32-bit code (`bits 32`/`use32`), `%if`/`if`, `repeat` |
+| CPU | 16-bit real mode, 8/16/32-bit operands, all instructions in [the list](instructions.md), the x87 FPU; ~35–50 million instructions per second | protected mode, MMX/SSE |
 | Video | text mode 03h (80×25, 80×28, 80×50, 16 colours, the IBM VGA fonts, user-defined fonts), VGA mode 13h (320×200, 256 colours, BIOS and DOS text output), unchained modes (Mode X 320×240, Mode Y, page flipping, split screen, latches), the DAC palette, the retrace bit | 16-colour and CGA modes, blinking |
 | Input | keyboard (INT 16h, port 60h, INT 9), on-screen keys on phones, game controllers (as keys) | mouse, joystick port |
 | Timer | 8254 PIT (all modes), 8259 PIC, BIOS tick counter, INT 8/1Ch hooking | — |
