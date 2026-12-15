@@ -68,7 +68,15 @@ public:
   void reset();
   bool load(const uint8_t *bytes, uint32_t len, uint32_t org);
   bool loadExe(const uint8_t *bytes, uint32_t len);
-  void setupPsp(uint32_t seg, bool exe);
+
+  /* DOS memory and processes (dos.cpp) */
+  uint32_t curPsp = 0;      // the running program's PSP
+  uint32_t lastReturn = 0;  // INT 21h/4Dh: the last program's return code (AL) and how it ended (AH: 0 normal, 3 resident)
+  void dosInit();
+  uint32_t startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest);
+  uint32_t loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t seg, uint32_t reloc);
+  void endProgram(uint32_t code, bool resident, uint32_t keep, const char *reason);
+  bool atTopLevel() const { return execDepth == 0; }
   void setIpf(double v);
   double ipf() const { return ipf_; }
   /** BIOS timer ticks since midnight (0040:006C). */
@@ -130,6 +138,21 @@ private:
   double pitPerInstr() const { return PIT_HZ / (ipf_ * 70); }
   double icountAt(double pitTime) const { return icountBase + (pitTime - pitBase) / pitPerInstr(); }
   void stop(const char *reason);
+  // programs started with EXEC: the parent's registers and its INT 21h stack frame, restored when the program ends
+  static constexpr int MAX_EXEC = 16;
+  struct Exec { uint32_t r[8]; uint16_t s[6]; uint32_t ip, fl, psp; uint8_t frame[6]; };
+  Exec execStack[MAX_EXEC];
+  int execDepth = 0;
+  uint32_t rd16(uint32_t a) const;
+  template <typename F> bool eachBlock(F f);
+  bool mergeFree();
+  void splitBlock(uint32_t mcb, uint32_t paras);
+  uint32_t memAlloc(uint32_t paras, uint32_t owner, uint32_t &largest, uint32_t &err);
+  uint32_t blockMcb(uint32_t seg);
+  uint32_t memFree(uint32_t seg);
+  uint32_t memResize(uint32_t seg, uint32_t paras, uint32_t &max);
+  void freeOwnedBy(uint32_t psp);
+  bool int21Process(uint32_t ah, uint32_t al);
   void clearText();
   void putChar(uint32_t ch);
   void setMode(uint32_t m);

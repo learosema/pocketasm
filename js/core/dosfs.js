@@ -10,6 +10,10 @@ export const ATTR = { READONLY: 1, HIDDEN: 2, SYSTEM: 4, VOLUME: 8, DIR: 0x10, A
 const DEVICES = { CON: 'CON', NUL: 'NUL', PRN: 'PRN', AUX: 'AUX', LPT1: 'PRN', COM1: 'AUX', CLOCK$: 'NUL' };
 const DEV_NUMBER = { CON: 1, AUX: 3, PRN: 4 }; // device numbers for the core's console I/O (CON reads are device 0)
 const MAX_HANDLES = 20;
+const CHILD_END = 0x1000; // the core's event: a program started with EXEC ended
+
+/** Is `data` an .exe (MZ, or ZM from very old linkers)? DOS decides by the signature, not by the name. */
+export const isExe = (data) => data.length >= 2 && ((data[0] === 0x4d && data[1] === 0x5a) || (data[0] === 0x5a && data[1] === 0x4d));
 const NAME_RE = /^[A-Z0-9_$~!#%&\-{}()@'`^]{1,8}(?:\.[A-Z0-9_$~!#%&\-{}()@'`^]{0,3})?$/;
 
 /** Is `name` a valid DOS 8.3 file name (case-insensitive)? */
@@ -63,6 +67,7 @@ export class DosFs {
     const dev = (name) => ({ dev: name, refs: 1 });
     this.handles = [dev('CON'), dev('CON'), dev('CON'), dev('AUX'), dev('PRN')];
     this.dta = { seg: pspSeg, off: 0x80 };
+    this.dtaStack = []; // the parents' DTAs while a program started with EXEC runs
     this.searches = new Map();
     this.searchId = 0;
     this.drive = 'C';
@@ -323,6 +328,32 @@ export class DosFs {
         }
         return fail(ERR.FUNCTION);
       }
+      case 0x4b: { // EXEC: AL=00h load and run a program (it returns here when it ends), AL=03h load an overlay
+        if (al !== 0 && al !== 3) return fail(ERR.FUNCTION);
+        const p = this.resolve(str(DS, dx));
+        if (p.error) return fail(p.error);
+        const f = !p.device && p.drive.files.get(p.path);
+        if (!f) return fail(p.device ? ERR.NOT_FOUND : p.drive.dirs.has(p.drive.parent(p.path)) ? ERR.NOT_FOUND : ERR.PATH);
+        const word = (seg, off) => rd(seg, off) | (rd(seg, off + 1) << 8);
+        const exe = isExe(f.data);
+        m.toLoadBuf(f.data);
+        if (al === 3) { const e = m.x.pa_load_overlay(f.data.length, exe ? 1 : 0, word(ES, bx), word(ES, bx + 2)); return e ? fail(e) : ok(); }
+        // parameter block: environment segment (0 = a copy of the parent's), command line (far pointer), 2 FCBs
+        const tail = m.tailBuf(), tailOff = word(ES, bx + 2), tailSeg = word(ES, bx + 4);
+        const n = Math.min(126, rd(tailSeg, tailOff));
+        tail[0] = n;
+        for (let i = 0; i < n; i++) tail[1 + i] = rd(tailSeg, tailOff + 1 + i);
+        tail[1 + n] = 13;
+        const e = m.x.pa_exec(f.data.length, exe ? 1 : 0, word(ES, bx));
+        if (e) return fail(e);
+        // the program runs now (the registers are its own): its path, its DTA
+        const psp = m.x.pa_get_psp();
+        m.setProgramPath(`${p.letter}:\\${p.path}`, psp);
+        this.dtaStack.push(this.dta);
+        this.dta = { seg: psp, off: 0x80 };
+        return 1;
+      }
+      case CHILD_END: this.dta = this.dtaStack.pop() ?? this.dta; return 1; // (from the core) back in the parent
       default: return 0;
     }
   }

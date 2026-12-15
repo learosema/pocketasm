@@ -9,8 +9,9 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
 |---------|--------------|
 | `0000:0000` | interrupt vector table (256 × segment:offset) |
 | `0040:0000` | BIOS data area (see [BIOS data area](bios-dos.md#bios-data-area)) |
-| `0F00:0000` | the DOS environment of a `.COM` program (`BLASTER=…`, `COMSPEC=…`, the program name) |
-| `1000:0000` | the PSP of a `.COM` program, the program at `1000:0100` |
+| `0FC0:0000` | the first DOS memory block (MCB): a small shell with the master environment |
+| `0FDF:0000` | the program's environment (`BLASTER=…`, `COMSPEC=…`, then its path) |
+| `1000:0000` | the PSP of the program (a `.COM` program starts at `1000:0100`; with `autoexec` programs it's higher) |
 | `A000:0000` | VGA memory in mode 13h (320 × 200 bytes, one byte per pixel) |
 | `B800:0000` | text screen: 80 × 25 words (character, attribute); 80 × 28 or 80 × 50 with the 8×14 / 8×8 font |
 | `C000:0000` | video BIOS: the ROM fonts 8×16, 8×14, 8×8 (see [fonts](bios-dos.md#int-10h-ah11h-fonts)) |

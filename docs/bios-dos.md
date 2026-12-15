@@ -80,6 +80,8 @@ The ROM fonts are at `C000:0100` (8×16), `C000:1100` (8×14) and `C000:1F00` (8
 | 15h | 86h | wait CX:DX microseconds (emulated time; interrupts keep running); other functions return CF = 1 |
 | 11h | | equipment: AX = 0021h |
 | 12h | | memory size: AX = 640 (KiB) |
+| 20h | | end the program (like INT 21h/4Ch with exit code 0) |
+| 27h | | end and stay resident: DX = bytes to keep from the PSP (rounded up to paragraphs) |
 | 0 | | divide error: stops the program ("Divide error") unless you hook it |
 | 3 | | breakpoint (`int3`): the debugger stops there |
 
@@ -106,12 +108,17 @@ DOS functions read standard input and write standard output: see [Standard input
 | 2Ch | get the time | | CH = hour, CL = minute, DH = second, DL = 1/100 s |
 | 30h | DOS version | | AL = 5, AH = 0 (DOS 5.0) |
 | 35h | get interrupt vector | AL = number | ES:BX = handler |
-| 48h | allocate memory | | always succeeds (CF = 0) but returns no segment: all memory belongs to the program |
-| 49h | free memory | | CF = 0 |
-| 4Ah | resize memory | | CF = 0 |
+| 31h | end and stay resident (TSR) | AL = exit code, DX = paragraphs to keep (from the PSP) | see [Memory and programs](#memory-and-programs) |
+| 48h | allocate memory | BX = paragraphs | AX = segment; or CF = 1, AX = 8 and BX = the largest free block |
+| 49h | free memory | ES = segment | CF = 1, AX = 9: not a block |
+| 4Ah | resize memory | ES = segment, BX = paragraphs | CF = 1, AX = 8 and BX = the most it can have |
+| 4Bh | run a program (EXEC) | AL = 00h, DS:DX = file name, ES:BX = parameter block | returns when the program ends; CF = 1, AX = 2 (not found), 8 (not enough memory), 0Bh (bad format) |
+| 4Bh | load an overlay | AL = 03h, DS:DX = file name, ES:BX = load segment, relocation factor | |
 | 4Ch | end the program | AL = exit code | |
-| 51h | get the PSP segment | | BX = PSP segment |
-| 62h | get the PSP segment | | BX = PSP segment |
+| 4Dh | return code of the last program | | AL = its exit code, AH = 0 (ended) or 3 (stayed resident) |
+| 51h | get the PSP segment | | BX = PSP segment of the running program |
+| 52h | list of lists | | ES:BX; the word at ES:[BX-2] is the first memory block's segment |
+| 62h | get the PSP segment | | BX = PSP segment of the running program |
 
 Unlisted functions return CF = 1, AX = 1 (invalid function).
 
@@ -169,6 +176,22 @@ Standard input (handle 0, and functions 01h, 06h, 07h, 08h, 0Ah, 0Bh) comes from
   file (`prog < input.txt`), with the end of file after the last character (3Fh returns 0 bytes; 01h/07h/08h return 1Ah);
 - otherwise **the keyboard**: 3Fh on handle 0 and 0Ah read a whole line with editing (Backspace) and echo; 3Fh returns
   it with CR LF.
+
+### Memory and programs
+
+Conventional memory (up to `A000h`) is a chain of memory blocks, each with a 16-byte header (MCB) in the paragraph
+before it: `'M'` (or `'Z'` for the last), the owner's PSP segment (0 = free), the size in paragraphs, and from offset 8
+the owner's name. A `.COM` program gets the largest free block, an `.exe` what its header asks for (most ask for
+everything). To allocate memory with 48h, a program first shrinks its own block with 4Ah (`ES` = its PSP).
+
+**EXEC (4Bh, AL = 00h)** runs another program and returns when it ends. The parameter block at ES:BX: the environment
+segment (0 = a copy of yours), a far pointer to the command line (length byte, text, CR), and two FCB pointers (not
+used). The new program gets a copy of the environment with its own path, the DTA at its PSP:80h, and the open files.
+Memory for it must be free, so shrink your block first. After it ends, 4Dh gives its exit code.
+
+**TSRs:** 31h (or INT 27h with DX = bytes from the PSP) ends a program but keeps DX paragraphs of it in memory, with the
+interrupt vectors it hooked. The `autoexec` setting of the [project](projects.md#pasmjson) runs programs like
+`SOUND.COM` before yours, as an `AUTOEXEC.BAT` would: each one must end or stay resident by itself.
 
 ### The PSP and the environment
 

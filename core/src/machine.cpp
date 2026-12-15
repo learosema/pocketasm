@@ -156,43 +156,24 @@ void Machine::reset() {
   editLen = 0; editing = false; conLen = conPos = 0;
   midiOutLen = 0;
   audioPos = 0;
+  dosInit();
 }
 
-/** Load an assembled program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org */
+/** Load an assembled program. org 0x100 -> .COM (a DOS program), 0x7C00 -> boot sector style, anything else: raw at 1000:org */
 bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
   reset();
+  if (org == 0x100) return startProgram(bytes, len, false, 0, nullptr, false) == 0;
   uint32_t seg = org == 0x7c00 ? 0 : 0x1000;
   uint32_t base = (seg << 4) + org;
   if (base + len > 0x9ffff) return false;
   std::memcpy(mem + base, bytes, len);
   for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(seg);
   cpu.ip = org;
-  if (org == 0x100) {
-    setupPsp(seg, false);
-    // return address 0000 on the stack (a COM program can end with ret: PSP:0000 holds INT 20h)
-    cpu.r[4] = 0xfffe;
-    mem[(seg << 4) + 0xfffe] = 0; mem[(seg << 4) + 0xffff] = 0;
-  } else {
-    cpu.r[4] = org == 0x7c00 ? 0x7c00 : 0xfffe;
-  }
-  cpu.s[SS] = uint16_t(seg);
+  cpu.r[4] = org == 0x7c00 ? 0x7c00 : 0xfffe;
   cpu.fl = 0x202;
   loadBase = base;
   loadSeg = seg;
   return true;
-}
-
-/** PSP at seg:0: INT 20h at offset 0, the top of memory, an empty command line, the environment (PSP:2Ch). */
-void Machine::setupPsp(uint32_t seg, bool exe) {
-  const uint32_t psp = seg << 4;
-  mem[psp] = 0xcd; mem[psp + 1] = 0x20;
-  wr16(psp + 2, 0xa000); // first segment after the program's memory: all of conventional memory is its own
-  mem[psp + 0x80] = 0; mem[psp + 0x81] = 0x0d;
-  // environment at 0F00:0000 with the Sound Blaster settings, then the program's path
-  static const char envCom[] = "BLASTER=A220 I7 D1 T3\0COMSPEC=C:\\COMMAND.COM\0\0\1\0C:\\PROGRAM.COM";
-  static const char envExe[] = "BLASTER=A220 I7 D1 T3\0COMSPEC=C:\\COMMAND.COM\0\0\1\0C:\\PROGRAM.EXE";
-  std::memcpy(mem + 0xf000, exe ? envExe : envCom, sizeof envCom);
-  wr16(psp + 0x2c, 0x0f00);
 }
 
 /**
@@ -200,31 +181,9 @@ void Machine::setupPsp(uint32_t seg, bool exe) {
  * get the image's segment added, CS:IP and SS:SP from the header, DS = ES = the PSP.
  */
 bool Machine::loadExe(const uint8_t *b, uint32_t len) {
-  auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
   if (len < 0x1c || !((b[0] == 'M' && b[1] == 'Z') || (b[0] == 'Z' && b[1] == 'M'))) return false; // (ZM: very old linkers)
-  const uint32_t hdr = w(8) * 16, pages = w(4), last = w(2), nrel = w(6), relAt = w(0x18);
-  uint32_t size = pages * 512 - (last ? 512 - last : 0); // the file's size by the header
-  if (size > len) size = len;
-  if (hdr > size || relAt + nrel * 4 > len) return false;
-  const uint32_t image = size - hdr;
   reset();
-  const uint32_t psp = 0x1000, seg = psp + 0x10;
-  const uint32_t need = (image + 15) / 16 + w(0x0a); // image + minimum extra memory, in paragraphs
-  if (seg + need > 0xa000) return false;
-  std::memcpy(mem + (seg << 4), b + hdr, image);
-  for (uint32_t i = 0; i < nrel; i++) {
-    const uint32_t at = ((seg + w(relAt + 4 * i + 2)) << 4) + w(relAt + 4 * i);
-    if (at + 1 >= MEM_SIZE) return false;
-    wr16(at, ((mem[at] | (mem[at + 1] << 8)) + seg) & 0xffff);
-  }
-  setupPsp(psp, true);
-  for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(psp);
-  cpu.s[CS] = uint16_t(seg + w(0x16)); cpu.ip = w(0x14);
-  cpu.s[SS] = uint16_t(seg + w(0x0e)); cpu.r[4] = w(0x10);
-  cpu.fl = 0x202;
-  loadBase = seg << 4;
-  loadSeg = psp;
-  return true;
+  return startProgram(b, len, true, 0, nullptr, false) == 0;
 }
 
 /* ------------------------------------------------------------ text screen */
@@ -646,7 +605,8 @@ bool Machine::hle(int n) {
       return true;
     }
     case 0x1a: return int1a(ah);
-    case 0x20: stop("Program terminated (INT 20h)"); exitCode = 0; return true;
+    case 0x20: endProgram(0, false, 0, "Program terminated (INT 20h)"); return true;
+    case 0x27: endProgram(0, true, ((r[2] & 0xffff) + 15) >> 4, "Program stayed resident (INT 27h)"); return true;
     case 0x21: return int21(ah, al);
     case 0x15:
       if (ah == 0x86) { // wait CX:DX microseconds (in virtual time; interrupts keep running)
@@ -823,8 +783,8 @@ void Machine::int10Palette(uint32_t al) {
 
 bool Machine::int21(uint32_t ah, uint32_t al) {
   uint32_t *r = cpu.r;
+  if (int21Process(ah, al)) return true;
   switch (ah) {
-    case 0x00: stop("Program terminated (INT 21h/00h)"); break;
     case 0x01: case 0x07: case 0x08: { // character input (from stdin: redirected or the keyboard)
       uint32_t k;
       if (stdinRedirected) { uint8_t c; k = stdinGet(c) ? c : 0x1a; }
@@ -854,20 +814,11 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
       if (al == 0x01 || al == 0x06 || al == 0x07 || al == 0x08 || al == 0x0a) { cpu.setReg(0, 2, (al << 8) | (r[2] & 0xff)); return int21(al, r[2] & 0xff); }
       cpu.setReg(0, 1, 0);
       break;
-    case 0x51: case 0x62: cpu.setReg(3, 2, loadSeg); break; // PSP segment
     case 0x25: { uint32_t a = al * 4; mem[a] = r[2] & 0xff; mem[a + 1] = (r[2] >> 8) & 0xff; mem[a + 2] = cpu.s[DS] & 0xff; mem[a + 3] = cpu.s[DS] >> 8; break; }
     case 0x35: { uint32_t a = al * 4; cpu.setReg(3, 2, mem[a] | (mem[a + 1] << 8)); cpu.s[ES] = uint16_t(mem[a + 2] | (mem[a + 3] << 8)); break; }
     case 0x2c: { int32_t t[8]; host_time(t); cpu.setReg(1, 2, uint32_t((t[4] << 8) | t[5])); cpu.setReg(2, 2, uint32_t((t[6] << 8) | (t[7] / 10))); break; }
     case 0x2a: { int32_t t[8]; host_time(t); cpu.setReg(1, 2, uint32_t(t[0])); cpu.setReg(2, 2, uint32_t((t[1] << 8) | t[2])); cpu.setReg(0, 1, uint32_t(t[3])); break; }
     case 0x30: cpu.setReg(0, 2, 0x0005); cpu.setReg(3, 2, 0); cpu.setReg(1, 2, 0); break; // DOS 5.0
-    case 0x4c: {
-      exitCode = int32_t(al);
-      char m[64];
-      Str(m, sizeof m).add("Program terminated (exit code ").num(al).add(")");
-      stop(m);
-      break;
-    }
-    case 0x48: case 0x49: case 0x4a: cpu.setStackedFlags(CF, 0); break;
     default: {
       const int32_t res = host_dos(int32_t(ah));
       if (res >= 0x100) return deviceIo(ah, res - 0x100);
