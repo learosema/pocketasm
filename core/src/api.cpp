@@ -10,6 +10,7 @@ static uint8_t loadBuf[0xa0000]; // program bytes are copied here by JS, then pa
 
 // memory regions that JS views as typed arrays (the wasm memory never grows, so the views stay valid)
 EXPORT(pa_mem) uint8_t *pa_mem() { return M.mem; }
+EXPORT(pa_mem_total) uint32_t pa_mem_total() { return MEM_TOTAL; }
 EXPORT(pa_pal) uint8_t *pa_pal() { return M.pal; }
 EXPORT(pa_regs) uint32_t *pa_regs() { return M.cpu.r; }
 EXPORT(pa_segs) uint16_t *pa_segs() { return M.cpu.s; }
@@ -30,6 +31,10 @@ EXPORT(pa_exec_top) int pa_exec_top(uint32_t len, int exe) { return len <= sizeo
 EXPORT(pa_exec) int pa_exec(uint32_t len, int exe, uint32_t envSeg) { return len <= sizeof loadBuf ? int(M.startProgram(loadBuf, len, exe != 0, envSeg, tailBuf, true)) : 8; }
 EXPORT(pa_load_overlay) int pa_load_overlay(uint32_t len, int exe, uint32_t seg, uint32_t reloc) { return len <= sizeof loadBuf ? int(M.loadOverlay(loadBuf, len, exe != 0, seg, reloc)) : 8; }
 EXPORT(pa_get_psp) uint32_t pa_get_psp() { return M.curPsp; }
+/** XMS and EMS sizes in KB (0 = no driver), from the next reset/load on. */
+EXPORT(pa_set_ext_memory) void pa_set_ext_memory(uint32_t xmsKb, uint32_t emsKb) { M.setExtMemory(xmsKb, emsKb); }
+EXPORT(pa_get_xms_size) uint32_t pa_get_xms_size() { return M.xmsSize; }
+EXPORT(pa_get_ems_size) uint32_t pa_get_ems_size() { return M.emsSize; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
 EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }

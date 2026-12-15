@@ -87,6 +87,7 @@ when you edit it.
   "run": { "args": "/v LEVEL1.DAT", "stdin": "INPUT.TXT", "cwd": "games" },
   "output": "GAME.COM",
   "autoexec": ["drivers/SOUND.COM /A220"],
+  "memory": { "xms": 12288, "ems": 4096 },
   "drives": { "D": "assets" },
   "files": { "big.asm": { "format": "mz" } },
   "gamepad": { "a": "KeyZ", "b": "none" }
@@ -101,6 +102,7 @@ when you edit it.
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |
 | `run.cwd` | the folder the program starts in (its current directory); without it, the program's own folder |
 | `autoexec` | programs (`.COM`/`.EXE` of the project, each with its command line) that run before yours, like an `AUTOEXEC.BAT`: TSRs such as sound or mouse drivers stay in memory ([TSRs](bios-dos.md#memory-and-programs)). Each must end or stay resident by itself |
+| `memory` | memory above 1 MB in KB: `xms` (default 12288) and `ems` (default 4096), together at most 16384; 0 = no XMS or EMS driver ([XMS and EMS](bios-dos.md#xms-and-ems)) |
 | `output` | a file name: **Run** also writes the assembled program into the project (e.g. `GAME.COM`, to run it from DOS later or keep it in git) |
 | `files` | settings per file: `"format": "mz"` makes a NASM file an `.exe` ([EXE files](assembler.md#exe-files-mz)); FASM says `format MZ` in the source |
 | `gamepad` | keys for a game controller's buttons (`up` `down` `left` `right` `a` `b` `x` `y` `l` `r` `select` `start`), as key codes like `"Space"`, `"KeyZ"`, `"ControlLeft"`, `"ArrowUp"`, or `"none"`; only the changes from the [default](getting-started.md) |

@@ -17,7 +17,7 @@ enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT,
 
 class Machine {
 public:
-  uint8_t mem[MEM_SIZE];
+  uint8_t mem[MEM_TOTAL];
   uint8_t pal[768];
   uint8_t bpMap[0x100000 / 8]; // breakpoints by linear address
   uint32_t bpCount = 0;
@@ -77,6 +77,11 @@ public:
   uint32_t loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t seg, uint32_t reloc);
   void endProgram(uint32_t code, bool resident, uint32_t keep, const char *reason);
   bool atTopLevel() const { return execDepth == 0; }
+
+  /* memory above 1 MB (extmem.cpp): XMS and EMS sizes in KB, applied by reset() */
+  void setExtMemory(uint32_t xmsKb, uint32_t emsKb);
+  uint32_t xmsSize = 12288, emsSize = 4096;
+  bool hleFar(int n);
   void setIpf(double v);
   double ipf() const { return ipf_; }
   /** BIOS timer ticks since midnight (0040:006C). */
@@ -153,6 +158,33 @@ private:
   uint32_t memResize(uint32_t seg, uint32_t paras, uint32_t &max);
   void freeOwnedBy(uint32_t psp);
   bool int21Process(uint32_t ah, uint32_t al);
+  // XMS: blocks of the pool (in KB from 110000h)
+  static constexpr int XMS_HANDLES = 64;
+  struct XmsBlock { uint32_t start, size; uint8_t lock, used; };
+  XmsBlock xmsH[XMS_HANDLES];
+  // EMS: 16 KB pages after the XMS pool; each has an owner (handle, 0xffff = free) and a logical page number
+  static constexpr int EMS_HANDLES = 255;
+  static constexpr uint32_t EMS_MAX_PAGES = (MEM_TOTAL - 0x110000) / 16384;
+  struct EmsHandle { uint8_t used; uint8_t name[8]; };
+  EmsHandle emsH[EMS_HANDLES];
+  uint16_t emsOwner[EMS_MAX_PAGES], emsIndex[EMS_MAX_PAGES];
+  int32_t emsCur[4], emsSave[4]; // the pages mapped into the frame (-1 = none), and 47h's saved copy
+  bool emsSaved = false;
+  void extInit();
+  uint32_t xmsFreeKb(uint32_t &largest) const;
+  int32_t xmsFind(uint32_t kb, int skip) const;
+  void xmsCall();
+  int32_t emsPage(uint32_t h, uint32_t l) const;
+  uint32_t emsAddr(int32_t page) const;
+  void emsMap(int phys, int32_t page);
+  void emsFlush();
+  void emsReload();
+  uint32_t emsFreePages() const;
+  uint32_t emsCount(uint32_t h) const;
+  uint32_t emsResize(uint32_t h, uint32_t count);
+  bool int67();
+  bool int15Ext(uint32_t ah);
+  bool int2f();
   void clearText();
   void putChar(uint32_t ch);
   void setMode(uint32_t m);

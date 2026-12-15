@@ -56,6 +56,7 @@ export class DosFs {
     this.onChange = null;
     this.cwd = { C: '' };
     this.drive = 'C';
+    this.emsDevice = false; // set while an EMS driver is there
     this.reset(0x1000);
   }
 
@@ -110,6 +111,8 @@ export class DosFs {
       if (c.endsWith('.')) c = c.slice(0, -1); // "NAME." = "NAME"
       const baseName = c.split('.')[0];
       if (i === comps.length - 1 && DEVICES[baseName]) return { device: DEVICES[baseName] };
+      // the EMS driver's device: opening it is how many programs check for EMS
+      if (i === comps.length - 1 && baseName === 'EMMXXXX0' && this.emsDevice) return { device: 'NUL' };
       if (!NAME_RE.test(c)) return { error: i === comps.length - 1 ? ERR.NOT_FOUND : ERR.PATH };
       parts.push(c);
     }

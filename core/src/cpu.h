@@ -8,7 +8,9 @@ enum : uint32_t { CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, TF = 256, IF = 512
 enum : int { ES = 0, CS = 1, SS = 2, DS = 3, FS = 4, GS = 5 };
 constexpr uint16_t BIOS_SEG = 0xf000;
 constexpr uint32_t BIOS_BASE = 0xff00; // F000:FF00 + n is the default handler stub of interrupt n
-constexpr uint32_t MEM_SIZE = 0x100000 + 16;
+constexpr uint32_t FAR_BASE = 0xfef0;  // F000:FEF0 + n is far-call stub n (RETF; the XMS driver)
+constexpr uint32_t MEM_SIZE = 0x100000 + 16;  // what real mode addresses (and JS views)
+constexpr uint32_t MEM_TOTAL = 0x110000 + 16 * 1024 * 1024; // with the HMA and 16 MB of extended memory (XMS, EMS)
 
 class Machine;
 class Vga;

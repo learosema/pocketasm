@@ -291,12 +291,18 @@ void CPU::iret(int sz) {
 void CPU::step() {
   waiting = 0;
   if (shadow) { shadow = 0; irqWindow = 1; }
-  if (s[CS] == BIOS_SEG && ip >= BIOS_BASE) {
-    // default interrupt handler stub: run the host-side handler, then IRET
-    int n = int(ip - BIOS_BASE);
+  if (s[CS] == BIOS_SEG && ip >= FAR_BASE) {
     icount++;
-    if (!bus->hle(n)) return; // blocked (waiting for input) - retry later
-    iret(2);
+    if (ip >= BIOS_BASE) {
+      // default interrupt handler stub: run the host-side handler, then IRET
+      if (!bus->hle(int(ip - BIOS_BASE))) return; // blocked (waiting for input) - retry later
+      iret(2);
+    } else {
+      // far-call stub (the XMS driver): run the host-side handler, then RETF
+      bus->hleFar(int(ip - FAR_BASE));
+      ip = pop(2) & 0xffff;
+      s[CS] = uint16_t(pop(2));
+    }
     return;
   }
   exec();

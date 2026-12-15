@@ -157,6 +157,7 @@ void Machine::reset() {
   midiOutLen = 0;
   audioPos = 0;
   dosInit();
+  extInit();
 }
 
 /** Load an assembled program. org 0x100 -> .COM (a DOS program), 0x7C00 -> boot sector style, anything else: raw at 1000:org */
@@ -608,7 +609,10 @@ bool Machine::hle(int n) {
     case 0x20: endProgram(0, false, 0, "Program terminated (INT 20h)"); return true;
     case 0x27: endProgram(0, true, ((r[2] & 0xffff) + 15) >> 4, "Program stayed resident (INT 27h)"); return true;
     case 0x21: return int21(ah, al);
+    case 0x2f: return int2f();
+    case 0x67: return int67();
     case 0x15:
+      if (int15Ext(ah)) return true;
       if (ah == 0x86) { // wait CX:DX microseconds (in virtual time; interrupts keep running)
         if (!waitActive) {
           const double us = double(((r[1] & 0xffff) << 16) | (r[2] & 0xffff));
