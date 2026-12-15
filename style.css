@@ -142,8 +142,12 @@ code { font-family: var(--mono); }
 #regs span { white-space: nowrap; } #regs b { color: var(--dim); font-weight: normal; } #regs .chg { color: var(--warn); }
 #flags span { margin-right: 8px; color: var(--dim); } #flags .on { color: var(--ok); font-weight: bold; }
 /* the FPU (once the program used it): ST0-ST7, then the status and control words */
-#fpu-h, #fpu { grid-column: 1 / -1; }
-#fpu { font-family: var(--mono); }
+#fpu-h, #fpu, #pm-h, #pm { grid-column: 1 / -1; }
+#fpu, #pm { font-family: var(--mono); }
+#pm .fst { display: grid; grid-template-columns: 1fr; white-space: pre; }
+#pm b { color: var(--dim); font-weight: normal; }
+#pm .empty { color: var(--dim); }
+#pm .fsw span { margin-right: 8px; color: var(--dim); } #pm .fsw .on { color: var(--ok); font-weight: bold; } #pm .fsw .val { color: inherit; }
 #fpu .fst { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); grid-auto-flow: column; column-gap: 12px; }
 .fpu-h { font: 600 11px var(--ui-font); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 6px 0 2px; }
 #fpu .fst span, #fpu .fsw span { white-space: nowrap; }

@@ -33,6 +33,9 @@ land in the BIOS. A step on `hlt` waits for the next interrupt.
 - **Registers:** `eax` … `edi`, `eip` and the segment registers in hex; values that changed since the last stop are
   highlighted.
 - **Flags:** O D I T S Z A P C (1 = set) and the whole FLAGS register.
+- **Protected mode** (while it's on, or in unreal mode): `cr0` with PE and TS, the GDT's and IDT's base and limit,
+  and each segment register's selector, base and limit (`32` for a 32-bit code or stack segment). In 32-bit code the
+  source line, breakpoints and the Disassembly follow EIP (the linear address is the code segment's base + EIP).
 - **FPU** (once the program has used it): `st0` … `st7` (empty registers say so; changed values are highlighted;
   hover one to see its 80-bit form), the status word's TOP, C3–C0 and exception flags (IE ZE OE UE PE SF), and the
   rounding mode from the control word.

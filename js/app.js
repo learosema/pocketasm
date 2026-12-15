@@ -914,6 +914,23 @@ for (const ev of ['keyup', 'click', 'select', 'focus']) editor.ta.addEventListen
 // the org), an .exe's image one paragraph block (100h bytes) after the PSP; s.lin is a statement's place in the image.
 const codeBase = () => (machine.loadSeg + (result?.format === 'mz' ? 0x10 : 0)) << 4;
 const stmtLin = (s) => codeBase() + (s.lin ?? s.addr);
+/** The protected mode section: while PE is on or a segment keeps a protected-mode base or limit (unreal mode). */
+function renderPm() {
+  const pm = machine.pm, show = !!(pm?.active && loaded && !machine.exited);
+  $('pm').hidden = $('pm-h').hidden = !show;
+  if (!show) return;
+  const bit = (n, on) => `<span class="${on ? 'on' : ''}">${n}${on ? 1 : 0}</span>`;
+  const segName = ['es', 'cs', 'ss', 'ds', 'fs', 'gs'];
+  const rows = [0, 1, 2, 3, 4, 5].map((i) => [1, 2, 3, 0, 4, 5][i]).map((i) => {
+    const sg = pm.segs[i], big = (i === CS && pm.csD) || (i === SS && pm.ssB);
+    return `<span><b>${segName[i]}</b> ${hex4(machine.cpu.s[i])} ${hex(sg.base >>> 0, 8)} ${hex(sg.limit >>> 0, 8)}${big ? ' 32' : ''}</span>`;
+  });
+  $('pm').innerHTML = `<div class="fsw"><span class="val">cr0 ${hex(pm.cr0 >>> 0, 8)}</span>${bit('PE', pm.cr0 & 1)}${bit('TS', pm.cr0 & 8)}</div>`
+    + `<div class="fsw"><span class="val">gdt ${hex(pm.gdt.base >>> 0, 8)}  limit ${hex4(pm.gdt.limit)}</span></div>`
+    + `<div class="fsw"><span class="val">idt ${hex(pm.idt.base >>> 0, 8)}  limit ${hex4(pm.idt.limit)}</span></div>`
+    + `<div class="fst pmseg"><span class="empty">     sel  base     limit</span>${rows.join('')}</div>`;
+}
+
 /** The FPU section of the debugger: shown once the program has used the FPU. */
 let prevFpu = null;
 function renderFpu() {
@@ -947,10 +964,27 @@ function f80Hex(v) {
   return ((sign << 15) | exp).toString(16).toUpperCase().padStart(4, '0') + ' ' + m.toString(16).toUpperCase().padStart(16, '0');
 }
 
+/**
+ * The code segment as the CPU sees it: { base, bits, mask }. In real mode CS * 16 and 16 bits; in protected (or
+ * unreal) mode the base and size from its descriptor.
+ */
+function codeView() {
+  const pm = machine.pm;
+  if (pm?.active) return { base: pm.segs[CS].base >>> 0, bits: pm.csD ? 32 : 16, mask: pm.csD ? 0xffffffff : 0xffff };
+  return { base: machine.cpu.s[CS] << 4, bits: 16, mask: 0xffff };
+}
+/** The linear address of cs:ip (with the current code segment's base when cs is CS). */
+function linOf(cs, ip) {
+  if (cs !== machine.cpu.s[CS]) return ((cs << 4) + ip) & 0xfffff;
+  const v = codeView();
+  return ((v.base + (ip & v.mask)) >>> 0) & (v.bits === 32 || v.base > 0xfffff ? 0xffffff : 0xfffff);
+}
+const ipText = (ip) => (codeView().bits === 32 ? hex(ip >>> 0, 8) : hex4(ip));
+
 /** The statement at CS:IP, if it's in the loaded program. */
 function stmtAt(cs, ip) {
   if (!loaded || !result || machine.exited) return null;
-  const lin = ((cs << 4) + ip) & 0xfffff;
+  const lin = linOf(cs, ip);
   return result.stmts.find((s) => s.bytes.length && stmtLin(s) === lin) || null;
 }
 
@@ -998,7 +1032,7 @@ async function start() {
   loaded = true;
   loadedBytes = r.bytes; loadedOrg = r.org;
   knownStarts.clear();
-  knownStarts.add(((machine.cpu.s[CS] << 4) + machine.cpu.ip) & 0xfffff); // the entry point
+  knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip)); // the entry point
   updateRunButton();
   prevRegs = null;
   applyBreakpoints();
@@ -1210,12 +1244,13 @@ async function stepOver() {
   let len = cur?.bytes.length;
   if (!cur) {
     // no source here: the disassembler says whether the instruction calls something (call, int, loop, rep …)
-    const d = disasmMem(machine.mem, cpu.s[CS], cpu.ip, 1)[0];
+    const v = codeView();
+    const d = disasmMem(machine.mem, cpu.s[CS], cpu.ip, 1, v)[0];
     const calls = /^(?:(?:lock|[c-gs]s) )*(?:call|int|into|loop\w*)\b/.test(d.text) || /^rep/.test(d.text);
     if (!calls) return finishStep(await machine.stepOne());
     len = d.len;
   }
-  const res = await machine.stepOver((cpu.ip + len) & 0xffff);
+  const res = await machine.stepOver(((cpu.ip + len) & codeView().mask) >>> 0);
   if (res === 'running') {
     setRunning(true); startRenderLoop();
     return;
@@ -1515,6 +1550,7 @@ function updateDebug(force = false, reveal = false) {
   $('regs').innerHTML = parts.join('');
   $('flags').innerHTML = FLAGS.map(([n, m]) => `<span class="${cpu.fl & m ? 'on' : ''}">${n}${cpu.fl & m ? 1 : 0}</span>`).join('') + `<span>fl ${hex(cpu.fl, 4)}</span>`;
   prevRegs = cur;
+  renderPm();
   renderFpu();
 
   if (!stmt && loaded && !running && !machine.exited) renderDisasmSrcPane(); else renderSourcePane(file, line);
@@ -1576,23 +1612,24 @@ function renderSourcePane(file, line) {
 const knownStarts = new Set();
 function disasmWindow(before, after) {
   const cpu = machine.cpu, cs = cpu.s[CS], ip = cpu.ip, mem = machine.mem;
-  knownStarts.add(((cs << 4) + ip) & 0xfffff);
+  const v = codeView(), m = v.mask, dm = (p, n = 1) => disasmMem(mem, cs, p, n, v);
+  knownStarts.add(linOf(cs, ip));
   let best = [];
   for (let back = 256; back >= 1 && best.length < before; back--) {
-    const from = (ip - back) & 0xffff;
-    if (!knownStarts.has(((cs << 4) + from) & 0xfffff)) continue;
+    const from = ((ip - back) & m) >>> 0;
+    if (!knownStarts.has(linOf(cs, from))) continue;
     const chain = [];
     let p = from, used = 0;
-    while (used < back) { const d = disasmMem(mem, cs, p, 1)[0]; chain.push(d); used += d.len; p = (p + d.len) & 0xffff; }
+    while (used < back) { const d = dm(p)[0]; chain.push(d); used += d.len; p = ((p + d.len) & m) >>> 0; }
     if (used === back) best = chain;
   }
   if (!best.length) for (let back = 24; back >= 1; back--) { // no known start: the longest chain of valid instructions
     const chain = [];
-    let p = (ip - back) & 0xffff, used = 0;
-    while (used < back) { const d = disasmMem(mem, cs, p, 1)[0]; if (d.bad) break; chain.push(d); used += d.len; p = (p + d.len) & 0xffff; }
+    let p = ((ip - back) & m) >>> 0, used = 0;
+    while (used < back) { const d = dm(p)[0]; if (d.bad) break; chain.push(d); used += d.len; p = ((p + d.len) & m) >>> 0; }
     if (used === back && chain.length > best.length) best = chain;
   }
-  return [...best.slice(-before), ...disasmMem(mem, cs, ip, after + 1)];
+  return [...best.slice(-before), ...dm(ip, after + 1)];
 }
 const hexBytes = (bs) => bs.map((v) => hex(v, 2)).join('');
 function renderDisasm() {
@@ -1603,7 +1640,7 @@ function renderDisasm() {
   let html = '';
   for (const d of disasmWindow(8, 40)) {
     const cls = (d.ip === ip ? ' cur' : '') + (addrBps.has(d.lin) ? ' bp' : '');
-    html += `<button type="button" class="dl${cls}" data-lin="${d.lin}" aria-label="${hex4(cs)}:${hex4(d.ip)} ${esc(d.text)}${addrBps.has(d.lin) ? ', breakpoint' : ''}"><span class="ad">${hex4(cs)}:${hex4(d.ip)}</span><span class="hx">${hexBytes(d.bytes)}</span><span class="tx">${esc(d.text)}</span></button>`;
+    html += `<button type="button" class="dl${cls}" data-lin="${d.lin}" aria-label="${hex4(cs)}:${ipText(d.ip)} ${esc(d.text)}${addrBps.has(d.lin) ? ', breakpoint' : ''}"><span class="ad">${hex4(cs)}:${ipText(d.ip)}</span><span class="hx">${hexBytes(d.bytes)}</span><span class="tx">${esc(d.text)}</span></button>`;
   }
   box.innerHTML = html;
   box.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
@@ -1622,7 +1659,7 @@ function renderDisasmSrcPane() {
   pane.hidden = false;
   const cs = machine.cpu.s[CS], ip = machine.cpu.ip;
   pane.innerHTML = disasmWindow(SRC_CONTEXT, SRC_CONTEXT + 1).map((d) =>
-    `<div class="sl${d.ip === ip ? ' cur' : ''}${addrBps.has(d.lin) ? ' bp' : ''}"><span class="ln">${hex4(cs)}:${hex4(d.ip)}</span>${esc(d.text)}</div>`).join('');
+    `<div class="sl${d.ip === ip ? ' cur' : ''}${addrBps.has(d.lin) ? ' bp' : ''}"><span class="ln">${hex4(cs)}:${ipText(d.ip)}</span>${esc(d.text)}</div>`).join('');
 }
 
 function parseAddr(text) {

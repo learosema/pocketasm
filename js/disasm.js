@@ -364,14 +364,18 @@ export function disasm(read, ip = 0, { bits = 16 } = {}) {
   }
 }
 
-/** Disassembles `count` instructions from linear address `lin` of `mem` (CS = seg). Returns [{ lin, ip, len, bytes, text }]. */
-export function disasmMem(mem, seg, ip, count) {
+/**
+ * Disassembles `count` instructions at seg:ip of `mem`. Returns [{ lin, ip, len, bytes, text }]. opts: base (the code
+ * segment's linear base; default seg * 16) and bits (16 or 32: a protected-mode code segment).
+ */
+export function disasmMem(mem, seg, ip, count, { base = seg << 4, bits = 16 } = {}) {
   const out = [];
+  const mask = bits === 32 ? 0xffffffff : 0xffff, amask = bits === 32 || base > 0xfffff ? 0xffffff : 0xfffff;
+  const at = (ip2) => ((base + (ip2 & mask)) >>> 0) & amask;
   for (let n = 0; n < count; n++) {
-    const base = ((seg << 4) + ip) & 0xfffff;
-    const r = disasm((k) => mem[(seg << 4) + ((ip + k) & 0xffff) & 0xfffff], ip);
-    out.push({ lin: base, ip, len: r.len, bytes: Array.from({ length: r.len }, (_, k) => mem[(seg << 4) + ((ip + k) & 0xffff) & 0xfffff]), text: r.text, target: r.target, bad: !!r.bad });
-    ip = (ip + r.len) & 0xffff;
+    const r = disasm((k) => mem[at(ip + k)] ?? 0, ip, { bits });
+    out.push({ lin: at(ip), ip, len: r.len, bytes: Array.from({ length: r.len }, (_, k) => mem[at(ip + k)] ?? 0), text: r.text, target: r.target, bad: !!r.bad });
+    ip = ((ip + r.len) & mask) >>> 0;
   }
   return out;
 }
