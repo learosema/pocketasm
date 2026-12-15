@@ -2,8 +2,8 @@
 //
 // Supported: org, use16, db/dw/dd/rb/rw/rd/dup, times, align, label, equ, "=", macro/local,
 // local (.name) and anonymous (@@, @b, @f) labels, 16- and 32-bit addressing modes,
-// the 8086/186 instruction set and the commonly used 386 additions.
-// Not supported: FPU/MMX/SSE, protected-mode instructions, use32, include, if/repeat.
+// the 8086/186 instruction set and the commonly used 386 additions, the x87 FPU (dq/dt, float constants).
+// Not supported: MMX/SSE, protected-mode instructions, use32, include, if/repeat.
 
 import { translateNasm } from './nasm.js';
 import { UNI_TO_CP437 } from './cp437.js';
@@ -23,6 +23,7 @@ REG8.forEach((name, n) => REGS.set(name, { k: 'r', size: 1, n, name }));
 REG16.forEach((name, n) => REGS.set(name, { k: 'r', size: 2, n, name }));
 REG32.forEach((name, n) => REGS.set(name, { k: 'r', size: 4, n, name }));
 SEGS.forEach((name, n) => REGS.set(name, { k: 's', size: 2, n, name }));
+for (let n = 0; n < 8; n++) REGS.set('st' + n, { k: 'st', size: 10, n, name: 'st' + n });
 
 const CC = {
   o: 0, no: 1, b: 2, c: 2, nae: 2, nb: 3, nc: 3, ae: 3, e: 4, z: 4, ne: 5, nz: 5,
@@ -236,12 +237,96 @@ const SIMPLE = {
   xlat: [0xd7], xlatb: [0xd7], wait: [0x9b], aaa: [0x37], aas: [0x3f], daa: [0x27], das: [0x2f],
   int3: [0xcc], into: [0xce], iret: [0xcf], iretw: [0xcf], iretd: [0x66, 0xcf], salc: [0xd6],
   rdtsc: [0x0f, 0x31], ud2: [0x0f, 0x0b],
+  // x87 without operands
+  fnop: [0xd9, 0xd0], fchs: [0xd9, 0xe0], fabs: [0xd9, 0xe1], ftst: [0xd9, 0xe4], fxam: [0xd9, 0xe5], fld1: [0xd9, 0xe8],
+  fldl2t: [0xd9, 0xe9], fldl2e: [0xd9, 0xea], fldpi: [0xd9, 0xeb], fldlg2: [0xd9, 0xec], fldln2: [0xd9, 0xed], fldz: [0xd9, 0xee],
+  f2xm1: [0xd9, 0xf0], fyl2x: [0xd9, 0xf1], fptan: [0xd9, 0xf2], fpatan: [0xd9, 0xf3], fxtract: [0xd9, 0xf4], fprem1: [0xd9, 0xf5],
+  fdecstp: [0xd9, 0xf6], fincstp: [0xd9, 0xf7], fprem: [0xd9, 0xf8], fyl2xp1: [0xd9, 0xf9], fsqrt: [0xd9, 0xfa], fsincos: [0xd9, 0xfb],
+  frndint: [0xd9, 0xfc], fscale: [0xd9, 0xfd], fsin: [0xd9, 0xfe], fcos: [0xd9, 0xff], fcompp: [0xde, 0xd9], fucompp: [0xda, 0xe9],
+  fninit: [0xdb, 0xe3], finit: [0x9b, 0xdb, 0xe3], fnclex: [0xdb, 0xe2], fclex: [0x9b, 0xdb, 0xe2], fneni: [0xdb, 0xe0],
+  feni: [0x9b, 0xdb, 0xe0], fndisi: [0xdb, 0xe1], fdisi: [0x9b, 0xdb, 0xe1], fsetpm: [0xdb, 0xe4], fwait: [0x9b],
   movsb: [0xa4], movsw: [0xa5], movsd: [0x66, 0xa5], cmpsb: [0xa6], cmpsw: [0xa7], cmpsd: [0x66, 0xa7],
   stosb: [0xaa], stosw: [0xab], stosd: [0x66, 0xab], lodsb: [0xac], lodsw: [0xad], lodsd: [0x66, 0xad],
   scasb: [0xae], scasw: [0xaf], scasd: [0x66, 0xaf],
   insb: [0x6c], insw: [0x6d], insd: [0x66, 0x6d], outsb: [0x6e], outsw: [0x6f], outsd: [0x66, 0x6f],
 };
 delete SIMPLE.pushw;
+
+// x87: arithmetic (D8 /n with a 32-bit real, DC /n with a 64-bit real, DA/DE with integers), the popping forms (DE)
+const FPU_ARITH = { fadd: 0, fmul: 1, fcom: 2, fcomp: 3, fsub: 4, fsubr: 5, fdiv: 6, fdivr: 7 };
+const FPU_ARITHP = { faddp: 0, fmulp: 1, fsubp: 4, fsubrp: 5, fdivp: 6, fdivrp: 7 };
+const FPU_INT = { fiadd: 0, fimul: 1, ficom: 2, ficomp: 3, fisub: 4, fisubr: 5, fidiv: 6, fidivr: 7 };
+// loads and stores: by memory size [opcode, /reg]; `r`: the register form (opcode, base)
+const FPU_LDST = {
+  fld: { 4: [0xd9, 0], 8: [0xdd, 0], 10: [0xdb, 5], r: [0xd9, 0xc0] },
+  fst: { 4: [0xd9, 2], 8: [0xdd, 2], r: [0xdd, 0xd0] },
+  fstp: { 4: [0xd9, 3], 8: [0xdd, 3], 10: [0xdb, 7], r: [0xdd, 0xd8] },
+  fild: { 2: [0xdf, 0], 4: [0xdb, 0], 8: [0xdf, 5] },
+  fist: { 2: [0xdf, 2], 4: [0xdb, 2] },
+  fistp: { 2: [0xdf, 3], 4: [0xdb, 3], 8: [0xdf, 7] },
+  fbld: { 10: [0xdf, 4] },
+  fbstp: { 10: [0xdf, 6] },
+};
+// one register operand (st1 if none): [opcode, base]
+const FPU_REG = {
+  fxch: [0xd9, 0xc8], fucom: [0xdd, 0xe0], fucomp: [0xdd, 0xe8], ffree: [0xdd, 0xc0], ffreep: [0xdf, 0xc0],
+  fcomi: [0xdb, 0xf0], fcomip: [0xdf, 0xf0], fucomi: [0xdb, 0xe8], fucomip: [0xdf, 0xe8],
+  fcmovb: [0xda, 0xc0], fcmove: [0xda, 0xc8], fcmovbe: [0xda, 0xd0], fcmovu: [0xda, 0xd8],
+  fcmovnb: [0xdb, 0xc0], fcmovne: [0xdb, 0xc8], fcmovnbe: [0xdb, 0xd0], fcmovnu: [0xdb, 0xd8],
+};
+// a memory operand of any size: [opcode, /reg, wait?]
+const FPU_MEM = {
+  fldcw: [0xd9, 5], fnstcw: [0xd9, 7], fstcw: [0xd9, 7, 1], fldenv: [0xd9, 4], fnstenv: [0xd9, 6], fstenv: [0xd9, 6, 1],
+  frstor: [0xdd, 4], fnsave: [0xdd, 6], fsave: [0xdd, 6, 1], fnstsw: [0xdd, 7], fstsw: [0xdd, 7, 1],
+};
+const FPU_MNEMONICS = [...Object.keys(FPU_ARITH), ...Object.keys(FPU_ARITHP), ...Object.keys(FPU_INT), ...Object.keys(FPU_LDST),
+  ...Object.keys(FPU_REG), ...Object.keys(FPU_MEM)];
+
+/**
+ * A decimal float constant ("1.5", "-2.5e-3", "3.") as `size` bytes: 4 = single, 8 = double, 10 = x87 extended.
+ * Exact, so `dt 0.1` gets all 64 bits of its mantissa. Ties round to even like NASM, or away from zero like FASM
+ * (tiesAway). Too big for the size: an error.
+ */
+export function floatBytes(text, size, tiesAway = false) {
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text.replace(/_/g, ''));
+  if (!m || !(m[2] || m[3])) err(`invalid float constant '${text}'`);
+  const neg = m[1] === '-';
+  const digits = BigInt((m[2] || '') + (m[3] || '') || '0');
+  const exp10 = (m[4] ? parseInt(m[4], 10) : 0) - (m[3] || '').length;
+  const [p, ebits] = size === 4 ? [24, 8] : size === 8 ? [53, 11] : [64, 15]; // mantissa bits (with the integer bit)
+  const bias = (1 << (ebits - 1)) - 1, emax = (1 << ebits) - 1;
+  let biased = 0, q = 0n;
+  if (digits !== 0n) {
+    let num = digits, den = 1n;
+    if (exp10 >= 0) num *= 10n ** BigInt(exp10); else den = 10n ** BigInt(-exp10);
+    const bl = (x) => x.toString(2).length;
+    // q = round(num / den / 2^e2) with p bits
+    const scaled = (e2) => {
+      const n = e2 < 0 ? num << BigInt(-e2) : num, d = e2 > 0 ? den << BigInt(e2) : den;
+      let r = n / d; const rem = n % d;
+      if (2n * rem > d || (2n * rem === d && (tiesAway || (r & 1n)))) r += 1n;
+      return r;
+    };
+    let e2 = bl(num) - bl(den) - p;
+    q = scaled(e2);
+    while (q >= 1n << BigInt(p)) { e2++; q = scaled(e2); }
+    while (q < 1n << BigInt(p - 1)) { e2--; q = scaled(e2); }
+    biased = e2 + p - 1 + bias;
+    if (biased >= emax) err(`float constant '${text}' is too big for ${size === 4 ? 'dd' : size === 8 ? 'dq' : 'dt'}`);
+    else if (biased <= 0) { // a denormal: fewer mantissa bits
+      q = scaled(1 - bias - (p - 1));
+      biased = q >= 1n << BigInt(p - 1) ? 1 : 0;
+    }
+  }
+  let bits;
+  if (size === 10) bits = (BigInt((neg ? 0x8000 : 0) | biased) << 64n) | q;
+  else bits = (BigInt(neg ? 1 : 0) << BigInt(size * 8 - 1)) | (BigInt(biased) << BigInt(p - 1)) | (q & ((1n << BigInt(p - 1)) - 1n));
+  const out = [];
+  for (let i = 0; i < size; i++) { out.push(Number(bits & 0xffn)); bits >>= 8n; }
+  return out;
+}
+const FLOAT_RE = /^[+-]?(?:\d[\d_]*\.[\d_]*|\.\d[\d_]*|\d[\d_]*)(?:e[+-]?\d+)?$/i;
+const isFloat = (s) => FLOAT_RE.test(s) && /[.e]/i.test(s) && !/^[+-]?\d[\d_]*e\d+h$/i.test(s);
 
 const STRING_OPS = { movs: [0xa4, 0xa5], cmps: [0xa6, 0xa7], stos: [0xaa, 0xab], lods: [0xac, 0xad], scas: [0xae, 0xaf], ins: [0x6c, 0x6d], outs: [0x6e, 0x6f] };
 
@@ -254,10 +339,10 @@ const OTHER_MNEMONICS = [
 const CC_NAMES = Object.keys(CC);
 export const MNEMONICS = new Set([
   ...Object.keys(SIMPLE), ...Object.keys(STRING_OPS), ...Object.keys(ALU), ...Object.keys(SHIFT), ...Object.keys(UNARY),
-  ...OTHER_MNEMONICS, ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
+  ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'rb', 'rw', 'rd', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -592,8 +677,8 @@ class Assembler {
       this.syms.set(name, { v: r.v, size: 0, isConst: true });
       return;
     }
-    if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|rb|rw|rd)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !DIRECTIVES.has(m[1].toLowerCase())) {
-      const size = { db: 1, rb: 1, dw: 2, rw: 2, dd: 4, rd: 4 }[m[2].toLowerCase()];
+    if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|dq|dt|rb|rw|rd|rq|rt)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !DIRECTIVES.has(m[1].toLowerCase())) {
+      const size = { db: 1, rb: 1, dw: 2, rw: 2, dd: 4, rd: 4, dq: 8, rq: 8, dt: 10, rt: 10 }[m[2].toLowerCase()];
       this.define(m[1], this.pc, size);
       s = m[2] + m[3];
     }
@@ -776,13 +861,13 @@ class Assembler {
         this.emit(ln, new Array(pad).fill(fill));
         return true;
       }
-      case 'db': case 'dw': case 'dd': {
-        const size = { db: 1, dw: 2, dd: 4 }[word];
+      case 'db': case 'dw': case 'dd': case 'dq': case 'dt': {
+        const size = { db: 1, dw: 2, dd: 4, dq: 8, dt: 10 }[word];
         this.emit(ln, this.dataItems(size, rest));
         return true;
       }
-      case 'rb': case 'rw': case 'rd': {
-        const size = { rb: 1, rw: 2, rd: 4 }[word];
+      case 'rb': case 'rw': case 'rd': case 'rq': case 'rt': {
+        const size = { rb: 1, rw: 2, rd: 4, rq: 8, rt: 10 }[word];
         const n = this.value(rest).v;
         if (n < 0 || n > 0x100000) err('invalid reservation size');
         this.emit(ln, new Array(n * size).fill(0), true);
@@ -819,6 +904,12 @@ class Assembler {
         }
         if ([...str].length > size) err('string too long for this data size');
       }
+      if (isFloat(it)) {
+        if (size < 4) err('a float constant needs dd, dq or dt');
+        out.push(...floatBytes(it, size, !this.nasm));
+        continue;
+      }
+      if (size === 10) err('dt takes float constants (like 1.0)');
       if (size === 4) {
         const parts = splitTop(it, ':');
         if (parts.length === 2) {
@@ -852,6 +943,7 @@ class Assembler {
 
   checkRange(v, size) {
     const lo = -(2 ** (size * 8)) + 1, hi = 2 ** (size * 8) - 1; // FASM accepts -255..255 for a byte
+    if (size > 4) return;
     if (v < lo || v > hi) err(`value ${v} is out of range for ${size === 1 ? 'byte' : size === 2 ? 'word' : 'dword'}`);
   }
 
@@ -868,12 +960,12 @@ class Assembler {
     if (!t) err('missing operand');
     const o = { size: 0, near: false, short: false, far: false };
     for (;;) {
-      const m = /^(byte|word|dword|qword|ptr|near|short|far)\b\s*/i.exec(t);
+      const m = /^(byte|word|dword|qword|tword|tbyte|ptr|near|short|far)\b\s*/i.exec(t);
       if (!m) break;
       const w = m[1].toLowerCase();
       t = t.slice(m[0].length);
       if (w === 'byte') o.size = 1; else if (w === 'word') o.size = 2; else if (w === 'dword') o.size = 4;
-      else if (w === 'qword') err('qword operands are not supported');
+      else if (w === 'qword') o.size = 8; else if (w === 'tword' || w === 'tbyte') o.size = 10;
       else if (w === 'near') o.near = true; else if (w === 'short') o.short = true; else if (w === 'far') o.far = true;
     }
     let segPre = -1;
@@ -886,7 +978,7 @@ class Assembler {
       if (t[t.length - 1] !== ']') err('syntax error in memory operand');
       return this.parseMem(t.slice(1, -1), segPre, o);
     }
-    const reg = REGS.get(t.toLowerCase());
+    const reg = REGS.get(t.toLowerCase().replace(/^st\s*\(\s*([0-7])\s*\)$/, 'st$1'));
     if (reg) return { ...o, ...reg };
     const far = splitTop(t, ':');
     if (far.length === 2 && far[0].trim() && far[1].trim()) {
@@ -1034,6 +1126,77 @@ class Assembler {
     return le(o.val, size);
   }
 
+  /** x87 instructions (see FPU_* above). */
+  encFpu(mn, rest) {
+    let to = false;
+    if (/^to\s+/i.test(rest.trim())) { to = true; rest = rest.trim().replace(/^to\s+/i, ''); } // NASM: fadd to st1
+    const ops = this.parseOperands(rest);
+    const st = (o) => o && o.k === 'st';
+    const memOp = (o, sizes) => {
+      if (!o || o.k !== 'm') err(`invalid operand for ${mn}`);
+      if (!o.size) err('operand size not specified');
+      if (!sizes.includes(o.size)) err(`invalid operand size for ${mn}`);
+      return o;
+    };
+    const withMem = (opc, regf, o) => { const e = new Enc(); e.body.push(opc); this.rm(e, regf, o); return e.bytes(); };
+    // (sti) or (st0, sti): i
+    const oneReg = (dflt) => {
+      if (!ops.length && dflt !== undefined) return dflt;
+      if (ops.length === 1 && st(ops[0])) return ops[0].n;
+      if (ops.length === 2 && st(ops[0]) && st(ops[1]) && ops[0].n === 0) return ops[1].n;
+      return err(`invalid operands for ${mn}`);
+    };
+    if (mn in FPU_ARITH) {
+      const n = FPU_ARITH[mn];
+      if (ops.length === 1 && ops[0].k === 'm') { const o = memOp(ops[0], [4, 8]); return withMem(o.size === 4 ? 0xd8 : 0xdc, n, o); }
+      if (n === 2 || n === 3) return [0xd8, 0xc0 + n * 8 + oneReg(1)];
+      if (to && ops.length === 1 && st(ops[0])) return [0xdc, 0xc0 + (n >= 4 ? n ^ 1 : n) * 8 + ops[0].n];
+      // (sti, st0) is the DC form (NASM takes it for st0, st0 too)
+      if (ops.length === 2 && st(ops[0]) && st(ops[1]) && ops[1].n === 0) return [0xdc, 0xc0 + (n >= 4 ? n ^ 1 : n) * 8 + ops[0].n];
+      return [0xd8, 0xc0 + n * 8 + oneReg()];
+    }
+    if (mn in FPU_ARITHP) {
+      const n = FPU_ARITHP[mn];
+      let i = 1;
+      if (ops.length === 1 && st(ops[0])) i = ops[0].n;
+      else if (ops.length === 2 && st(ops[0]) && st(ops[1]) && ops[1].n === 0) i = ops[0].n;
+      else if (ops.length) err(`invalid operands for ${mn}`);
+      return [0xde, 0xc0 + (n >= 4 ? n ^ 1 : n) * 8 + i];
+    }
+    if (mn in FPU_INT) {
+      this.want(ops, 1, mn);
+      const o = memOp(ops[0], [2, 4]);
+      return withMem(o.size === 2 ? 0xde : 0xda, FPU_INT[mn], o);
+    }
+    if (mn in FPU_LDST) {
+      this.want(ops, 1, mn);
+      const t = FPU_LDST[mn], o = ops[0];
+      if (st(o)) { if (!t.r) err(`invalid operand for ${mn}`); return [t.r[0], t.r[1] + o.n]; }
+      const sizes = Object.keys(t).filter((k) => k !== 'r').map(Number);
+      memOp(o, sizes);
+      return withMem(t[o.size][0], t[o.size][1], o);
+    }
+    if (mn in FPU_REG) {
+      const [opc, base] = FPU_REG[mn];
+      if (mn === 'fxch' && ops.length === 2 && st(ops[0]) && st(ops[1]) && ops[1].n === 0) return [opc, base + ops[0].n];
+      const noDefault = mn === 'ffree' || mn === 'ffreep' || mn.startsWith('fcmov');
+      return [opc, base + oneReg(noDefault ? undefined : 1)];
+    }
+    if (mn in FPU_MEM) {
+      const [opc, regf, wait] = FPU_MEM[mn];
+      this.want(ops, 1, mn);
+      const o = ops[0];
+      if ((mn === 'fstsw' || mn === 'fnstsw') && o.k === 'r') {
+        if (o.size !== 2 || o.n !== 0) err(`invalid operand for ${mn}`);
+        return wait ? [0x9b, 0xdf, 0xe0] : [0xdf, 0xe0];
+      }
+      if (o.k !== 'm') err(`invalid operand for ${mn}`);
+      const bytes = withMem(opc, regf, o);
+      return wait ? [0x9b, ...bytes] : bytes;
+    }
+    return err(`unknown instruction '${mn}'`);
+  }
+
   /** operand size of a two-operand instruction (1, 2 or 4) */
   size2(a, b) {
     let s = 0;
@@ -1052,8 +1215,13 @@ class Assembler {
 
   instruction(mn, rest) {
     if (SIMPLE[mn]) { if (rest.trim()) err(`'${mn}' takes no operands`); return SIMPLE[mn].slice(); }
+    if (FPU_MNEMONICS.includes(mn)) return this.encFpu(mn, rest);
     const ops = this.parseOperands(rest);
     const pc = this.pc;
+    for (const o of ops) {
+      if (o.k === 'st') err(`'${o.name}' is an FPU register`);
+      if (o.size > 4 && o.k === 'm') err('qword and tword operands are for FPU instructions');
+    }
 
     if (mn in ALU) return this.encAlu(ALU[mn], ops, mn);
     if (mn in SHIFT) return this.encShift(SHIFT[mn], ops, mn);

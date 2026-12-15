@@ -1,4 +1,4 @@
-// disasm.js - a 16-bit x86 disassembler (8086 .. 386 integer instructions, plus a few 486/Pentium ones), real mode.
+// disasm.js - a 16-bit x86 disassembler (8086 .. 386 integer instructions, a few 486/Pentium ones, the x87 FPU), real mode.
 // The text follows ndisasm's syntax (lowercase, 0x hex, absolute jump targets, `byte +0x5` for sign-extended bytes), so
 // it can be compared with ndisasm; memory operands get a size where nothing else says it (`inc word [bx]`).
 //
@@ -139,7 +139,8 @@ export function disasm(read, ip = 0) {
     const off = iv(), sg = w();
     far = [sg, off];
     set(op === 0x9a ? 'call' : 'jmp', `${hex(sg)}:${hex(off)}`);
-  } else if (op >= 0x9b && op <= 0x9f) set(['wait', o32 ? 'pushfd' : 'pushf', o32 ? 'popfd' : 'popf', 'sahf', 'lahf'][op - 0x9b]);
+  } else if (op === 0x9b && waitForm()) { /* fstsw, fstcw, finit … (wait + the no-wait form) */ }
+  else if (op >= 0x9b && op <= 0x9f) set(['wait', o32 ? 'pushfd' : 'pushf', o32 ? 'popfd' : 'popf', 'sahf', 'lahf'][op - 0x9b]);
   else if (op >= 0xa0 && op <= 0xa3) {
     const addr = `[${seg ? seg + ':' : ''}${hex(a32 ? d() : w())}]`; segUsed = true;
     const r = op & 1 ? RV[0] : 'al';
@@ -174,7 +175,7 @@ export function disasm(read, ip = 0) {
   else if (op === 0xd4 || op === 0xd5) { const n = b(); set(op === 0xd4 ? 'aam' : 'aad', ...(n === 10 ? [] : [hex(n)])); }
   else if (op === 0xd6) set('salc');
   else if (op === 0xd7) set('xlatb');
-  else if (op >= 0xd8 && op <= 0xdf) { const m = modrm(); set('esc', hex(((op & 7) << 3) | m.reg), m.mem ?? R16[m.rm]); } // FPU (not emulated)
+  else if (op >= 0xd8 && op <= 0xdf) { if (!fpu(op)) return bad(); }
   else if (op >= 0xe0 && op <= 0xe3) {
     const n = signed(b(), 8);
     set(op === 0xe3 ? (a32 ? 'jecxz' : 'jcxz') : ['loopne', 'loope', 'loop'][op - 0xe0], rel(n));
@@ -234,6 +235,77 @@ export function disasm(read, ip = 0) {
       else return bad();
     }
     return finish();
+  }
+
+  // x87 (D8-DF): sets the instruction; false for an encoding that isn't one
+  function fpu(op) {
+    const m = modrm();
+    const st = 'st' + m.rm, n = m.reg;
+    const ARITH = ['fadd', 'fmul', 'fcom', 'fcomp', 'fsub', 'fsubr', 'fdiv', 'fdivr'];
+    const INT = ['fiadd', 'fimul', 'ficom', 'ficomp', 'fisub', 'fisubr', 'fidiv', 'fidivr'];
+    if (m.mem !== null) {
+      const t = {
+        0xd8: [ARITH[n], 'dword '], 0xdc: [ARITH[n], 'qword '], 0xda: [INT[n], 'dword '], 0xde: [INT[n], 'word '],
+        0xd9: [['fld', 'dword '], null, ['fst', 'dword '], ['fstp', 'dword '], ['fldenv', ''], ['fldcw', ''], ['fnstenv', ''], ['fnstcw', '']][n],
+        0xdb: [['fild', 'dword '], ['fisttp', 'dword '], ['fist', 'dword '], ['fistp', 'dword '], null, ['fld', 'tword '], null, ['fstp', 'tword ']][n],
+        0xdd: [['fld', 'qword '], ['fisttp', 'qword '], ['fst', 'qword '], ['fstp', 'qword '], ['frstor', ''], null, ['fnsave', ''], ['fnstsw', '']][n],
+        0xdf: [['fild', 'word '], ['fisttp', 'word '], ['fist', 'word '], ['fistp', 'word '], ['fbld', 'tword '], ['fild', 'qword '], ['fbstp', 'tword '], ['fistp', 'qword ']][n],
+      }[op];
+      if (!t) return false;
+      set(t[0], t[1] + m.mem);
+      return true;
+    }
+    const r = m.rm;
+    switch (op) {
+      case 0xd8: set(ARITH[n], st); return true;
+      case 0xdc: if (n === 2 || n === 3) return false; set(ARITH[n >= 4 ? n ^ 1 : n], 'to ' + st); return true;
+      case 0xde:
+        if (n === 3) { if (r !== 1) return false; set('fcompp'); return true; }
+        if (n === 2) return false;
+        set(ARITH[n >= 4 ? n ^ 1 : n] + 'p', st); return true;
+      case 0xd9:
+        if (n === 0) { set('fld', st); return true; }
+        if (n === 1) { set('fxch', st); return true; }
+        if (n === 2) { if (r) return false; set('fnop'); return true; }
+        if (n === 3) return false;
+        { const t = [['fchs', 'fabs', null, null, 'ftst', 'fxam', null, null], ['fld1', 'fldl2t', 'fldl2e', 'fldpi', 'fldlg2', 'fldln2', 'fldz', null],
+          ['f2xm1', 'fyl2x', 'fptan', 'fpatan', 'fxtract', 'fprem1', 'fdecstp', 'fincstp'], ['fprem', 'fyl2xp1', 'fsqrt', 'fsincos', 'frndint', 'fscale', 'fsin', 'fcos']][n - 4][r];
+        if (!t) return false; set(t); return true; }
+      case 0xda:
+        if (n < 4) { set(['fcmovb', 'fcmove', 'fcmovbe', 'fcmovu'][n], st); return true; }
+        if (n === 5 && r === 1) { set('fucompp'); return true; }
+        return false;
+      case 0xdb:
+        if (n < 4) { set(['fcmovnb', 'fcmovne', 'fcmovnbe', 'fcmovnu'][n], st); return true; }
+        if (n === 4) { const t = ['fneni', 'fndisi', 'fnclex', 'fninit', 'fsetpm'][r]; if (!t) return false; set(t); return true; }
+        if (n === 5 || n === 6) { set(n === 5 ? 'fucomi' : 'fcomi', st); return true; }
+        return false;
+      case 0xdd: { const t = ['ffree', null, 'fst', 'fstp', 'fucom', 'fucomp'][n]; if (!t) return false; set(t, st); return true; }
+      case 0xdf:
+        if (n === 0) { set('ffreep', st); return true; }
+        if (n === 4 && r === 0) { set('fnstsw', 'ax'); return true; }
+        if (n === 5 || n === 6) { set(n === 5 ? 'fucomip' : 'fcomip', st); return true; }
+        return false;
+    }
+    return false;
+  }
+
+  // 9Bh (wait) in front of fnstsw/fnstcw/fnstenv/fnsave/fninit/fnclex/feni/fdisi: one instruction (fstsw …)
+  function waitForm() {
+    let k = i; // (segment and address-size prefixes may come between)
+    while (SEG_PREFIX[read(k) & 0xff] || (read(k) & 0xff) === 0x67 || (read(k) & 0xff) === 0x66) k++;
+    const op2 = read(k) & 0xff, m2 = read(k + 1) & 0xff, reg = (m2 >> 3) & 7, isMem = m2 < 0xc0;
+    let name = null;
+    if (op2 === 0xd9 && isMem && (reg === 6 || reg === 7)) name = reg === 6 ? 'fstenv' : 'fstcw';
+    else if (op2 === 0xdd && isMem && (reg === 6 || reg === 7)) name = reg === 6 ? 'fsave' : 'fstsw';
+    else if (op2 === 0xdf && m2 === 0xe0) name = 'fstsw';
+    else if (op2 === 0xdb && m2 >= 0xe0 && m2 <= 0xe3) name = ['feni', 'fdisi', 'fclex', 'finit'][m2 - 0xe0];
+    if (!name) return false;
+    for (; i < k; i++) { const p = read(i) & 0xff; if (SEG_PREFIX[p]) seg = SEG_PREFIX[p]; else if (p === 0x67) a32 = true; else o32 = true; }
+    i++;
+    fpu(op2);
+    mnem = name;
+    return true;
   }
 
   function bad() {

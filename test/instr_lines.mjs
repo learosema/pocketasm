@@ -64,3 +64,27 @@ for (const c of ['jmp','call','jz','jnz','jc','jnc','jo','jb','jae','jbe','ja','
 add('jmp short target'); add('jmp near target'); add('jmp $'); add('jz $+4'); add('call $+3');
 add('jmp 1234h:5678h'); add('call 1234h:5678h');
 
+// x87 FPU
+const sts = ['st0','st1','st2','st3','st4','st5','st6','st7'];
+for (const op of ['fadd','fmul','fsub','fsubr','fdiv','fdivr']) {
+  for (const s of sts) { add(`${op} st0, ${s}`); add(`${op} ${s}, st0`); add(`${op} ${s}`); add(`${op} to ${s}`); }
+  add(`${op}p`); for (const s of sts) { add(`${op}p ${s}`); add(`${op}p ${s}, st0`); }
+}
+for (const op of ['fcom','fcomp','fucom','fucomp','fxch']) { add(op); for (const s of sts) add(`${op} ${s}`); }
+for (const op of ['fcomi','fcomip','fucomi','fucomip','fcmovb','fcmove','fcmovbe','fcmovu','fcmovnb','fcmovne','fcmovnbe','fcmovnu']) for (const s of sts) { add(`${op} ${s}`); add(`${op} st0, ${s}`); }
+for (const s of sts) { add(`fld ${s}`); add(`fst ${s}`); add(`fstp ${s}`); add(`ffree ${s}`); }
+for (const m of mems) {
+  for (const op of ['fadd','fmul','fcom','fcomp','fsub','fsubr','fdiv','fdivr']) { add(`${op} dword ${m}`); add(`${op} qword ${m}`); }
+  for (const op of ['fiadd','fimul','ficom','ficomp','fisub','fisubr','fidiv','fidivr']) { add(`${op} word ${m}`); add(`${op} dword ${m}`); }
+  add(`fld dword ${m}`); add(`fld qword ${m}`); add(`fld tword ${m}`); add(`fst dword ${m}`); add(`fst qword ${m}`);
+  add(`fstp dword ${m}`); add(`fstp qword ${m}`); add(`fstp tword ${m}`);
+  add(`fild word ${m}`); add(`fild dword ${m}`); add(`fild qword ${m}`); add(`fist word ${m}`); add(`fist dword ${m}`);
+  add(`fistp word ${m}`); add(`fistp dword ${m}`); add(`fistp qword ${m}`); add(`fbld tword ${m}`); add(`fbstp tword ${m}`);
+  for (const op of ['fldcw','fnstcw','fstcw','fldenv','fnstenv','fstenv','frstor','fnsave','fsave','fnstsw','fstsw']) add(`${op} ${m}`);
+}
+for (const m of ['fnop','fchs','fabs','ftst','fxam','fld1','fldl2t','fldl2e','fldpi','fldlg2','fldln2','fldz','f2xm1','fyl2x','fptan','fpatan',
+  'fxtract','fprem1','fdecstp','fincstp','fprem','fyl2xp1','fsqrt','fsincos','frndint','fscale','fsin','fcos','fcompp','fucompp','fninit','finit',
+  'fnclex','fclex','fneni','feni','fndisi','fdisi','fsetpm'])
+  add(m);
+add('fnstsw ax'); add('fstsw ax');
+add('dq 1.5, -0.1, 1e300'); add('dd 3.14159, -2.5e-3, 0.0'); add('dt 0.1, -1.0e4000, 1.0'); add('dq 1234567890123'); add('dd 1.0e-40');

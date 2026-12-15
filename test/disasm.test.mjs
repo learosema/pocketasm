@@ -70,7 +70,7 @@ describe('disassembler vs ndisasm', { skip: skipUnless('ndisasm', ['-v']) }, () 
   it('decodes every instruction of the assembler test like ndisasm', () => {
     const starts = [], blob = [];
     for (const l of lines) {
-      if (/^(db|dw|dd)\b/.test(l)) continue;
+      if (/^(db|dw|dd|dq|dt)\b/.test(l)) continue;
       const r = assemble(`target equ 0x234\norg 0x100\n${l}`, { syntax: 'nasm' });
       if (!r.ok || !r.bytes.length) continue;
       starts.push({ off: blob.length, line: l, len: r.bytes.length });
