@@ -40,6 +40,15 @@ EXPORT(pa_mouse_to) void pa_mouse_to(double fx, double fy) { M.mouseMoveTo(fx, f
 EXPORT(pa_mouse_by) void pa_mouse_by(double dx, double dy) { M.mouseMoveBy(dx, dy); }
 EXPORT(pa_mouse_buttons) void pa_mouse_buttons(uint32_t b) { M.mouseButtons(b); }
 /** installed, visible, x, y, width, height, hotspot x/y, text screen/cursor mask, buttons, then the 32 cursor mask words */
+// the FPU for the debugger: ST(0)..ST(7) (doubles), then status, control and tag word, and whether it was used
+static double fpuState[12];
+EXPORT(pa_fpu_state) double *pa_fpu_state() {
+  const CPU &c = M.cpu;
+  const int top = (c.fsw >> 11) & 7;
+  for (int i = 0; i < 8; i++) fpuState[i] = c.fst[(top + i) & 7];
+  fpuState[8] = c.fsw; fpuState[9] = c.fcw; fpuState[10] = c.ftw; fpuState[11] = c.fpuUsed;
+  return fpuState;
+}
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }

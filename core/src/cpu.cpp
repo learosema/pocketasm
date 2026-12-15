@@ -55,6 +55,7 @@ void CPU::reset() {
   ip = 0; fl = 2; icount = 0;
   halted = 0; waiting = 0; hasError = 0; error[0] = 0; irqWindow = 0; shadow = 0; breakHit = 0;
   fpuReset();
+  fpuUsed = 0;
 }
 
 void CPU::fault(const char *msg) {

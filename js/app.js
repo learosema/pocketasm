@@ -914,6 +914,39 @@ for (const ev of ['keyup', 'click', 'select', 'focus']) editor.ta.addEventListen
 // the org), an .exe's image one paragraph block (100h bytes) after the PSP; s.lin is a statement's place in the image.
 const codeBase = () => (machine.loadSeg + (result?.format === 'mz' ? 0x10 : 0)) << 4;
 const stmtLin = (s) => codeBase() + (s.lin ?? s.addr);
+/** The FPU section of the debugger: shown once the program has used the FPU. */
+let prevFpu = null;
+function renderFpu() {
+  const f = machine.fpu, show = !!(f?.used && loaded);
+  $('fpu').hidden = $('fpu-h').hidden = !show;
+  if (!show) { prevFpu = null; return; }
+  const fmt = (v) => (Number.isNaN(v) ? 'nan' : v === Infinity ? 'inf' : v === -Infinity ? '-inf' : Object.is(v, -0) ? '-0' : String(v));
+  const st = f.st.map((v, i) => {
+    const text = f.empty[i] ? 'empty' : fmt(v);
+    const cls = f.empty[i] ? 'empty' : prevFpu && prevFpu[i] !== text ? 'chg' : '';
+    return `<span class="${cls}" title="${f.empty[i] ? 'empty' : 'as 80 bits: ' + f80Hex(v)}"><b>st${i}</b> ${text}</span>`;
+  });
+  prevFpu = f.st.map((v, i) => (f.empty[i] ? 'empty' : fmt(v)));
+  const sw = f.sw, bit = (b) => (sw >> b) & 1;
+  const flag = (n, b) => `<span class="${bit(b) ? 'on' : ''}">${n}${bit(b)}</span>`;
+  const round = ['nearest', 'down', 'up', 'zero'][(f.cw >> 10) & 3];
+  $('fpu').innerHTML = `<div class="fst">${st.join('')}</div>`
+    + `<div class="fsw"><span class="val">top ${(sw >> 11) & 7}</span>${flag('C3 ', 14)}${flag('C2 ', 10)}${flag('C1 ', 9)}${flag('C0 ', 8)}</div>`
+    + `<div class="fsw">${flag('IE', 0)}${flag('ZE', 2)}${flag('OE', 3)}${flag('UE', 4)}${flag('PE', 5)}${flag('SF', 6)}<span class="val">sw ${hex(sw, 4)}</span></div>`
+    + `<div class="fsw"><span class="val">round: ${round}</span><span class="val">cw ${hex(f.cw, 4)}</span></div>`;
+}
+/** A double as the FPU's 80-bit format, in hex (sign+exponent, then the 64-bit mantissa). */
+function f80Hex(v) {
+  const d = new DataView(new ArrayBuffer(8)); d.setFloat64(0, v);
+  const hi = d.getUint32(0), lo = d.getUint32(4), sign = hi >>> 31, e = (hi >>> 20) & 0x7ff;
+  let m = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo), exp;
+  if (e === 0 && m === 0n) { exp = 0; }
+  else if (e === 0x7ff) { exp = 0x7fff; m = (1n << 63n) | (m << 11n); }
+  else if (e === 0) { let k = 0; while (!(m & (1n << 52n))) { m <<= 1n; k++; } exp = 1 - 1023 - k + 16383; m <<= 11n; }
+  else { exp = e - 1023 + 16383; m = ((1n << 52n) | m) << 11n; }
+  return ((sign << 15) | exp).toString(16).toUpperCase().padStart(4, '0') + ' ' + m.toString(16).toUpperCase().padStart(16, '0');
+}
+
 /** The statement at CS:IP, if it's in the loaded program. */
 function stmtAt(cs, ip) {
   if (!loaded || !result || machine.exited) return null;
@@ -1482,6 +1515,7 @@ function updateDebug(force = false, reveal = false) {
   $('regs').innerHTML = parts.join('');
   $('flags').innerHTML = FLAGS.map(([n, m]) => `<span class="${cpu.fl & m ? 'on' : ''}">${n}${cpu.fl & m ? 1 : 0}</span>`).join('') + `<span>fl ${hex(cpu.fl, 4)}</span>`;
   prevRegs = cur;
+  renderFpu();
 
   if (!stmt && loaded && !running && !machine.exited) renderDisasmSrcPane(); else renderSourcePane(file, line);
 

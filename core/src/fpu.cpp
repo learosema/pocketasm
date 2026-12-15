@@ -168,6 +168,7 @@ uint32_t CPU::floadEnv(int osz) {
 /* ------------------------------------------------------------ the instructions */
 
 void CPU::fpu(uint32_t op, int osz) {
+  fpuUsed = 1;
   modrm();
   const int n = regf;
   // the last instruction's address, opcode and operand (for fstenv/fsave); not the control instructions'
