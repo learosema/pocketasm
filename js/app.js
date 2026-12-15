@@ -20,7 +20,7 @@ import { download } from './files.js';
 import { Midi, midiSupported } from './midi.js';
 import { isDosName } from './core/dosfs.js';
 import { Project, CONFIG_FILE, listProjects, createBrowserProject, addFolderProject, removeProject, saveMeta, needsPermission,
-  readOldDriveC, isTextFile, isValidName, baseOf, normalize } from './project.js';
+  readOldDriveC, isTextFile, isValidName, baseOf, parentOf, joinPath, normalize } from './project.js';
 import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
 import { makeZip, readZip } from './zip.js';
@@ -941,7 +941,9 @@ async function start() {
     if (!f || !project.files.has(f)) { status(`Standard input: ${run.stdin} not found (Settings)`, 'err'); return false; }
     stdin = project.read(f);
   }
-  try { await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz' }); } catch (e) { status(e.message, 'err'); return false; }
+  const where = programLocation(r);
+  if (where.error) { status(where.error, 'err'); return false; }
+  try { await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path }); } catch (e) { status(e.message, 'err'); return false; }
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
@@ -954,6 +956,31 @@ async function start() {
   applyBreakpoints();
   textRenderer.state = '';
   return true;
+}
+
+/**
+ * Where a program runs from, as DOS sees it: { path } its own file (a .COM/.EXE of the project, the pasm.json "output", or
+ * the assembled main file's name with .COM/.EXE), { cwd } the folder it starts in (pasm.json run.cwd, else its own folder).
+ */
+function programLocation(r) {
+  const out = String(project.config.output || '').trim();
+  let file = r.main;
+  if (!r.binary) {
+    if (out) file = project.findPath(out) ?? normalize(out.replace(/\\/g, '/'));
+    else {
+      const stem = baseOf(r.main).replace(/\.[^.]*$/, '').toUpperCase().replace(/[^A-Z0-9_$~!#%&\-{}()@'`^]/g, '').slice(0, 8) || 'PROGRAM';
+      file = joinPath(parentOf(r.main), stem + (r.format === 'mz' ? '.EXE' : r.org === 0x100 ? '.COM' : '.BIN'));
+    }
+  }
+  const path = project.dosPathOf(file) ?? '';
+  const want = String(project.config.run?.cwd ?? '').trim();
+  if (want) {
+    const dir = project.findPath(normalize(want.replace(/\\/g, '/')));
+    const cwd = dir !== null && project.dirs.has(dir) ? project.dosPathOf(dir) : null;
+    if (!cwd) return { error: `Current directory: folder “${want}” not found, or not an 8.3 name (pasm.json run.cwd)` };
+    return { path, cwd };
+  }
+  return { path, cwd: path.slice(0, path.lastIndexOf('\\') + 1) };
 }
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */

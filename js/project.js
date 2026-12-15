@@ -436,7 +436,15 @@ export class Project {
    * { letters: { C: { root, files: [{ path, data, mtime }], dirs: [path] } }, problems: [text] }.
    */
   dosDrives() {
-    const letters = { C: this.dosView('') }, problems = [];
+    const { roots, problems } = this.driveRoots();
+    const letters = {};
+    for (const [letter, dir] of roots) letters[letter] = this.dosView(dir);
+    return { letters, problems };
+  }
+
+  /** The drives' folders: { roots: [[letter, project folder]] (C: = '' first), problems: [text] }. */
+  driveRoots() {
+    const roots = [['C', '']], problems = [];
     const drives = this.config.drives;
     if (drives && typeof drives === 'object') {
       for (const [k, v] of Object.entries(drives)) {
@@ -445,10 +453,24 @@ export class Project {
         if (!/^[D-Z]$/.test(letter)) { problems.push(`drives: ${k} is not a drive letter D-Z`); continue; }
         const dir = this.findPath(root);
         if (!dir || !this.dirs.has(dir)) { problems.push(`drives: folder '${v}' for ${letter}: not found`); continue; }
-        letters[letter] = this.dosView(dir);
+        roots.push([letter, dir]);
       }
     }
-    return { letters, problems };
+    return { roots, problems };
+  }
+
+  /**
+   * The DOS path of a project path ('games/tetris/TETRIS.EXE' -> 'C:\\GAMES\\TETRIS\\TETRIS.EXE'; '' -> 'C:\\'): on C: when
+   * every part is an 8.3 name, else on a pasm.json drive whose folder holds it; null if no drive sees it.
+   */
+  dosPathOf(path) {
+    for (const [letter, root] of this.driveRoots().roots) {
+      if (root && path !== root && !path.startsWith(root + '/')) continue;
+      const rest = path.slice(root.length).replace(/^\//, '');
+      const parts = rest ? rest.split('/') : [];
+      if (parts.every(isDosName)) return `${letter}:\\${parts.join('\\').toUpperCase()}`;
+    }
+    return null;
   }
 
   dosView(root) {

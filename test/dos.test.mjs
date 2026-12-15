@@ -9,11 +9,11 @@ const enc = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 const dec = (u) => String.fromCharCode(...u);
 
 /** Assembles and runs `src` (FASM/NASM-compatible syntax) until it exits. */
-function dos(src, { setup, budget = 2_000_000, cmdline, syntax } = {}) {
+function dos(src, { setup, budget = 2_000_000, cmdline, syntax, cwd, path } = {}) {
   const r = ok(src, syntax ? { syntax } : undefined);
   const m = new Machine();
   setup?.(m);
-  m.load(r.bytes, r.org, { cmdline });
+  m.load(r.bytes, r.org, { cmdline, cwd, path });
   const res = m.run(budget);
   const at = (name) => (m.loadSeg << 4) + r.symbols.get(name).v;
   const word = (name) => m.mem[at(name)] | (m.mem[at(name) + 1] << 8);
@@ -392,6 +392,50 @@ buf rb 80`);
     const psp = m.loadSeg << 4;
     assert.equal(m.mem[psp + 0x80], 13);
     assert.equal(dec(m.mem.slice(psp + 0x81, psp + 0x81 + 14)), ' input.txt /v\r');
+  });
+});
+
+describe('where a program starts', () => {
+  const inGames = (m) => { m.dos.drives.C.dirs.add('GAMES'); m.dos.drives.C.dirs.add('GAMES\\TETRIS'); m.dos.drives.C.put('GAMES\\TETRIS\\LEVEL.DAT', enc('L1')); };
+
+  it('starts in the given directory: files open by their bare name, 47h reports it', () => {
+    const { word, bytes } = dos(`org 100h
+  mov ax, 3D00h
+  mov dx, fname
+  int 21h
+  mov [handle], ax
+  mov ah, 47h
+  xor dl, dl
+  mov si, cwd
+  int 21h
+  mov ah, 19h
+  int 21h
+  mov [drive], al
+  ret
+fname db 'LEVEL.DAT', 0
+handle dw 0
+drive db 0FFh
+cwd: times 64 db 0`, { setup: inGames, cwd: 'C:\\GAMES\\TETRIS\\', path: 'C:\\GAMES\\TETRIS\\TETRIS.COM' });
+    assert.equal(word('handle'), 5, 'LEVEL.DAT opened (first free handle)');
+    assert.equal(dec(bytes('cwd', 12)), 'GAMES\\TETRIS');
+    assert.equal(bytes('drive', 1)[0], 2, 'drive C:');
+  });
+
+  it('puts the program\'s own path after the environment', () => {
+    const { m } = dos('org 100h\n  ret', { setup: inGames, path: 'C:\\GAMES\\TETRIS\\TETRIS.COM' });
+    const psp = m.loadSeg << 4;
+    const env = (m.mem[psp + 0x2c] | (m.mem[psp + 0x2d] << 8)) << 4;
+    const block = dec(m.mem.slice(env, env + 200));
+    const at = block.indexOf('\0\0') + 2;
+    assert.equal(m.mem[env + at] | (m.mem[env + at + 1] << 8), 1);
+    assert.equal(block.slice(at + 2, block.indexOf('\0', at + 2)), 'C:\\GAMES\\TETRIS\\TETRIS.COM');
+    assert.match(block, /^BLASTER=A220/, 'the variables are still there');
+  });
+
+  it('starts in C:\\ when the directory doesn\'t exist', () => {
+    const { m } = dos('org 100h\n  ret', { cwd: 'C:\\NOPE' });
+    assert.equal(m.dos.drive, 'C');
+    assert.equal(m.dos.cwd.C, '');
   });
 });
 

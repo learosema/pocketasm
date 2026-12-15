@@ -652,6 +652,24 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await setSource(page, 'print:\n  mov ah, 9\n  int 21h\n  ret\n');
     });
 
+    it('starts a program in its own folder: it opens files next to it by name (pasm.json run.cwd overrides)', async () => {
+      const src = 'org 100h\n  mov ax, 3D00h\n  mov dx, fname\n  int 21h\n  jc fail\n  mov bx, ax\n  mov ah, 3Fh\n  mov cx, 2\n  mov dx, buf\n  int 21h\n'
+        + '  mov ah, 9\n  mov dx, buf\n  int 21h\nfail:\n  ret\nfname db "LEVEL.DAT", 0\nbuf db "--$"\n';
+      await app(page, `(p) => { p.project.write('games/tetris/tetris.asm', ${JSON.stringify(src)}); p.project.write('games/tetris/LEVEL.DAT', 'L1');
+        p.project.write('games/LEVEL.DAT', 'L2'); p.project.setConfig({ main: 'games/tetris/tetris.asm' }); p.openFile('games/tetris/tetris.asm'); }`);
+      await page.waitForFunction(() => window.__pocketasm.result?.ok && window.__pocketasm.result.main === 'games/tetris/tetris.asm');
+      // (the previous run's "exited" can still be there right after Run: wait for the output)
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'L1', null, { timeout: 5000 });
+      await app(page, (p) => p.project.setConfig({ run: { cwd: 'Games' } }));
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'L2', null, { timeout: 5000 });
+      await app(page, (p) => p.project.setConfig({ run: { cwd: 'nope' } }));
+      await run(page);
+      await page.waitForFunction(() => /Current directory: folder “nope” not found/.test(document.querySelector('#status').textContent));
+      await app(page, (p) => { p.project.setConfig({ main: 'main.asm', run: { cwd: '' } }); p.openFile('main.asm'); p.project.remove('games'); });
+    });
+
     it('creates, renames and deletes files in the explorer', async () => {
       page.once('dialog', (d) => d.accept('notes.txt'));
       await page.click('#ex-newfile');

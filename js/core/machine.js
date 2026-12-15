@@ -123,14 +123,18 @@ export class Machine {
   /**
    * Load a program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org.
    * exe: an .exe (MZ) file, loaded like DOS does (PSP at 1000:0000, the image at 1010:0000, relocated).
+   * cwd: the current drive and directory the program starts in (e.g. 'C:\\GAMES'; default C:\\, also when it doesn't exist).
+   * path: the program's own full path, which DOS puts after the environment (programs look for their files next to it).
    */
-  load(bytes, org, { cmdline = '', exe = false } = {}) {
+  load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '' } = {}) {
     this.output = '';
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
     new Uint8Array(this.x.memory.buffer, this.x.pa_load_buf(), bytes.length).set(bytes);
     if (exe) { if (!this.x.pa_load_exe(bytes.length)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
     else if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
     this.dos.reset(this.loadSeg);
+    if (cwd) this.dos.chdir(cwd);
+    if ((org === 0x100 || exe) && path) this.setProgramPath(path);
     if (org === 0x100 || exe) {
       // command line in the PSP: length at 80h, the text (starting with a space) from 81h, ended by CR
       const psp = this.loadSeg << 4;
@@ -139,6 +143,19 @@ export class Machine {
       for (let i = 0; i < text.length; i++) this.mem[psp + 0x81 + i] = text.charCodeAt(i) & 0xff;
       this.mem[psp + 0x81 + text.length] = 0x0d;
     }
+  }
+
+  /** Writes the program's path after the environment variables (the environment block: vars, 0, word 1, path, 0). */
+  setProgramPath(path) {
+    const mem = this.mem, psp = this.loadSeg << 4;
+    const env = (mem[psp + 0x2c] | (mem[psp + 0x2d] << 8)) << 4;
+    let i = env;
+    while (i < env + 0x400 && !(mem[i] === 0 && mem[i + 1] === 0)) i++;
+    i += 2;
+    mem[i] = 1; mem[i + 1] = 0;
+    const text = path.toUpperCase().slice(0, 127);
+    for (let k = 0; k < text.length; k++) mem[i + 2 + k] = text.charCodeAt(k) & 0xff;
+    mem[i + 2 + text.length] = 0;
   }
 
   /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */

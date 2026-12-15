@@ -120,6 +120,8 @@ Unlisted functions return CF = 1, AX = 1 (invalid function).
 Drive **C:** is the [project](projects.md) (in the browser, or a folder of your device); `pasm.json` can make folders of
 the project more drives (`"drives": { "D": "assets" }`). What a program writes is saved in the project. Names are DOS **8.3** names
 (`NAME.EXT`, up to 8 + 3 characters); paths use `\`, like `C:\GAMES\SCORES.DAT`. Each drive has a current directory.
+A program starts in **its own folder** (for `games/tetris/tetris.asm`: `C:\GAMES\TETRIS`), so it opens the files next to
+it by their bare names; `pasm.json` `run.cwd` sets another folder.
 The devices `CON` (console), `NUL`, `PRN` and `AUX` can be opened by name. Handles 0–4 are open at start: standard input,
 output, error, AUX and PRN. Up to 20 handles can be open.
 
@@ -172,7 +174,9 @@ Standard input (handle 0, and functions 01h, 06h, 07h, 08h, 0Ah, 0Bh) comes from
 
 A `.COM` program's PSP (at `CS:0`, 256 bytes) holds `INT 20h` at offset 0, the environment segment at 2Ch, and the
 command line at 80h: the length, then the text (starting with a space) and a CR. The **Command line** in **⚙ Settings**
-(`pasm.json` `run.args`) fills it. The environment contains `BLASTER=A220 I7 D1 T3` and `COMSPEC=C:\COMMAND.COM`.
+(`pasm.json` `run.args`) fills it. The environment contains `BLASTER=A220 I7 D1 T3` and `COMSPEC=C:\COMMAND.COM`,
+followed (after the empty string and the word 1) by the program's own path, e.g. `C:\GAMES\TETRIS\TETRIS.COM`: the
+`.COM`/`.EXE` file itself, the `output` file, or the source file's name with `.COM`/`.EXE`.
 
 ## BIOS data area
 

@@ -84,7 +84,7 @@ when you edit it.
 {
   "main": "game.asm",
   "syntax": "nasm",
-  "run": { "args": "/v LEVEL1.DAT", "stdin": "INPUT.TXT" },
+  "run": { "args": "/v LEVEL1.DAT", "stdin": "INPUT.TXT", "cwd": "games" },
   "output": "GAME.COM",
   "drives": { "D": "assets" },
   "files": { "big.asm": { "format": "mz" } },
@@ -98,6 +98,7 @@ when you edit it.
 | `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use that syntax) |
 | `run.args` | the command line for the program |
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |
+| `run.cwd` | the folder the program starts in (its current directory); without it, the program's own folder |
 | `output` | a file name: **Run** also writes the assembled program into the project (e.g. `GAME.COM`, to run it from DOS later or keep it in git) |
 | `files` | settings per file: `"format": "mz"` makes a NASM file an `.exe` ([EXE files](assembler.md#exe-files-mz)); FASM says `format MZ` in the source |
 | `gamepad` | keys for a game controller's buttons (`up` `down` `left` `right` `a` `b` `x` `y` `l` `r` `select` `start`), as key codes like `"Space"`, `"KeyZ"`, `"ControlLeft"`, `"ArrowUp"`, or `"none"`; only the changes from the [default](getting-started.md) |
