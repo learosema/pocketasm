@@ -141,6 +141,16 @@ code { font-family: var(--mono); }
 #regs { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 2px 8px; }
 #regs span { white-space: nowrap; } #regs b { color: var(--dim); font-weight: normal; } #regs .chg { color: var(--warn); }
 #flags span { margin-right: 8px; color: var(--dim); } #flags .on { color: var(--ok); font-weight: bold; }
+/* the FPU (once the program used it): ST0-ST7, then the status and control words */
+#fpu-h, #fpu { grid-column: 1 / -1; }
+#fpu { font-family: var(--mono); }
+#fpu .fst { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); grid-auto-flow: column; column-gap: 12px; }
+.fpu-h { font: 600 11px var(--ui-font); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 6px 0 2px; }
+#fpu .fst span, #fpu .fsw span { white-space: nowrap; }
+#fpu b { color: var(--dim); font-weight: normal; }
+#fpu .empty { color: var(--dim); } #fpu .chg { color: var(--warn); }
+#fpu .fsw span { margin-right: 8px; color: var(--dim); } #fpu .fsw .on { color: var(--ok); font-weight: bold; }
+#fpu .fsw .val { color: inherit; }
 .memctl { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 .memctl label { font: 12px var(--mono); color: var(--dim); }
 .memctl input { width: 110px; min-height: 28px; padding: 2px 6px; font: 12px var(--mono); }
@@ -203,6 +213,7 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   #debugview { gap: 2px; }
   #debugview .dbg { display: flex; flex-direction: column; gap: 2px; }
   #debugview #regs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #debugview #fpu .fst { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }
   #debugview .memctl label:last-child, #debugview .memctl label { font-size: 0; }
   #debugview .memctl input { font-size: 12px; width: 100%; }
   #debugview .memctl label:last-child { display: none; }

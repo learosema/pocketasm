@@ -241,6 +241,15 @@ export class Machine {
       textScreen: v[8] & 0xffff, textCursor: v[9] & 0xffff, buttons: v[10], masks: Array.from(v.subarray(11, 43), (w) => w & 0xffff) };
   }
 
+  /**
+   * The FPU: { used (an FPU instruction ran since the load), st: [ST0..ST7 values], empty: [8 booleans], sw, cw, tw }.
+   */
+  get fpu() {
+    const v = new Float64Array(this.x.memory.buffer, this.x.pa_fpu_state(), 12);
+    const sw = v[8], tw = v[10], top = (sw >> 11) & 7;
+    return { used: !!v[11], st: Array.from(v.subarray(0, 8)), empty: Array.from({ length: 8 }, (_, i) => ((tw >> (((top + i) & 7) * 2)) & 3) === 3), sw, cw: v[9], tw };
+  }
+
   /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */
   key(code, key, down) { this.x.pa_key(keyToScancode(code), keyToAscii(key), down ? 1 : 0); }
   /** Key event with a scan code and ASCII value (used by the worker). */

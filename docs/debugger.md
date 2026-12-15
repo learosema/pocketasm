@@ -33,6 +33,9 @@ land in the BIOS. A step on `hlt` waits for the next interrupt.
 - **Registers:** `eax` … `edi`, `eip` and the segment registers in hex; values that changed since the last stop are
   highlighted.
 - **Flags:** O D I T S Z A P C (1 = set) and the whole FLAGS register.
+- **FPU** (once the program has used it): `st0` … `st7` (empty registers say so; changed values are highlighted;
+  hover one to see its 80-bit form), the status word's TOP, C3–C0 and exception flags (IE ZE OE UE PE SF), and the
+  rounding mode from the control word.
 - **Stack:** the words at `SS:SP` and above (`>` marks the top).
 - **Memory:** 128 bytes in hex and ASCII. Type an address: `cs:100`, `ds:0`, `a000:0`, `es:di`, `1234:5678`, or a
   register like `si` (with DS). It starts at the program's entry point. The bytes of the current instruction are

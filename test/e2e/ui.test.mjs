@@ -587,6 +587,28 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('debugger: an FPU section appears once the program used the FPU (ST0-ST7, status, rounding); changed values are marked', async () => {
+    const page = await openApp(browser, server.url, { width: 1280, height: 800 });
+    await setSource(page, 'org 100h\n  nop\n  fld qword [r]\n  fld1\n  ret\nr dq 2.5\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await page.click('[data-view="debug"]');
+    const step = async (ip) => { await page.evaluate(() => window.__pocketasm.stepInto()); await page.waitForFunction((x) => window.__pocketasm.machine.cpu.ip === x, ip); };
+    await step(0x101);
+    assert.ok(await page.locator('#fpu').isHidden(), 'no FPU section before the program uses it');
+    await step(0x105);
+    await page.waitForFunction(() => !document.querySelector('#fpu').hidden);
+    assert.match(await page.textContent('#fpu'), /st0 2\.5/);
+    assert.match(await page.textContent('#fpu'), /st1 empty/);
+    await step(0x107);
+    await page.waitForFunction(() => /st0 1/.test(document.querySelector('#fpu').textContent));
+    assert.match(await page.textContent('#fpu'), /st1 2\.5/);
+    assert.match(await page.textContent('#fpu'), /top 6/);
+    assert.match(await page.textContent('#fpu'), /round: nearest/);
+    assert.equal(await page.locator('#fpu .chg').count(), 2, 'st0 and st1 changed');
+    assert.equal(await page.getAttribute('#fpu .fst span:first-child', 'title'), 'as 80 bits: 3FFF 8000000000000000');
+    await page.context().close();
+  });
+
   it('fits a 360 px phone without sideways scrolling (header with the project menu and icon buttons)', async () => {
     const page = await openApp(browser, server.url, { width: 360, height: 760 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);

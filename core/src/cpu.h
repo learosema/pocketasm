@@ -33,6 +33,7 @@ public:
   uint16_t fcw = 0x037f, fsw = 0, ftw = 0xffff, fop = 0;
   uint32_t fip = 0, fdp = 0;
   uint32_t ipStart = 0; // the current instruction's IP (its first prefix)
+  uint8_t fpuUsed = 0;  // an FPU instruction ran since the reset (the debugger shows the FPU then)
   void fpuReset();
 
   uint8_t *mem = nullptr;
