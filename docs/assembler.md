@@ -19,7 +19,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | Directive | NASM | FASM | Meaning |
 |-----------|------|------|---------|
 | `org` | `org 100h` | `org 100h` | address of the first byte |
-| `bits` `use16` | `bits 16` | `use16` | 16-bit code (the only mode) |
+| `bits` `use16` `use32` | `bits 16`, `bits 32` | `use16`, `use32` | 16-bit code (the default), or 32-bit code for protected mode: 32-bit operands and addresses by default, `66h`/`67h` select 16 bits |
 | `db` `dw` `dd` | `db 1, 'text', 0` | same | define bytes, words, doublewords (strings in `'…'` or `"…"`) |
 | `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes) and ten-byte values (FPU) |
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
@@ -166,5 +166,5 @@ comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Not supported
 
-SSE, 32-bit code (`bits 32` / `use32`), FASM's conditional assembly (`if`),
+SSE, FASM's conditional assembly (`if`),
 `repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

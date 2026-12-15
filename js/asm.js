@@ -4,7 +4,8 @@
 // local (.name) and anonymous (@@, @b, @f) labels, 16- and 32-bit addressing modes,
 // the 8086/186 instruction set and the commonly used 386 additions, the x87 FPU (dq/dt, float constants).
 // MMX, cpuid/xadd/cmpxchg/cmpxchg8b.
-// Not supported: SSE, protected-mode instructions, use32, include, if/repeat.
+// use32 / bits 32 (32-bit code).
+// Not supported: SSE, protected-mode instructions, include, if/repeat.
 
 import { translateNasm } from './nasm.js';
 import { UNI_TO_CP437 } from './cp437.js';
@@ -209,14 +210,19 @@ function evalExpr(text, ctx) {
 /* ------------------------------------------------------------------ encoder helpers */
 
 let fasmPrefixOrder = false;
+let code32 = false; // use32 / bits 32: 32-bit operands and addresses by default (66h/67h select 16 bits)
 
 class Enc {
-  constructor() { this.seg = -1; this.a32 = false; this.o32 = false; this.body = []; }
+  constructor() { this.seg = -1; this.a32 = false; this.o32 = false; this.o16 = false; this.mem = false; this.body = []; }
+  /** The operand size: 2 or 4 (1: no prefix either way). */
+  size(s) { if (s === 4) this.o32 = true; else if (s === 2) this.o16 = true; }
   bytes() {
     const out = [];
     if (this.seg >= 0) out.push(SEG_PREFIX[this.seg]);
-    if (fasmPrefixOrder) { if (this.a32) out.push(0x67); if (this.o32) out.push(0x66); } // FASM: 67 66
-    else { if (this.o32) out.push(0x66); if (this.a32) out.push(0x67); } // NASM: 66 67
+    // 66h: an operand size other than the code's; 67h: the same for the address size (only with a memory operand)
+    const p66 = code32 ? this.o16 : this.o32, p67 = code32 ? this.mem && !this.a32 : this.a32;
+    if (fasmPrefixOrder) { if (p67) out.push(0x67); if (p66) out.push(0x66); } // FASM: 67 66
+    else { if (p66) out.push(0x66); if (p67) out.push(0x67); } // NASM: 66 67
     return out.concat(this.body);
   }
 }
@@ -341,6 +347,10 @@ export function floatBytes(text, size, tiesAway = false) {
 const FLOAT_RE = /^[+-]?(?:\d[\d_]*\.[\d_]*|\.\d[\d_]*|\d[\d_]*)(?:e[+-]?\d+)?$/i;
 const isFloat = (s) => FLOAT_RE.test(s) && /[.e]/i.test(s) && !/^[+-]?\d[\d_]*e\d+h$/i.test(s);
 
+// instructions with a fixed operand size (the others use the code's default: pushf, pusha, iret …)
+const SIZED16 = new Set(['cbw', 'cwd', 'iretw', 'movsw', 'cmpsw', 'stosw', 'lodsw', 'scasw', 'insw', 'outsw']);
+const SIZED32 = new Set(['cwde', 'cdq', 'pushfd', 'popfd', 'pushad', 'popad', 'iretd', 'movsd', 'cmpsd', 'stosd', 'lodsd', 'scasd', 'insd', 'outsd']);
+
 const STRING_OPS = { movs: [0xa4, 0xa5], cmps: [0xa6, 0xa7], stos: [0xaa, 0xab], lods: [0xac, 0xad], scas: [0xae, 0xaf], ins: [0x6c, 0x6d], outs: [0x6e, 0x6f] };
 
 const OTHER_MNEMONICS = [
@@ -421,6 +431,7 @@ class Assembler {
       this.pending = new Map();
       this.pc = 0;
       this.org = null;
+      code32 = false;
       // MZ (.exe): segments (linear base in the image, paragraph aligned), relocations, entry, stack, heap
       this.mz = this.format === 'mz' ? { entry: null, stack: null, heap: null } : null;
       this.prevSegs = this.segs || []; // forward references (`seg label` further down) use the previous pass's layout
@@ -856,8 +867,9 @@ class Assembler {
         if (!this.mz) return false;
         this.mzDirective(ln, word, rest);
         return true;
-      case 'use16': case 'bits': case 'cpu': case 'public': case 'align_ignored': return true;
-      case 'use32': return err('32-bit code segments are not supported (use16 only)');
+      case 'use16': code32 = false; return true;
+      case 'use32': code32 = true; return true;
+      case 'bits': case 'cpu': case 'public': case 'align_ignored': return true;
       case 'include': return err("include needs a file name in quotes: include 'file.inc'");
       case 'label': {
         const name = rest.trim().split(/\s+/)[0];
@@ -1046,7 +1058,7 @@ class Assembler {
     const mem = { ...base, k: 'm', size, seg, disp, a32: false, base: null, index: null, scale: 1 };
     if (!regs.length) {
       // FASM: an absolute address that does not fit into 16 bits selects 32-bit addressing
-      if (!this.nasm && !disp.undef && (disp.v > 0xffff || disp.v < -0x8000)) mem.a32 = true;
+      if (code32 || (!this.nasm && !disp.undef && (disp.v > 0xffff || disp.v < -0x8000))) mem.a32 = true;
       return mem;
     }
     const is32 = regs.some((r) => r.reg.size === 4);
@@ -1124,6 +1136,7 @@ class Assembler {
     if (o.k !== 'm') err('invalid operand');
     const r = this.modrmMem(regf, o);
     e.body.push(...r.bytes);
+    e.mem = true;
     if (r.a32) e.a32 = true;
     if (o.seg >= 0 && o.seg !== r.defSeg) e.seg = o.seg;
   }
@@ -1257,7 +1270,13 @@ class Assembler {
   /* -------------------------------------------------------------- instructions */
 
   instruction(mn, rest) {
-    if (SIMPLE[mn]) { if (rest.trim()) err(`'${mn}' takes no operands`); return SIMPLE[mn].slice(); }
+    if (SIMPLE[mn]) {
+      if (rest.trim()) err(`'${mn}' takes no operands`);
+      // in 32-bit code the 32-bit forms lose their 66h and the 16-bit ones get it
+      if (code32 && SIZED32.has(mn)) return SIMPLE[mn].slice(1);
+      if (code32 && SIZED16.has(mn)) return [0x66, ...SIMPLE[mn]];
+      return SIMPLE[mn].slice();
+    }
     if (FPU_MNEMONICS.includes(mn)) return this.encFpu(mn, rest);
     if (MMX_MNEMONICS.includes(mn)) return this.encMmx(mn, rest);
     if (mn === 'cmpxchg8b') {
@@ -1290,7 +1309,7 @@ class Assembler {
     if (mn.startsWith('cmov') && CC[mn.slice(4)] !== undefined) {
       this.want(ops, 2, mn);
       const e = new Enc(); const s = this.size2(ops[0], ops[1]); if (s === 1) err('invalid operand size');
-      if (s === 4) e.o32 = true;
+      e.size(s);
       e.body.push(0x0f, 0x40 + CC[mn.slice(4)]); this.rm(e, ops[0].n, ops[1]); return e.bytes();
     }
 
@@ -1303,7 +1322,7 @@ class Assembler {
         let [a, b] = ops;
         const s = this.size2(a, b);
         if (s !== 1 && b.k === 'r' && b.n === 0 && a.k === 'r') [a, b] = [b, a];
-        const e = new Enc(); if (s === 4) e.o32 = true;
+        const e = new Enc(); e.size(s);
         if (s !== 1 && a.k === 'r' && a.n === 0 && b.k === 'r') { e.body.push(0x90 + b.n); return e.bytes(); }
         if (a.k === 'm' && b.k === 'r') e.body.push(s === 1 ? 0x86 : 0x87), this.rm(e, b.n, a);
         else if (b.k === 'm' && a.k === 'r') e.body.push(s === 1 ? 0x86 : 0x87), this.rm(e, a.n, b);
@@ -1314,13 +1333,13 @@ class Assembler {
       case 'lea': {
         this.want(ops, 2, mn);
         if (ops[0].k !== 'r' || ops[0].size === 1 || ops[1].k !== 'm') err('invalid operands for lea');
-        const e = new Enc(); if (ops[0].size === 4) e.o32 = true;
+        const e = new Enc(); e.size(ops[0].size);
         e.body.push(0x8d); this.rm(e, ops[0].n, ops[1]); return e.bytes();
       }
       case 'les': case 'lds': case 'lss': case 'lfs': case 'lgs': {
         this.want(ops, 2, mn);
         if (ops[0].k !== 'r' || ops[0].size === 1 || ops[1].k !== 'm') err(`invalid operands for ${mn}`);
-        const e = new Enc(); if (ops[0].size === 4) e.o32 = true;
+        const e = new Enc(); e.size(ops[0].size);
         e.body.push(...{ les: [0xc4], lds: [0xc5], lss: [0x0f, 0xb2], lfs: [0x0f, 0xb4], lgs: [0x0f, 0xb5] }[mn]);
         this.rm(e, ops[0].n, ops[1]); return e.bytes();
       }
@@ -1329,7 +1348,7 @@ class Assembler {
         const o = ops[0];
         if (!this.isMR(o)) err(`invalid operand for ${mn}`);
         const s = o.size; if (!s) err('operand size not specified');
-        const e = new Enc(); if (s === 4) e.o32 = true;
+        const e = new Enc(); e.size(s);
         const ext = mn === 'inc' ? 0 : 1;
         if (o.k === 'r' && s !== 1) e.body.push((mn === 'inc' ? 0x40 : 0x48) + o.n);
         else { e.body.push(s === 1 ? 0xfe : 0xff); this.rm(e, ext, o); }
@@ -1353,7 +1372,7 @@ class Assembler {
         this.want(ops, 2, mn);
         const [a, p] = ops;
         if (a.k !== 'r' || a.n !== 0) err('in needs al, ax or eax as destination');
-        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        const e = new Enc(); e.size(a.size);
         if (p.k === 'r') { if (p.name !== 'dx') err('port must be dx or an immediate'); e.body.push(a.size === 1 ? 0xec : 0xed); }
         else e.body.push(a.size === 1 ? 0xe4 : 0xe5, ...this.imm(p, 1));
         return e.bytes();
@@ -1362,7 +1381,7 @@ class Assembler {
         this.want(ops, 2, mn);
         const [p, a] = ops;
         if (a.k !== 'r' || a.n !== 0) err('out needs al, ax or eax as source');
-        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        const e = new Enc(); e.size(a.size);
         if (p.k === 'r') { if (p.name !== 'dx') err('port must be dx or an immediate'); e.body.push(a.size === 1 ? 0xee : 0xef); }
         else e.body.push(a.size === 1 ? 0xe6 : 0xe7, ...this.imm(p, 1));
         return e.bytes();
@@ -1374,7 +1393,9 @@ class Assembler {
         if (t.k !== 'i') err('branch target expected');
         const rel = t.val - (pc + 2);
         if (!t.undef && (rel < -128 || rel > 127)) err('relative jump out of range');
-        return (mn === 'jecxz' ? [0x67] : []).concat([opc, (mn === 'jecxz' ? t.val - (pc + 3) : rel) & 0xff]);
+        // jcxz/jecxz: the counter's size is the address size (67h selects the other one)
+        const prefixed = mn === (code32 ? 'jcxz' : 'jecxz');
+        return (prefixed ? [0x67] : []).concat([opc, (prefixed ? t.val - (pc + 3) : rel) & 0xff]);
       }
       case 'enter': {
         this.want(ops, 2, mn);
@@ -1391,7 +1412,7 @@ class Assembler {
         const s = b.size;
         if (!s) err('source operand size not specified');
         if (s >= a.size) err('source must be smaller than destination');
-        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        const e = new Enc(); e.size(a.size);
         e.body.push(0x0f, (mn === 'movzx' ? 0xb6 : 0xbe) + (s === 2 ? 1 : 0));
         this.rm(e, a.n, b); return e.bytes();
       }
@@ -1399,7 +1420,7 @@ class Assembler {
         this.want(ops, 3, mn);
         const [a, b, c] = ops;
         if (!this.isMR(a) || b.k !== 'r' || b.size === 1) err(`invalid operands for ${mn}`);
-        const e = new Enc(); if (b.size === 4) e.o32 = true;
+        const e = new Enc(); e.size(b.size);
         const base = mn === 'shld' ? 0xa4 : 0xac;
         if (c.k === 'r') { if (c.name !== 'cl') err('shift count must be cl or an immediate'); e.body.push(0x0f, base + 1); this.rm(e, b.n, a); }
         else { e.body.push(0x0f, base); this.rm(e, b.n, a); e.body.push(...this.imm(c, 1)); }
@@ -1412,11 +1433,11 @@ class Assembler {
         const e = new Enc();
         if (b.k === 'r') {
           if (b.size === 1) err('invalid operand size');
-          if (b.size === 4) e.o32 = true;
+          e.size(b.size);
           e.body.push(0x0f, [0xa3, 0xab, 0xb3, 0xbb][idx]); this.rm(e, b.n, a);
         } else {
           const s = a.size; if (!s || s === 1) err('operand size not specified');
-          if (s === 4) e.o32 = true;
+          e.size(s);
           e.body.push(0x0f, 0xba); this.rm(e, 4 + idx, a); e.body.push(...this.imm(b, 1));
         }
         return e.bytes();
@@ -1425,7 +1446,7 @@ class Assembler {
         this.want(ops, 2, mn);
         const [a, b] = ops;
         if (a.k !== 'r' || a.size === 1 || !this.isMR(b)) err(`invalid operands for ${mn}`);
-        const e = new Enc(); if (a.size === 4) e.o32 = true;
+        const e = new Enc(); e.size(a.size);
         e.body.push(0x0f, mn === 'bsf' ? 0xbc : 0xbd); this.rm(e, a.n, b); return e.bytes();
       }
       case 'xadd': case 'cmpxchg': {
@@ -1433,7 +1454,7 @@ class Assembler {
         const [a, b] = ops;
         if (!this.isMR(a) || b.k !== 'r') err(`invalid operands for ${mn}`);
         const s = this.size2(a, b);
-        const e = new Enc(); if (s === 4) e.o32 = true;
+        const e = new Enc(); e.size(s);
         e.body.push(0x0f, (mn === 'xadd' ? 0xc0 : 0xb0) + (s === 1 ? 0 : 1));
         this.rm(e, b.n, a);
         return e.bytes();
@@ -1441,7 +1462,7 @@ class Assembler {
       case 'bswap': {
         this.want(ops, 1, mn);
         if (ops[0].k !== 'r' || ops[0].size !== 4) err('bswap needs a 32-bit register');
-        return [0x66, 0x0f, 0xc8 + ops[0].n];
+        return code32 ? [0x0f, 0xc8 + ops[0].n] : [0x66, 0x0f, 0xc8 + ops[0].n];
       }
       default:
         return err(`unknown instruction '${mn}'`);
@@ -1454,7 +1475,7 @@ class Assembler {
     if (!this.isMR(a)) err(`invalid destination for ${mn}`);
     const s = this.size2(a, b);
     const base = idx * 8;
-    const e = new Enc(); if (s === 4) e.o32 = true;
+    const e = new Enc(); e.size(s);
     if (b.k === 'i') {
       this.imm(b, s); // range check
       if (s === 1) {
@@ -1480,7 +1501,7 @@ class Assembler {
     if (!this.isMR(a)) err(`invalid operand for ${mn}`);
     const s = a.size;
     if (!s) err('operand size not specified');
-    const e = new Enc(); if (s === 4) e.o32 = true;
+    const e = new Enc(); e.size(s);
     if (c.k === 'r') {
       if (c.name !== 'cl') err('shift count must be cl or an immediate');
       e.body.push(s === 1 ? 0xd2 : 0xd3); this.rm(e, idx, a);
@@ -1497,7 +1518,7 @@ class Assembler {
     const o = ops[0];
     if (!this.isMR(o)) err(`invalid operand for ${mn}`);
     if (!o.size) err('operand size not specified');
-    const e = new Enc(); if (o.size === 4) e.o32 = true;
+    const e = new Enc(); e.size(o.size);
     e.body.push(o.size === 1 ? 0xf6 : 0xf7); this.rm(e, idx, o);
     return e.bytes();
   }
@@ -1511,7 +1532,7 @@ class Assembler {
     else err("'imul' needs 1 to 3 operands");
     if (dst.k !== 'r' || dst.size === 1 || !this.isMR(src)) err('invalid operands for imul');
     if (src.size && src.size !== dst.size) err('operand sizes do not match');
-    if (dst.size === 4) e.o32 = true;
+    e.size(dst.size);
     if (!imm) { e.body.push(0x0f, 0xaf); this.rm(e, dst.n, src); return e.bytes(); }
     this.imm(imm, dst.size);
     if (!imm.undef && !imm.reloc && fits8(imm.val, dst.size)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
@@ -1525,7 +1546,7 @@ class Assembler {
     if (a.k === 'r' && b.k === 'm') [a, b] = [b, a];
     if (!this.isMR(a)) err('invalid operands for test');
     const s = this.size2(a, b);
-    const e = new Enc(); if (s === 4) e.o32 = true;
+    const e = new Enc(); e.size(s);
     if (b.k === 'i') {
       this.imm(b, s);
       if (a.k === 'r' && a.n === 0) e.body.push(s === 1 ? 0xa8 : 0xa9, ...le(b.val, s));
@@ -1548,7 +1569,7 @@ class Assembler {
     if (b.k === 's') {
       if (!this.isMR(a)) err('invalid operands for mov');
       if (a.k === 'r' && a.size === 1) err('invalid operand size');
-      if (a.k === 'r' && a.size === 4) e.o32 = true;
+      if (a.k === 'r') e.size(a.size);
       e.body.push(0x8c); this.rm(e, b.n, a); return e.bytes();
     }
     if (!this.isMR(a)) err('invalid destination for mov');
@@ -1556,23 +1577,23 @@ class Assembler {
       const s = a.size;
       if (!s) err('operand size not specified');
       this.imm(b, s);
-      if (s === 4) e.o32 = true;
+      e.size(s);
       if (a.k === 'r') e.body.push((s === 1 ? 0xb0 : 0xb8) + a.n, ...le(b.val, s));
       else { e.body.push(s === 1 ? 0xc6 : 0xc7); this.rm(e, 0, a); e.body.push(...le(b.val, s)); }
       return e.bytes();
     }
     const s = this.size2(a, b);
-    if (s === 4) e.o32 = true;
+    e.size(s);
     const direct = (m) => m.k === 'm' && !m.a32 && m.rm16 === undefined;
     const direct32 = (m) => m.k === 'm' && m.a32 && m.base === null && m.index === null;
     if (a.k === 'r' && a.n === 0 && (direct(b) || direct32(b))) {
       if (b.seg >= 0 && b.seg !== 3) e.seg = b.seg;
-      if (b.a32) e.a32 = true;
+      e.mem = true; if (b.a32) e.a32 = true;
       e.body.push(s === 1 ? 0xa0 : 0xa1, ...le(b.disp.v, b.a32 ? 4 : 2)); return e.bytes();
     }
     if (b.k === 'r' && b.n === 0 && (direct(a) || direct32(a))) {
       if (a.seg >= 0 && a.seg !== 3) e.seg = a.seg;
-      if (a.a32) e.a32 = true;
+      e.mem = true; if (a.a32) e.a32 = true;
       e.body.push(s === 1 ? 0xa2 : 0xa3, ...le(a.disp.v, a.a32 ? 4 : 2)); return e.bytes();
     }
     if (b.k === 'r') { e.body.push(s === 1 ? 0x88 : 0x89); this.rm(e, b.n, a); }
@@ -1588,7 +1609,7 @@ class Assembler {
     const e = new Enc();
     if (o.k === 'r') {
       if (o.size === 1) err('invalid operand size');
-      if (o.size === 4) e.o32 = true;
+      e.size(o.size);
       e.body.push((push ? 0x50 : 0x58) + o.n); return e.bytes();
     }
     if (o.k === 's') {
@@ -1598,8 +1619,8 @@ class Assembler {
     }
     if (o.k === 'i') {
       if (!push) err('cannot pop an immediate');
-      const s = o.size === 4 ? 4 : 2;
-      if (s === 4) e.o32 = true;
+      const s = o.size === 4 || (code32 && o.size !== 2) ? 4 : 2;
+      e.size(s);
       this.imm(o, s);
       if (!o.undef && !o.reloc && fits8(o.val, s) && (this.nasm || !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
       e.body.push(0x68, ...le(o.val, s)); return e.bytes();
@@ -1607,7 +1628,7 @@ class Assembler {
     if (o.k === 'm') {
       if (!o.size) err('operand size not specified');
       if (o.size === 1) err('invalid operand size');
-      if (o.size === 4) e.o32 = true;
+      e.size(o.size);
       e.body.push(push ? 0xff : 0x8f); this.rm(e, push ? 6 : 0, o); return e.bytes();
     }
     return err(`invalid operand for ${mn}`);
@@ -1622,6 +1643,7 @@ class Assembler {
       if (t.short && !t.undef && !fits) err('relative jump out of range');
       if (fits || t.short) return [shortOp, rel & 0xff];
     }
+    if (code32) return [...nearOp, ...le(t.val - (pc + nearOp.length + 4), 4)];
     const rel = (t.val - (pc + nearOp.length + 2)) & 0xffff;
     return [...nearOp, rel & 0xff, rel >> 8];
   }
@@ -1633,18 +1655,19 @@ class Assembler {
     if (o.k === 'f') {
       if (o.off.reloc) err('the offset of a far jump cannot be a segment value');
       if (o.seg.reloc) { if (o.seg.reloc !== 1) err('invalid segment value'); this.wantReloc = true; }
-      return [isJmp ? 0xea : 0x9a, ...le(o.off.v, 2), ...le(o.seg.v, 2)];
+      return [isJmp ? 0xea : 0x9a, ...le(o.off.v, code32 ? 4 : 2), ...le(o.seg.v, 2)];
     }
     if (o.k === 'i') return this.branch(o, 0xeb, [isJmp ? 0xe9 : 0xe8], isJmp);
     if (o.k === 's') err('invalid operand');
     const e = new Enc();
-    const far = o.far || (o.k === 'm' && o.size === 4 && !o.near);
+    const far = o.far || (o.k === 'm' && o.size === 4 && !o.near && !code32);
     if (far) {
       if (o.k !== 'm') err('a far jump or call needs a memory operand');
+      if (code32 && o.size === 4) e.size(2); // a dword far pointer is 16:16 (66h); without a size: 16:32
       e.body.push(0xff); this.rm(e, isJmp ? 5 : 3, o);
     } else {
       if (o.k === 'r' && o.size === 1) err('invalid operand size');
-      if (o.k === 'r' && o.size === 4) e.o32 = true;
+      e.size(o.size);
       e.body.push(0xff); this.rm(e, isJmp ? 4 : 2, o);
     }
     return e.bytes();
@@ -1662,7 +1685,7 @@ class Assembler {
     if (mn === 'ins' || mn === 'outs') size = size || 0;
     if (!size) err(`operand size not specified for '${mn}' (use ${mn}b / ${mn}w)`);
     const e = new Enc();
-    if (size === 4) e.o32 = true;
+    e.size(size);
     if (srcSeg >= 0 && srcSeg !== 3 && mn !== 'stos' && mn !== 'scas' && mn !== 'ins') e.seg = srcSeg;
     e.body.push(size === 1 ? byteOp : wordOp);
     return e.bytes();

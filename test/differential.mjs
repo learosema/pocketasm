@@ -65,10 +65,11 @@ export function compareJumps(tool, jumpLines) {
   const out = { total: 0, diffs: [] };
   for (const l of jumpLines) for (const gap of [0, 3, 130, 300]) {
     const rs = `${tool.header[0]}\norg 0x100\n${tool.toRef(l)}\n${gap ? `times ${gap} db 0x90\n` : ''}target: db 0\n`;
-    const ms = `org 0x100\n${l}\n${gap ? `db ${gap} dup (0x90)\n` : ''}target: db 0\n`;
+    const mode = tool.mineHeader.filter((h) => /^(bits|use)/.test(h)).join('\n');
+    const ms = `${mode}\norg 0x100\n${l}\n${gap ? `db ${gap} dup (0x90)\n` : ''}target: db 0\n`;
     const nb = tool.build(rs);
     if (!nb) continue;
-    const r = assemble(ms);
+    const r = assemble(ms, tool.syntax ? { syntax: tool.syntax } : undefined);
     const mb = [...r.bytes];
     out.total++;
     if (r.errors.length || nb.length !== mb.length || nb.some((b, j) => b !== mb[j]))

@@ -29,25 +29,29 @@ const hex = (v) => '0x' + v.toString(16);
 const signed = (v, bits) => (v >= 2 ** (bits - 1) ? v - 2 ** bits : v);
 const sx = (v) => (v < 0 ? '-' + hex(-v) : '+' + hex(v)); // +0x5 / -0x1
 
-export function disasm(read, ip = 0) {
+export function disasm(read, ip = 0, { bits = 16 } = {}) {
+  const code32 = bits === 32;
   let i = 0;
   const b = () => read(i++) & 0xff;
   const w = () => { const lo = b(); return lo | (b() << 8); };
   const d = () => { const lo = w(); return (lo + w() * 0x10000) >>> 0; };
-  let seg = null, o32 = false, a32 = false, rep = null, lock = false;
+  let seg = null, o32 = code32, a32 = code32, rep = null, lock = false; // 66h/67h select the other size
   const prefixes = [];
   let op;
   for (;;) {
     op = b();
     if (SEG_PREFIX[op]) { seg = SEG_PREFIX[op]; prefixes.push(op); }
-    else if (op === 0x66) { o32 = true; prefixes.push(op); }
-    else if (op === 0x67) { a32 = true; prefixes.push(op); }
+    else if (op === 0x66) { o32 = !code32; prefixes.push(op); }
+    else if (op === 0x67) { a32 = !code32; prefixes.push(op); }
     else if (op === 0xf0) { lock = true; prefixes.push(op); }
     else if (op === 0xf2 || op === 0xf3) { rep = op; prefixes.push(op); }
     else break;
     if (i >= 14) break;
   }
   const RV = o32 ? R32 : R16;
+  const has66 = prefixes.includes(0x66);
+  // pushf, pusha, iret …: no suffix in the code's own size, `w` / `d` when 66h switches it (like ndisasm)
+  const sizeSuffix = () => (has66 ? (o32 ? 'd' : 'w') : '');
   const vbits = o32 ? 32 : 16;
   const iv = () => (o32 ? d() : w());
   let segUsed = false;
@@ -96,7 +100,7 @@ export function disasm(read, ip = 0) {
 
   let mnem = '', ops = [], target, far;
   const set = (mn, ...o) => { mnem = mn; ops = o; };
-  const rel = (n) => { target = (ip + i + n) & 0xffff; return hex(target); };
+  const rel = (n) => { target = (ip + i + n) & (code32 ? 0xffffffff : 0xffff); target >>>= 0; return hex(target); };
   const strOp = (base, byte) => (byte ? base + 'b' : base + (o32 ? 'd' : 'w'));
 
   if (op < 0x40 && (op & 7) < 6) {
@@ -116,12 +120,12 @@ export function disasm(read, ip = 0) {
   else if (op < 0x50) set('dec', RV[op & 7]);
   else if (op < 0x58) set('push', RV[op & 7]);
   else if (op < 0x60) set('pop', RV[op & 7]);
-  else if (op === 0x60) set(o32 ? 'pushad' : 'pusha');
-  else if (op === 0x61) set(o32 ? 'popad' : 'popa');
+  else if (op === 0x60) set('pusha' + sizeSuffix());
+  else if (op === 0x61) set('popa' + sizeSuffix());
   else if (op === 0x62) { const m = modrm(); if (m.mem === null) return bad(); set('bound', G(m, vbits), m.mem); }
   else if (op === 0x63) { const m = modrm(); set('arpl', E(m, 16), G(m, 16)); } // protected mode only
   else if (op === 0x68) set('push', (o32 ? 'dword ' : 'word ') + hex(iv()));
-  else if (op === 0x6a) { set('push', 'byte ' + sx(signed(b(), 8))); if (o32) mnem = 'o32 push'; }
+  else if (op === 0x6a) { set('push', 'byte ' + sx(signed(b(), 8))); if (has66) mnem = (o32 ? 'o32' : 'o16') + ' push'; }
   else if (op === 0x69) { const m = modrm(); set('imul', G(m, vbits), E(m, vbits), (o32 ? 'dword ' : 'word ') + hex(iv())); }
   else if (op === 0x6b) { const m = modrm(); set('imul', G(m, vbits), E(m, vbits), 'byte ' + sx(signed(b(), 8))); }
   else if (op >= 0x6c && op <= 0x6f) set(strOp(op < 0x6e ? 'ins' : 'outs', !(op & 1)));
@@ -138,9 +142,9 @@ export function disasm(read, ip = 0) {
     if (op & 2) set('mov', G(m, bits), E(m, bits)); else set('mov', E(m, bits), G(m, bits));
   } else if (op === 0x8c) { const m = modrm(); set('mov', E(m, m.mem ? 16 : vbits), SREG[m.reg]); }
   else if (op === 0x8d) { const m = modrm(); if (m.mem === null) return bad(); set('lea', G(m, vbits), m.mem); }
-  else if (op === 0x8e) { const m = modrm(); set('mov', SREG[m.reg], E(m, 16)); }
+  else if (op === 0x8e) { const m = modrm(); set('mov', SREG[m.reg], E(m, m.mem ? 16 : vbits)); }
   else if (op === 0x8f) { const m = modrm(); set('pop', E(m, vbits, true)); }
-  else if (op === 0x90) set(rep === 0xf3 ? 'pause' : o32 ? 'xchg' : 'nop', ...(o32 && rep !== 0xf3 ? ['eax', 'eax'] : []));
+  else if (op === 0x90) set(rep === 0xf3 ? 'pause' : has66 ? 'xchg' : 'nop', ...(has66 && rep !== 0xf3 ? [RV[0], RV[0]] : []));
   else if (op >= 0x91 && op <= 0x97) set('xchg', RV[0], RV[op & 7]);
   else if (op === 0x98) set(o32 ? 'cwde' : 'cbw');
   else if (op === 0x99) set(o32 ? 'cdq' : 'cwd');
@@ -149,7 +153,7 @@ export function disasm(read, ip = 0) {
     far = [sg, off];
     set(op === 0x9a ? 'call' : 'jmp', `${hex(sg)}:${hex(off)}`);
   } else if (op === 0x9b && waitForm()) { /* fstsw, fstcw, finit … (wait + the no-wait form) */ }
-  else if (op >= 0x9b && op <= 0x9f) set(['wait', o32 ? 'pushfd' : 'pushf', o32 ? 'popfd' : 'popf', 'sahf', 'lahf'][op - 0x9b]);
+  else if (op >= 0x9b && op <= 0x9f) set(['wait', 'pushf' + sizeSuffix(), 'popf' + sizeSuffix(), 'sahf', 'lahf'][op - 0x9b]);
   else if (op >= 0xa0 && op <= 0xa3) {
     const addr = `[${seg ? seg + ':' : ''}${hex(a32 ? d() : w())}]`; segUsed = true;
     const r = op & 1 ? RV[0] : 'al';
@@ -180,7 +184,7 @@ export function disasm(read, ip = 0) {
   else if (op === 0xcc) set('int3');
   else if (op === 0xcd) set('int', hex(b()));
   else if (op === 0xce) set('into');
-  else if (op === 0xcf) set(o32 ? 'iretd' : 'iret');
+  else if (op === 0xcf) set('iret' + sizeSuffix());
   else if (op === 0xd4 || op === 0xd5) { const n = b(); set(op === 0xd4 ? 'aam' : 'aad', ...(n === 10 ? [] : [hex(n)])); }
   else if (op === 0xd6) set('salc');
   else if (op === 0xd7) set('xlatb');
@@ -226,14 +230,14 @@ export function disasm(read, ip = 0) {
     else if (op2 >= 0x90 && op2 < 0xa0) { const m = modrm(); set('set' + CC[op2 & 15], E(m, 8, true)); }
     else if (op2 >= 0xc8 && op2 <= 0xcf) set('bswap', R32[op2 & 7]);
     else if (op2 >= 0x40 && op2 < 0x50) { const m = modrm(); set('cmov' + CC[op2 & 15], G(m, vbits), E(m, vbits)); }
-    else if (!o32 && MMX[op2]) { const m = modrm(); set(MMX[op2], 'mm' + m.reg, m.mem ?? 'mm' + m.rm); }
-    else if (!o32 && op2 >= 0x71 && op2 <= 0x73) {
+    else if (!has66 && MMX[op2]) { const m = modrm(); set(MMX[op2], 'mm' + m.reg, m.mem ?? 'mm' + m.rm); }
+    else if (!has66 && op2 >= 0x71 && op2 <= 0x73) {
       const m = modrm();
       const name = { 0x71: ['psrlw', 'psraw', 'psllw'], 0x72: ['psrld', 'psrad', 'pslld'], 0x73: ['psrlq', null, 'psllq'] }[op2][(m.reg - 2) / 2];
       if (m.mem !== null || ![2, 4, 6].includes(m.reg) || !name) return bad();
       set(name, 'mm' + m.rm, hex(b()));
-    } else if (!o32 && (op2 === 0x6e || op2 === 0x7e)) { const m = modrm(); const rm = m.mem === null ? R32[m.rm] : 'dword ' + m.mem; if (op2 === 0x6e) set('movd', 'mm' + m.reg, rm); else set('movd', rm, 'mm' + m.reg); }
-    else if (!o32 && (op2 === 0x6f || op2 === 0x7f)) { const m = modrm(); const rm = m.mem ?? 'mm' + m.rm; if (op2 === 0x6f) set('movq', 'mm' + m.reg, rm); else set('movq', rm, 'mm' + m.reg); }
+    } else if (!has66 && (op2 === 0x6e || op2 === 0x7e)) { const m = modrm(); const rm = m.mem === null ? R32[m.rm] : 'dword ' + m.mem; if (op2 === 0x6e) set('movd', 'mm' + m.reg, rm); else set('movd', rm, 'mm' + m.reg); }
+    else if (!has66 && (op2 === 0x6f || op2 === 0x7f)) { const m = modrm(); const rm = m.mem ?? 'mm' + m.rm; if (op2 === 0x6f) set('movq', 'mm' + m.reg, rm); else set('movq', rm, 'mm' + m.reg); }
     else if (op2 === 0x77) set('emms');
     else if (op2 === 0xc7) { const m = modrm(); if (m.mem === null || m.reg !== 1) return bad(); set('cmpxchg8b', 'qword ' + m.mem); }
     else {
@@ -320,7 +324,7 @@ export function disasm(read, ip = 0) {
     else if (op2 === 0xdf && m2 === 0xe0) name = 'fstsw';
     else if (op2 === 0xdb && m2 >= 0xe0 && m2 <= 0xe3) name = ['feni', 'fdisi', 'fclex', 'finit'][m2 - 0xe0];
     if (!name) return false;
-    for (; i < k; i++) { const p = read(i) & 0xff; if (SEG_PREFIX[p]) seg = SEG_PREFIX[p]; else if (p === 0x67) a32 = true; else o32 = true; }
+    for (; i < k; i++) { const p = read(i) & 0xff; if (SEG_PREFIX[p]) seg = SEG_PREFIX[p]; else if (p === 0x67) a32 = !code32; else o32 = !code32; }
     i++;
     fpu(op2);
     mnem = name;
