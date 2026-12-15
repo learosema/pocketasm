@@ -250,6 +250,17 @@ export class Machine {
     return { used: !!v[11], st: Array.from(v.subarray(0, 8)), empty: Array.from({ length: 8 }, (_, i) => ((tw >> (((top + i) & 7) * 2)) & 3) === 3), sw, cw: v[9], tw };
   }
 
+  /**
+   * Protected mode for the debugger: { active (PE, or a segment with a protected-mode base or limit), cr0, gdt, idt
+   * ({ base, limit }), csD, ssB, segs: [{ base, limit, big }] (ES CS SS DS FS GS) }.
+   */
+  get pm() {
+    const v = new Uint32Array(this.x.memory.buffer, this.x.pa_pm_state(), 26);
+    const segs = Array.from({ length: 6 }, (_, i) => ({ base: v[8 + 3 * i], limit: v[9 + 3 * i], big: v[10 + 3 * i] !== 0xffff }));
+    return { active: !!(v[0] & 1) || v[5] !== 0 || segs.some((s) => s.big), cr0: v[0], gdt: { base: v[1], limit: v[2] }, idt: { base: v[3], limit: v[4] },
+      csD: !!v[6], ssB: !!v[7], segs };
+  }
+
   /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */
   key(code, key, down) { this.x.pa_key(keyToScancode(code), keyToAscii(key), down ? 1 : 0); }
   /** Key event with a scan code and ASCII value (used by the worker). */

@@ -609,6 +609,25 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('debugger in protected mode: a breakpoint in 32-bit code stops on its line; the Protected mode section shows CR0 and the descriptors', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    await setSource(page, ['org 100h', '        cli', '        lgdt [gdtr]', '        mov eax, cr0', '        or al, 1', '        mov cr0, eax',
+      '        jmp dword 08h:10000h + pm32', 'bits 32', 'pm32:   mov ax, 10h', '        mov ds, ax', '        mov byte [0B8000h], 50h', '        jmp $',
+      'gdt:    dq 0', '        dw 0FFFFh, 0, 9A00h, 0CFh', '        dw 0FFFFh, 0, 9200h, 0CFh', 'gdtr:   dw $ - gdt - 1', '        dd 10000h + gdt', ''].join('\n'));
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await app(page, (p) => p.editor.toggleBreakpoint(11)); // mov byte [0B8000h], 50h (in 32-bit code)
+    assert.ok(await page.locator('#pm').isHidden());
+    await run(page);
+    await waitForStop(page, 11);
+    await page.waitForFunction(() => !document.querySelector('#pm').hidden);
+    const text = await page.textContent('#pm');
+    assert.match(text, /cr0 00000011/);
+    assert.match(text, /cs 0008 00000000 FFFFFFFF 32/);
+    assert.match(text, /ds 0010 00000000 FFFFFFFF/);
+    assert.match(await page.textContent("#regs"), /eip 0001011C/);
+    await page.context().close();
+  });
+
   it('fits a 360 px phone without sideways scrolling (header with the project menu and icon buttons)', async () => {
     const page = await openApp(browser, server.url, { width: 360, height: 760 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);

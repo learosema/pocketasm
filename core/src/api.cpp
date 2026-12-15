@@ -49,6 +49,16 @@ EXPORT(pa_fpu_state) double *pa_fpu_state() {
   fpuState[8] = c.fsw; fpuState[9] = c.fcw; fpuState[10] = c.ftw; fpuState[11] = c.fpuUsed;
   return fpuState;
 }
+// protected mode for the debugger: cr0, gdt base/limit, idt base/limit, cached mask, csD, ssB, then per segment
+// register base, limit, offset mask (6 × 3)
+static uint32_t pmState[26];
+EXPORT(pa_pm_state) uint32_t *pa_pm_state() {
+  const CPU &c = M.cpu;
+  pmState[0] = c.cr[0]; pmState[1] = c.gdtBase; pmState[2] = c.gdtLimit; pmState[3] = c.idtBase; pmState[4] = c.idtLimit;
+  pmState[5] = c.cached; pmState[6] = c.csD; pmState[7] = c.ssB;
+  for (int i = 0; i < 6; i++) { pmState[8 + 3 * i] = c.segBase(i); pmState[9 + 3 * i] = c.limit[i]; pmState[10 + 3 * i] = c.offMask[i]; }
+  return pmState;
+}
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
