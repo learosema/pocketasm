@@ -39,13 +39,17 @@ program writes with DOS functions also appears in the console box under the scre
 screen and can be copied.
 
 To type into a running program, click (or tap) the screen first, then type. A click on the screen while the program
-runs **captures the keyboard** (a frame shows around the screen): every key goes to the program, Ctrl, Alt, Esc, Tab
+runs **captures the keyboard** (a frame shows around the screen; with a DOS mouse driver in use, the mouse pointer too): every key goes to the program, Ctrl, Alt, Esc, Tab
 and F1–F12 included, so Alt+F or Esc work in DOS programs and F7/F8/F9 don't step. **Ctrl+Alt** releases it, and so do
 a click outside the screen, switching to another window and pausing. In **full screen**, Chrome and Edge let Esc
 through too (hold Esc to leave full screen); other browsers keep Esc for leaving full screen. Without capture, Ctrl and
 Alt combinations stay the app's (Ctrl+Enter, Ctrl+S, the debugger keys). On phones, the on-screen keys under the
 screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and right Shift (held while you touch
 them, for games that use them as buttons).
+
+**The mouse:** programs that use the mouse driver (INT 33h) get the pointer's position over the screen and its
+buttons; their mouse cursor replaces the pointer there. On phones, your finger is the mouse: it moves the cursor there
+and holds the left button, and a two-finger tap is a right click.
 
 A **game controller** (Bluetooth or USB, on phones too) presses keys of the emulated PC: the d-pad and the left stick
 are the arrows, A is Space, B is Ctrl, X is Alt, Y is Shift, R is right Shift, Start is Enter and Select is Esc.

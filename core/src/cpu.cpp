@@ -279,6 +279,15 @@ void CPU::intr(int n) {
   s[CS] = mem[a + 2] | (mem[a + 3] << 8);
 }
 
+void CPU::intrTo(uint16_t seg, uint16_t off) {
+  push(fl & 0xffff, 2);
+  push(s[CS], 2);
+  push(ip, 2);
+  fl &= ~(IF | TF);
+  ip = off;
+  s[CS] = seg;
+}
+
 void CPU::iret(int sz) {
   ip = pop(sz) & 0xffff;
   s[CS] = pop(sz) & 0xffff;

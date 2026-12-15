@@ -436,6 +436,7 @@ bool Machine::int2f() {
 /** Far-call stubs (F000:FEF0 + n), returning with RETF: n = 0 is the XMS driver. */
 bool Machine::hleFar(int n) {
   if (n == int(FAR_XMS)) xmsCall();
+  else if (n == 1 || n == 2) mouseFar(n);
   return true;
 }
 

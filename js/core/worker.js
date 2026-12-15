@@ -87,6 +87,7 @@ function snapshot() {
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame,
+      mouse: m.mouse,
     },
   }, [buf]);
   lastSnap = performance.now();
@@ -207,6 +208,11 @@ const COMMANDS = {
   speed({ ipf, frameDiv: fd }) { m.ipf = ipf; frameDiv = fd; },
   breakpoints({ list }) { m.breakpoints.clear(); for (const a of list) m.breakpoints.add(a); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
+  mouse({ to, by, buttons }) {
+    if (to) m.mouseTo(to[0], to[1]);
+    if (by) m.mouseBy(by[0], by[1]);
+    if (buttons !== undefined) m.mouseButtons(buttons);
+  },
   go() { startRunning(); },
   pause() { running = false; m.until = null; },
   step() { running = false; const r = m.stepOne(); sendMidi(); return r; },
@@ -223,7 +229,7 @@ const COMMANDS = {
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
 };
 
-const QUIET = new Set(['key', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply']); // no snapshot needed afterwards
+const QUIET = new Set(['key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply']); // no snapshot needed afterwards
 
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();

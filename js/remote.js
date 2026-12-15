@@ -33,6 +33,7 @@ export class RemoteMachine {
     this.mem = new Uint8Array(MEM_SIZE);
     this.pal = new Uint8Array(768);
     this.fontRam = new Uint8Array(0x10000); this.fontVersion = 0; this.textRows = 25; this.charHeight = 16; this.charMapSel = 0;
+    this.mouse = null;
     this.cursorShape = 0x0d0e; this.frame = { width: 320, height: 200, pixels: new Uint8Array(64000) };
     this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
     this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = 0x1000; this.ticks = 0;
@@ -74,6 +75,7 @@ export class RemoteMachine {
       this.pal = s.pal;
       for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
       if (s.frame) this.frame = s.frame;
+      this.mouse = s.mouse;
       if (s.font) this.fontRam = s.font;
       if (s.out) { this.output += s.out; if (this.output.length > 65536) this.output = this.output.slice(-32768); }
       this.coreRunning = s.running;
@@ -182,6 +184,11 @@ export class RemoteMachine {
   }
 
   /* ------------------------------------------------------------ rendering (from the mirrored state) */
+
+  /* the mouse: to a point of the screen (0..1), by mickeys (Pointer Lock), the buttons (bit 0 left, 1 right, 2 middle) */
+  mouseTo(fx, fy) { this._post({ cmd: 'mouse', to: [fx, fy] }); }
+  mouseBy(dx, dy) { this._post({ cmd: 'mouse', by: [dx, dy] }); }
+  mouseButtons(b) { this._post({ cmd: 'mouse', buttons: b }); }
 
   size() { return this.mode === 0x13 ? { width: this.frame.width, height: this.frame.height } : { width: 720, height: 400 }; }
 

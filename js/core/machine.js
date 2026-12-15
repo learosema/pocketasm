@@ -227,6 +227,20 @@ export class Machine {
     for (let k = 0; k < 8; k++) mem[mcb + 8 + k] = k < name.length ? name.charCodeAt(k) : 0;
   }
 
+  /* the mouse (INT 33h driver) */
+  /** Moves the mouse to a point of the screen: fx, fy from 0 to 1 (left/top to right/bottom). */
+  mouseTo(fx, fy) { this.x.pa_mouse_to(fx, fy); }
+  /** Moves the mouse by dx, dy mickeys (Pointer Lock movement). */
+  mouseBy(dx, dy) { this.x.pa_mouse_by(dx, dy); }
+  /** The buttons held: bit 0 left, 1 right, 2 middle. */
+  mouseButtons(b) { this.x.pa_mouse_buttons(b); }
+  /** { installed, visible, x, y, width, height, hotX, hotY, textScreen, textCursor, buttons, masks (32 words) } */
+  get mouse() {
+    const v = new Int32Array(this.x.memory.buffer, this.x.pa_mouse_info(), 48);
+    return { installed: !!v[0], visible: !!v[1], x: v[2], y: v[3], width: v[4], height: v[5], hotX: v[6], hotY: v[7],
+      textScreen: v[8] & 0xffff, textCursor: v[9] & 0xffff, buttons: v[10], masks: Array.from(v.subarray(11, 43), (w) => w & 0xffff) };
+  }
+
   /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */
   key(code, key, down) { this.x.pa_key(keyToScancode(code), keyToAscii(key), down ? 1 : 0); }
   /** Key event with a scan code and ASCII value (used by the worker). */
