@@ -85,8 +85,9 @@ void Machine::xmsCall() {
   switch (ah) {
     case 0x00: cpu.setReg(0, 2, 0x0300); cpu.setReg(3, 2, 0x0300); cpu.setReg(2, 2, 0); return; // XMS 3.0, no HMA
     case 0x01: case 0x02: fail(0x90); return;                         // the HMA doesn't exist
-    case 0x03: case 0x04: case 0x05: case 0x06: ok(); return;         // A20 (addresses above 1 MB go through the driver)
-    case 0x07: cpu.setReg(0, 2, 1); cpu.setReg(3, 1, 0); return;
+    case 0x03: case 0x05: cpu.setA20(true); ok(); return;            // A20 on (global / local)
+    case 0x04: case 0x06: cpu.setA20(false); ok(); return;           // A20 off
+    case 0x07: cpu.setReg(0, 2, cpu.a20 ? 1 : 0); cpu.setReg(3, 1, 0); return;
     case 0x08: case 0x88: {
       uint32_t largest;
       const uint32_t total = xmsFreeKb(largest);

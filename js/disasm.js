@@ -239,6 +239,17 @@ export function disasm(read, ip = 0, { bits = 16 } = {}) {
     } else if (!has66 && (op2 === 0x6e || op2 === 0x7e)) { const m = modrm(); const rm = m.mem === null ? R32[m.rm] : 'dword ' + m.mem; if (op2 === 0x6e) set('movd', 'mm' + m.reg, rm); else set('movd', rm, 'mm' + m.reg); }
     else if (!has66 && (op2 === 0x6f || op2 === 0x7f)) { const m = modrm(); const rm = m.mem ?? 'mm' + m.rm; if (op2 === 0x6f) set('movq', 'mm' + m.reg, rm); else set('movq', rm, 'mm' + m.reg); }
     else if (op2 === 0x77) set('emms');
+    else if (op2 === 0x00 || op2 === 0x01) { // sldt str lldt ltr verr verw / sgdt sidt lgdt lidt smsw lmsw invlpg
+      const m = modrm();
+      const name = (op2 ? ['sgdt', 'sidt', 'lgdt', 'lidt', 'smsw', null, 'lmsw', 'invlpg'] : ['sldt', 'str', 'lldt', 'ltr', 'verr', 'verw', null, null])[m.reg];
+      if (!name || (m.mem === null && op2 === 1 && m.reg < 4) || (m.mem === null && m.reg === 7)) return bad();
+      const stores = name === 'smsw' || name === 'sldt' || name === 'str';
+      set(name, m.mem ?? (stores ? RV : R16)[m.rm]);
+    } else if (op2 >= 0x20 && op2 <= 0x23) { // mov r32, crN / drN and back
+      const m = modrm();
+      const sys = (op2 & 1 ? 'dr' : 'cr') + m.reg;
+      if (op2 & 2) set('mov', sys, R32[m.rm]); else set('mov', R32[m.rm], sys);
+    }
     else if (op2 === 0xc7) { const m = modrm(); if (m.mem === null || m.reg !== 1) return bad(); set('cmpxchg8b', 'qword ' + m.mem); }
     else {
       const simple = { 0x0b: 'ud2', 0x31: 'rdtsc', 0xa2: 'cpuid', 0x06: 'clts', 0x08: 'invd', 0x09: 'wbinvd', 0xa0: 'push fs', 0xa1: 'pop fs', 0xa8: 'push gs', 0xa9: 'pop gs' };

@@ -100,6 +100,12 @@ const GROUPS = [
     [['punpcklbw', 'punpcklwd', 'punpckldq', 'punpckhbw', 'punpckhwd', 'punpckhdq'], 'interleave the low / high halves of two registers'],
     [['emms'], 'end MMX code: free the FPU registers (before FPU code)'],
   ]],
+  ['System (protected mode)', [
+    [['lgdt', 'lidt', 'sgdt', 'sidt'], 'load / store the GDT and IDT registers (limit word, base dword)'],
+    [['lmsw', 'smsw'], 'load / store the low word of CR0 (the machine status word)'],
+    [['clts', 'invd', 'wbinvd', 'invlpg'], 'clear CR0.TS; caches and TLB (do nothing here)'],
+    [['sldt', 'str', 'lldt', 'ltr', 'verr', 'verw'], 'LDT and task register: not supported (sldt/str give 0, lldt 0 is accepted)'],
+  ]],
   ['Other', [
     [['nop'], 'no operation'],
     [['hlt'], 'halt until the next interrupt'],
@@ -130,7 +136,7 @@ let md = `# Instructions
 
 The assembler and the CPU support the 8086/80186 instruction set, the 386 registers and these additions:
 ${[...MNEMONICS].length} mnemonics in all. Operand sizes: 8 and 16 bit, 32 bit with the \`eax\`… registers (the assembler adds the
-\`66h\`/\`67h\` prefixes), the x87 FPU (387, with the Pentium Pro's \`fcomi\`/\`fcmov\`) and MMX. There is no protected mode.
+\`66h\`/\`67h\` prefixes), the x87 FPU (387, with the Pentium Pro's \`fcomi\`/\`fcmov\`) and MMX. \`mov\` also moves to and from \`cr0\` \`cr2\` \`cr3\` \`cr4\` and \`dr0\`…\`dr7\`. Protected mode: see [the machine](machine.md#protected-mode).
 
 `;
 for (const [group, rows] of GROUPS) {

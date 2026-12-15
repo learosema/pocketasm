@@ -80,7 +80,7 @@ public:
 
   /* memory above 1 MB (extmem.cpp): XMS and EMS sizes in KB, applied by reset() */
   void setExtMemory(uint32_t xmsKb, uint32_t emsKb);
-  uint32_t xmsSize = 12288, emsSize = 4096;
+  uint32_t xmsSize = 11200, emsSize = 4096; // together all of extended memory (16 MB of RAM in all)
   bool hleFar(int n);
 
   /* the INT 33h mouse driver (mouse.cpp): the UI moves it and presses its buttons */
@@ -144,6 +144,7 @@ private:
   double pitBase = 0, icountBase = 0; // PIT time = pitBase + (icount - icountBase) * pitPerInstr()
   double irq0Next = PIT_NEVER;        // PIT time of the next rising edge of channel 0
   uint8_t port61 = 0;
+  uint8_t kbcCmd = 0;                 // a keyboard controller command waiting for its data byte (D1h: A20)
   uint8_t slaveImr = 0xff;
   uint8_t noIrq = 0;                  // set while the debugger executes the stepped instruction
   uint8_t waitActive = 0;             // INT 15h/86h is waiting

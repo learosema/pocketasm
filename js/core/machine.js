@@ -23,7 +23,7 @@ async function loadBytes() {
 const wasmModule = await WebAssembly.compile(await loadBytes());
 
 const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running'];
-const DEFAULT_XMS = 12288, DEFAULT_EMS = 4096; // KB
+const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
 function cString(buf, ptr) {

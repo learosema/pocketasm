@@ -10,7 +10,7 @@ constexpr uint16_t BIOS_SEG = 0xf000;
 constexpr uint32_t BIOS_BASE = 0xff00; // F000:FF00 + n is the default handler stub of interrupt n
 constexpr uint32_t FAR_BASE = 0xfef0;  // F000:FEF0 + n is far-call stub n (RETF; the XMS driver)
 constexpr uint32_t MEM_SIZE = 0x100000 + 16;  // what real mode addresses (and JS views)
-constexpr uint32_t MEM_TOTAL = 0x110000 + 16 * 1024 * 1024; // with the HMA and 16 MB of extended memory (XMS, EMS)
+constexpr uint32_t MEM_TOTAL = 16 * 1024 * 1024;  // all of physical memory (16 MB: the first MB, the HMA, XMS and EMS)
 
 class Machine;
 class Vga;
@@ -48,9 +48,29 @@ public:
   void intr(int n);
   void intrTo(uint16_t seg, uint16_t off); // like an interrupt, to seg:off (host-raised events)
   void setStackedFlags(uint32_t mask, uint32_t val);
-  uint32_t linIP() const { return ((uint32_t(s[CS]) << 4) + ip) & 0xfffff; }
-  uint32_t sp() const { return r[4] & 0xffff; }
-  void setSp(uint32_t v) { r[4] = (r[4] & 0xffff0000u) | (v & 0xffff); }
+  uint32_t linIP() const { return (segBase(CS) + ip) & addrMask; }
+
+  /* protected mode (step 1: ring 0, flat or based segments, no paging, no tasks; protection faults stop the CPU) */
+  uint32_t cr[5] = {0x10, 0, 0, 0, 0}; // CR0 (ET: a 387), CR2, CR3, CR4 (stored)
+  uint32_t dr[8] = {};
+  uint32_t gdtBase = 0, gdtLimit = 0xffff, idtBase = 0, idtLimit = 0x3ff;
+  // segment caches: in real mode a segment's base is its value * 16 (derived, so the BIOS/DOS code and the tests
+  // can just write s[]); a segment loaded in protected mode keeps the base of its descriptor (bit set in cached)
+  uint32_t base[6] = {}, limit[6] = {0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff};
+  uint32_t offMask[6] = {0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff}; // offsets wrap at 64 KB unless the limit is bigger (unreal mode)
+  uint8_t cached = 0;
+  uint8_t csD = 0, ssB = 0;   // 32-bit code segment / stack segment
+  uint8_t a20 = 0;            // the A20 gate (off: addresses wrap at 1 MB in real mode)
+  uint32_t ipMask = 0xffff, spMask = 0xffff, addrMask = 0xfffff;
+  uint8_t realFast = 1; // plain real mode (no cached segments, offsets wrap at 64 KB, addresses at 1 MB): the fast formulas
+  uint32_t csLin = 0;   // the code segment's base for this instruction's fetches
+  bool pe() const { return cr[0] & 1; }
+  uint32_t segBase(int seg) const { return (cached >> seg) & 1 ? base[seg] : uint32_t(s[seg]) << 4; }
+  void loadSeg(int seg, uint32_t sel);
+  void updateModes();
+  void setA20(bool on) { a20 = on; updateModes(); }
+  uint32_t sp() const { return r[4] & spMask; }
+  void setSp(uint32_t v) { r[4] = (r[4] & ~spMask) | (v & spMask); }
   uint32_t getReg(int n, int sz) const {
     if (sz == 1) return n < 4 ? r[n] & 0xff : (r[n - 4] >> 8) & 0xff;
     return sz == 2 ? r[n] & 0xffff : r[n];
@@ -83,13 +103,16 @@ private:
   int mod = 0, regf = 0, rmf = 0, eaSeg = 0;
   uint32_t eaOff = 0;
 
-  uint32_t lin(int seg, uint32_t off) const { return ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff; }
+  uint32_t lin(int seg, uint32_t off) const {
+    if (__builtin_expect(realFast, 1)) return ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff;
+    return (segBase(seg) + (off & offMask[seg])) & addrMask;
+  }
   uint32_t rd(int seg, uint32_t off) const { return rw(seg, off) | (rw(seg, off + 2) << 16); }
   void wd(int seg, uint32_t off, uint32_t v) { ww(seg, off, v & 0xffff); ww(seg, off + 2, v >> 16); }
   uint32_t rdm(int seg, uint32_t off, int sz) const { return sz == 1 ? rb(seg, off) : sz == 2 ? rw(seg, off) : rd(seg, off); }
   void wrm(int seg, uint32_t off, int sz, uint32_t v) { if (sz == 1) wb(seg, off, v); else if (sz == 2) ww(seg, off, v); else wd(seg, off, v); }
 
-  uint32_t fetch8() { uint32_t v = mem[((uint32_t(s[CS]) << 4) + ip) & 0xfffff]; ip = (ip + 1) & 0xffff; return v; }
+  uint32_t fetch8() { uint32_t v = mem[(csLin + ip) & addrMask]; ip = (ip + 1) & ipMask; return v; }
   uint32_t fetch16() { uint32_t lo = fetch8(); return lo | (fetch8() << 8); }
   uint32_t fetch32() { uint32_t lo = fetch16(); return lo | (fetch16() << 16); }
   uint32_t fetchImm(int sz) { return sz == 1 ? fetch8() : sz == 2 ? fetch16() : fetch32(); }
@@ -142,6 +165,12 @@ private:
   void mmxTouch();
   uint64_t mmxShift(uint64_t v, uint64_t cnt, int bits, int kind);
   void cpuid();
+  void exec0f01();
+  /** Divide error: a fault (286+): the return address is the dividing instruction itself. */
+  void divError() { ip = ipStart; intr(0); }
+  void pmIntr(int n);
+  uint64_t descriptor(uint32_t sel);
+  void farJump(uint32_t sel, uint32_t off);
 };
 
 } // namespace pa

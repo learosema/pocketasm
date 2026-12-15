@@ -471,6 +471,7 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
       return (port61 & 0x0f) | ((uint64_t(now / 18) & 1) ? 0x10 : 0) | (pit.ch[2].out(now) ? 0x20 : 0);
     }
     case 0x64: return 0x1c | (scanLen ? 1 : 0);
+    case 0x92: return cpu.a20 ? 2 : 0; // system control port A: bit 1 = A20
     case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08:
       sb.advance(pitNow()); return dma.read(p);
     case 0x81: case 0x82: case 0x83: case 0x87: return dma.ch[Dma::pageChannel(p)].page;
@@ -522,6 +523,12 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
       if (pit.changed0) cpu.irqWindow = 1; // events() reschedules IRQ 0
       break;
     }
+    case 0x92: cpu.setA20(v & 2); break;
+    case 0x64: // keyboard controller commands: D1h (write the output port: bit 1 = A20, next byte at 60h), DDh/DFh (A20 off/on)
+      if (v == 0xd1) kbcCmd = 0xd1;
+      else if (v == 0xdd || v == 0xdf) cpu.setA20(v == 0xdf);
+      break;
+    case 0x60: if (kbcCmd == 0xd1) { cpu.setA20(v & 2); kbcCmd = 0; } break;
     case 0x61: {
       const double now = pitNow();
       port61 = uint8_t(v & 0x0f);
@@ -977,6 +984,7 @@ int Machine::renderAudio(bool &silent) {
  */
 int Machine::run(double budget) {
   CPU &c = cpu;
+  c.csLin = c.segBase(CS); // (the host or the tests may have written CS; inside the CPU loadSeg keeps it)
   const double limit = c.icount + budget;
   bool first = skipBreakpointOnce;
   skipBreakpointOnce = 0;
@@ -991,7 +999,7 @@ int Machine::run(double budget) {
     if (untilOn && c.ip == untilIp && c.s[CS] == untilCs && c.sp() >= untilSp) { untilOn = 0; skipBreakpointOnce = 1; return R_UNTIL; }
     if (bpCount && !first) {
       uint32_t a = c.linIP();
-      if (bpMap[a >> 3] & (1 << (a & 7))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
+      if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
     first = false;
     c.step();

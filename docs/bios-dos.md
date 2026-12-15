@@ -79,7 +79,7 @@ The ROM fonts are at `C000:0100` (8×16), `C000:1100` (8×14) and `C000:1F00` (8
 |-----|----|----------|
 | 15h | 86h | wait CX:DX microseconds (emulated time; interrupts keep running); other functions return CF = 1 |
 | 15h | 87h | copy CX words between physical addresses: ES:SI = a GDT whose descriptors at +10h (source) and +18h (destination) hold the 24-bit (or 32-bit) base |
-| 15h | 88h | extended memory in KB: 0 while the XMS or EMS driver owns it (the default), else AX = 16448 |
+| 15h | 88h | extended memory in KB: 0 while the XMS or EMS driver owns it (the default), else AX = 15360 |
 | 2Fh | AX = 4300h, 4310h | XMS driver: installed (AL = 80h); its entry point in ES:BX (see [XMS](#xms-and-ems)) |
 | 67h | | EMS driver (see [EMS](#xms-and-ems)) |
 | 33h | | mouse driver (see [INT 33h: mouse](#int-33h-mouse)) |
@@ -236,8 +236,9 @@ interrupt vectors it hooked. The `autoexec` setting of the [project](projects.md
 
 ### XMS and EMS
 
-The machine has 16 MB of memory above 1 MB. Two drivers hand it out, as HIMEM.SYS and EMM386 did: by default **XMS**
-with 12 MB and **EMS** with 4 MB; `pasm.json` `"memory": { "xms": 8192, "ems": 8192 }` (KB, together at most 16 MB;
+The machine has 16 MB of RAM: 15 MB above the first MB. Two drivers hand it out, as HIMEM.SYS and EMM386 did: by
+default **XMS** with 11,200 KB and **EMS** with 4 MB (after the 64 KB HMA, which isn't offered); `pasm.json`
+`"memory": { "xms": 8192, "ems": 4096 }` (KB, together at most 15,296;
 0 = no driver) changes that.
 
 **XMS 3.0:** INT 2Fh AX=4300h returns AL = 80h, AX=4310h the driver's entry point in ES:BX. Call it with
