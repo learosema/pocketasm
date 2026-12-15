@@ -670,6 +670,28 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await app(page, (p) => { p.project.setConfig({ main: 'main.asm', run: { cwd: '' } }); p.openFile('main.asm'); p.project.remove('games'); });
     });
 
+    it('runs the pasm.json "autoexec" programs first: a TSR stays resident and serves the program', async () => {
+      const tsr = assemble('org 100h\n  mov ax, 2560h\n  mov dx, handler\n  int 21h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n'
+        + '  mov dx, (resident_end + 15) / 16\n  mov ax, 3100h\n  int 21h\nhandler:\n  mov ax, 0E21h\n  int 10h\n  iret\nresident_end:\nmsg db "TSR $"\n').bytes;
+      await app(page, `(p) => { p.project.write('drivers/TSR.COM', new Uint8Array(${JSON.stringify([...tsr])})); p.project.setConfig({ autoexec: ['drivers/tsr.com'] }); p.openFile('main.asm'); }`);
+      await setSource(page, 'org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  int 60h\n  ret\nmsg db "main$"\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok && window.__pocketasm.result.bytes.length === 15);
+      // a breakpoint in the program, which loads above the TSR
+      await app(page, (p) => p.editor.toggleBreakpoint(5));
+      await run(page);
+      await waitForStop(page, 5);
+      assert.ok(await app(page, (p) => p.machine.loadSeg > 0x1000));
+      await app(page, (p) => p.editor.toggleBreakpoint(5));
+      await page.click('#btn-pause'); // continue
+      await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'TSR main', null, { timeout: 5000 });
+      // the TSR's handler wrote "!" with INT 10h (not standard output): it's on the screen, after "TSR main"
+      assert.equal(await app(page, (p) => String.fromCharCode(p.machine.mem[0xb8000 + 16])), '!');
+      await app(page, (p) => p.project.setConfig({ autoexec: ['nope.com'] }));
+      await run(page);
+      await page.waitForFunction(() => /autoexec \(pasm\.json\): “nope\.com” not found/.test(document.querySelector('#status').textContent));
+      await app(page, (p) => { p.project.setConfig({ autoexec: null }); p.project.remove('drivers'); });
+    });
+
     it('creates, renames and deletes files in the explorer', async () => {
       page.once('dialog', (d) => d.accept('notes.txt'));
       await page.click('#ex-newfile');

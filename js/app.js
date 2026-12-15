@@ -943,7 +943,11 @@ async function start() {
   }
   const where = programLocation(r);
   if (where.error) { status(where.error, 'err'); return false; }
-  try { await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path }); } catch (e) { status(e.message, 'err'); return false; }
+  const autoexec = autoexecPrograms();
+  if (autoexec.error) { status(autoexec.error, 'err'); return false; }
+  try {
+    await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path, autoexec: autoexec.list });
+  } catch (e) { status(e.message, 'err'); return false; }
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
@@ -981,6 +985,26 @@ function programLocation(r) {
     return { path, cwd };
   }
   return { path, cwd: path.slice(0, path.lastIndexOf('\\') + 1) };
+}
+
+/**
+ * pasm.json "autoexec": programs of the project that run before the program, e.g. ["drivers/SOUND.COM /A220"] (a path, then
+ * the command line). Returns { list: [{ bytes, cmdline, path, cwd }] } or { error }.
+ */
+function autoexecPrograms() {
+  const cfg = project.config.autoexec;
+  if (cfg == null) return { list: [] };
+  if (!Array.isArray(cfg)) return { error: 'autoexec (pasm.json): a list of programs, e.g. ["SOUND.COM /A220"]' };
+  const list = [];
+  for (const entry of cfg) {
+    const [name = '', ...args] = String(entry).trim().split(/\s+/);
+    const file = project.findPath(normalize(name.replace(/\\/g, '/')));
+    if (!file || !project.files.has(file)) return { error: `autoexec (pasm.json): “${name}” not found` };
+    if (!/\.(com|exe)$/i.test(file)) return { error: `autoexec (pasm.json): “${name}” is not a .COM or .EXE program` };
+    const path = project.dosPathOf(file) ?? '';
+    list.push({ bytes: project.read(file), cmdline: args.join(' '), path, cwd: path.slice(0, path.lastIndexOf('\\') + 1) });
+  }
+  return { list };
 }
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */

@@ -5,7 +5,7 @@
 // `machine.cpu.r[0]`, `machine.mem[0xa0000]` etc. read and write the core's state without copying.
 
 import { MEM_SIZE, keyToScancode, keyToAscii } from '../x86.js';
-import { DosFs } from './dosfs.js';
+import { DosFs, isExe } from './dosfs.js';
 
 const WASM_URL = new URL('./pocketasm-core.wasm', import.meta.url);
 
@@ -23,6 +23,7 @@ async function loadBytes() {
 const wasmModule = await WebAssembly.compile(await loadBytes());
 
 const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running'];
+const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
 function cString(buf, ptr) {
   const b = new Uint8Array(buf, ptr, 256);
@@ -92,6 +93,8 @@ export class Machine {
     this._out = new Uint8Array(buf, x.pa_out(), 65536);
     /** The DOS file system (drive C:, mounted drives, handles). Can be replaced to share drives. */
     this.dos = new DosFs();
+    /** How many instructions an autoexec program may run before it must have ended or stayed resident. */
+    this.autoexecBudget = 100e6;
   }
 
   /** Sets the carry flag that the current INT returns (for the DOS functions in dosfs.js). */
@@ -125,29 +128,78 @@ export class Machine {
    * exe: an .exe (MZ) file, loaded like DOS does (PSP at 1000:0000, the image at 1010:0000, relocated).
    * cwd: the current drive and directory the program starts in (e.g. 'C:\\GAMES'; default C:\\, also when it doesn't exist).
    * path: the program's own full path, which DOS puts after the environment (programs look for their files next to it).
+   * autoexec: DOS programs that run first, one after the other, like AUTOEXEC.BAT: [{ bytes, cmdline, path, cwd }]. Each
+   * must end or stay resident (a TSR, INT 21h/31h) within `autoexecBudget` instructions; the program runs after them.
    */
-  load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '' } = {}) {
+  load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [] } = {}) {
     this.output = '';
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
-    new Uint8Array(this.x.memory.buffer, this.x.pa_load_buf(), bytes.length).set(bytes);
-    if (exe) { if (!this.x.pa_load_exe(bytes.length)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
-    else if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
-    this.dos.reset(this.loadSeg);
+    const dosProgram = org === 0x100 || exe;
+    if (dosProgram && autoexec.length) {
+      this.x.pa_reset();
+      this.dos.reset(0);
+      for (const a of autoexec) this._runFirst(a);
+      this.dos.chdir('C:\\');
+      const e = this._exec(bytes, exe);
+      if (e) throw new Error(e === 8 ? 'Program does not fit into the memory the autoexec programs left' : `Program: ${DOS_ERRORS[e] || 'error ' + e}`);
+      this.dos.dta = { seg: this.loadSeg, off: 0x80 };
+    } else {
+      this.toLoadBuf(bytes);
+      if (exe) { if (!this.x.pa_load_exe(bytes.length)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
+      else if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
+      this.dos.reset(this.loadSeg);
+    }
     if (cwd) this.dos.chdir(cwd);
-    if ((org === 0x100 || exe) && path) this.setProgramPath(path);
-    if (org === 0x100 || exe) {
-      // command line in the PSP: length at 80h, the text (starting with a space) from 81h, ended by CR
-      const psp = this.loadSeg << 4;
-      const text = cmdline ? (' ' + cmdline.trim()).slice(0, 126) : '';
-      this.mem[psp + 0x80] = text.length;
-      for (let i = 0; i < text.length; i++) this.mem[psp + 0x81 + i] = text.charCodeAt(i) & 0xff;
-      this.mem[psp + 0x81 + text.length] = 0x0d;
+    if (dosProgram) {
+      if (path) this.setProgramPath(path);
+      this.setCommandLine(cmdline);
     }
   }
 
+  /** Starts a DOS program from `bytes` (a .COM, or an .exe by its signature) at load time. Returns 0 or a DOS error code. */
+  _exec(bytes, exe = isExe(bytes)) {
+    this.toLoadBuf(bytes);
+    return this.x.pa_exec_top(bytes.length, exe ? 1 : 0);
+  }
+
+  /** Runs an autoexec program until it ends or stays resident; throws if it doesn't. */
+  _runFirst({ bytes, cmdline = '', path = '', cwd = '' }) {
+    const name = path || 'autoexec program';
+    const e = this._exec(bytes);
+    if (e) throw new Error(`${name}: ${DOS_ERRORS[e] || 'error ' + e}`);
+    const psp = this.x.pa_get_psp();
+    if (path) this.setProgramPath(path, psp);
+    this.setCommandLine(cmdline, psp);
+    this.dos.dta = { seg: psp, off: 0x80 };
+    this.dos.chdir(cwd || 'C:\\');
+    let res = 'ok';
+    for (let done = 0; (res === 'ok' || res === 'breakpoint') && done < this.autoexecBudget; done += 1e6) res = this.run(1e6);
+    if (res === 'exit') { this.x.pa_continue(); return; }
+    if (res === 'error') throw new Error(`${name}: ${this.cpu.error}`);
+    if (res === 'wait') throw new Error(`${name} waits for a key (autoexec programs must end or stay resident by themselves)`);
+    throw new Error(`${name} is still running after ${this.autoexecBudget / 1e6} million instructions (autoexec programs must end or stay resident)`);
+  }
+
+  /** The command line in the PSP: length at 80h, the text (starting with a space) from 81h, ended by CR. */
+  setCommandLine(cmdline, pspSeg = this.loadSeg) {
+    const psp = pspSeg << 4;
+    const text = cmdline ? (' ' + cmdline.trim()).slice(0, 126) : '';
+    this.mem[psp + 0x80] = text.length;
+    for (let i = 0; i < text.length; i++) this.mem[psp + 0x81 + i] = text.charCodeAt(i) & 0xff;
+    this.mem[psp + 0x81 + text.length] = 0x0d;
+  }
+
+  /** Copies a program into the core's load buffer (for pa_load, pa_exec …). */
+  toLoadBuf(bytes) {
+    if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
+    new Uint8Array(this.x.memory.buffer, this.x.pa_load_buf(), bytes.length).set(bytes);
+  }
+  /** The command line for INT 21h/4Bh (length byte, text, CR). */
+  tailBuf() { return new Uint8Array(this.x.memory.buffer, this.x.pa_tail_buf(), 128); }
+
   /** Writes the program's path after the environment variables (the environment block: vars, 0, word 1, path, 0). */
-  setProgramPath(path) {
-    const mem = this.mem, psp = this.loadSeg << 4;
+  setProgramPath(path, pspSeg = this.loadSeg) {
+    const mem = this.mem, psp = pspSeg << 4;
     const env = (mem[psp + 0x2c] | (mem[psp + 0x2d] << 8)) << 4;
     let i = env;
     while (i < env + 0x400 && !(mem[i] === 0 && mem[i + 1] === 0)) i++;
@@ -156,6 +208,10 @@ export class Machine {
     const text = path.toUpperCase().slice(0, 127);
     for (let k = 0; k < text.length; k++) mem[i + 2 + k] = text.charCodeAt(k) & 0xff;
     mem[i + 2 + text.length] = 0;
+    // DOS 4+: the program's name in its memory block (MEM and friends show it)
+    const name = text.slice(text.lastIndexOf('\\') + 1).split('.')[0].slice(0, 8);
+    const mcb = (pspSeg - 1) << 4;
+    for (let k = 0; k < 8; k++) mem[mcb + 8 + k] = k < name.length ? name.charCodeAt(k) : 0;
   }
 
   /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */

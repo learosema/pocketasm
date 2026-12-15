@@ -1,0 +1,361 @@
+// dos.cpp - DOS memory and processes: the memory control block (MCB) chain, allocating, freeing and resizing memory
+// (INT 21h 48h/49h/4Ah), starting programs (load time and INT 21h/4Bh EXEC), ending them (00h/4Ch/INT 20h, and
+// staying resident with 31h/INT 27h) and the return code (4Dh).
+#include "machine.h"
+#include "util.h"
+#include <cstring>
+
+// The host side of the DOS functions (js/core/dosfs.js); here it hears about a child program ending (EV_CHILD_END).
+extern "C" __attribute__((import_module("env"), import_name("host_dos"))) int32_t host_dos(int32_t ah);
+
+namespace pa {
+
+namespace {
+// A small "shell" process owns the first block: its PSP, the master environment and the "list of lists" (52h).
+// The blocks are laid out so that the first program's PSP is at 1000h, as before there were memory blocks.
+constexpr uint32_t SHELL_MCB = 0x0fc0, SHELL_PSP = 0x0fc1, SHELL_ENV = 0x0fd1, SHELL_PARAS = 0x1d;
+constexpr uint32_t ENV_PARAS = 0x20;     // a program's environment block (512 bytes)
+constexpr uint32_t MEM_TOP = 0xa000;     // the end of conventional memory (640 KB)
+constexpr uint32_t LOL_OFF = 0x42;       // the list of lists at SHELL_PSP:0042 (the first MCB's segment at -2)
+constexpr int MAX_BLOCKS = 4096;         // a longer chain is a broken one
+constexpr uint32_t DOS_OWNER = 8;        // an MCB owner: DOS itself
+constexpr int32_t EV_CHILD_END = 0x1000; // host_dos(): a program started with EXEC ended (the parent continues)
+
+const char MASTER_ENV[] = "BLASTER=A220 I7 D1 T3\0COMSPEC=C:\\COMMAND.COM\0"; // (plus the final 0 of the string)
+} // namespace
+
+/* ------------------------------------------------------------ memory blocks */
+
+uint32_t Machine::rd16(uint32_t a) const { return mem[a] | (mem[a + 1] << 8); }
+
+/** Starts the chain: the shell's block, the rest of conventional memory free. Called by reset(). */
+void Machine::dosInit() {
+  const auto mcb = [&](uint32_t seg, char sig, uint32_t owner, uint32_t paras) {
+    const uint32_t a = seg << 4;
+    mem[a] = uint8_t(sig); wr16(a + 1, owner); wr16(a + 3, paras);
+    std::memset(mem + a + 5, 0, 11);
+  };
+  mcb(SHELL_MCB, 'M', SHELL_PSP, SHELL_PARAS);
+  std::memcpy(mem + (SHELL_MCB << 4) + 8, "COMMAND", 7);
+  const uint32_t freeSeg = SHELL_PSP + SHELL_PARAS;
+  mcb(freeSeg, 'Z', 0, MEM_TOP - freeSeg - 1);
+  // the shell's PSP: its own parent, the master environment
+  const uint32_t psp = SHELL_PSP << 4;
+  mem[psp] = 0xcd; mem[psp + 1] = 0x20;
+  wr16(psp + 2, MEM_TOP);
+  wr16(psp + 0x16, SHELL_PSP);
+  wr16(psp + 0x2c, SHELL_ENV);
+  wr16(psp + LOL_OFF - 2, SHELL_MCB);
+  std::memcpy(mem + (SHELL_ENV << 4), MASTER_ENV, sizeof MASTER_ENV);
+  curPsp = SHELL_PSP;
+  execDepth = 0;
+  lastReturn = 0;
+}
+
+/** Walks the chain: calls f(mcbSeg) for each block until f returns false. Returns false if the chain is broken. */
+template <typename F> bool Machine::eachBlock(F f) {
+  uint32_t seg = SHELL_MCB;
+  for (int n = 0; n < MAX_BLOCKS; n++) {
+    const uint8_t sig = mem[seg << 4];
+    if (sig != 'M' && sig != 'Z') return false;
+    if (!f(seg)) return true;
+    if (sig == 'Z') return true;
+    seg += rd16((seg << 4) + 3) + 1;
+    if (seg >= MEM_TOP) return false;
+  }
+  return false;
+}
+
+/** Joins each free block with the free blocks after it. */
+bool Machine::mergeFree() {
+  return eachBlock([&](uint32_t seg) {
+    const uint32_t a = seg << 4;
+    while (rd16(a + 1) == 0 && mem[a] == 'M') {
+      const uint32_t next = seg + rd16(a + 3) + 1, b = next << 4;
+      if ((mem[b] != 'M' && mem[b] != 'Z') || rd16(b + 1) != 0) break;
+      mem[a] = mem[b];
+      wr16(a + 3, rd16(a + 3) + rd16(b + 3) + 1);
+    }
+    return true;
+  });
+}
+
+/** Splits block `seg` (MCB segment) after `paras` paragraphs if it is bigger; the rest becomes a free block. */
+void Machine::splitBlock(uint32_t seg, uint32_t paras) {
+  const uint32_t a = seg << 4, size = rd16(a + 3);
+  if (size <= paras) return;
+  const uint32_t rest = seg + paras + 1, b = rest << 4;
+  mem[b] = mem[a]; wr16(b + 1, 0); wr16(b + 3, size - paras - 1);
+  std::memset(mem + b + 5, 0, 11);
+  mem[a] = 'M'; wr16(a + 3, paras);
+}
+
+/** First fit. Returns the block's segment (after its MCB), or 0 with the error code (7 broken chain, 8 too little memory). */
+uint32_t Machine::memAlloc(uint32_t paras, uint32_t owner, uint32_t &largest, uint32_t &err) {
+  largest = 0; err = 0;
+  if (!mergeFree()) { err = 7; return 0; }
+  uint32_t found = 0;
+  eachBlock([&](uint32_t seg) {
+    const uint32_t a = seg << 4, size = rd16(a + 3);
+    if (rd16(a + 1) != 0) return true;
+    if (size > largest) largest = size;
+    if (size >= paras) { found = seg; return false; }
+    return true;
+  });
+  if (!found) { err = 8; return 0; }
+  splitBlock(found, paras);
+  wr16((found << 4) + 1, owner);
+  return found + 1;
+}
+
+/** The MCB of the block at `seg`, or 0 if `seg` doesn't start a block of the chain. */
+uint32_t Machine::blockMcb(uint32_t seg) {
+  uint32_t hit = 0;
+  eachBlock([&](uint32_t m) { if (m + 1 == seg) { hit = m; return false; } return m + 1 < seg; });
+  return hit;
+}
+
+uint32_t Machine::memFree(uint32_t seg) {
+  const uint32_t m = blockMcb(seg);
+  if (!m) return 9;
+  wr16((m << 4) + 1, 0);
+  return 0;
+}
+
+/** Resizes the block at `seg`. Returns 0, or 7/8/9 (with `max` = the most it can grow to for 8). */
+uint32_t Machine::memResize(uint32_t seg, uint32_t paras, uint32_t &max) {
+  const uint32_t m = blockMcb(seg);
+  max = 0;
+  if (!m) return 9;
+  const uint32_t a = m << 4, owner = rd16(a + 1);
+  if (!mergeFree()) return 7;
+  uint32_t size = rd16(a + 3);
+  if (paras > size) { // grow into a free block right after it
+    const uint32_t next = m + size + 1, b = next << 4;
+    if (mem[a] == 'M' && rd16(b + 1) == 0) size += rd16(b + 3) + 1;
+    max = size;
+    if (paras > size) return 8;
+    mem[a] = mem[b];
+    wr16(a + 3, size);
+  }
+  splitBlock(m, paras);
+  wr16(a + 1, owner);
+  return 0;
+}
+
+void Machine::freeOwnedBy(uint32_t psp) {
+  eachBlock([&](uint32_t m) { if (rd16((m << 4) + 1) == psp) wr16((m << 4) + 1, 0); return true; });
+  mergeFree();
+}
+
+/* ------------------------------------------------------------ starting programs */
+
+/**
+ * Starts a program from `b` (len bytes; exe: an MZ file, else a .COM). The environment is a copy of the current
+ * process's (or of `envSeg`'s if not 0), followed by the program's path ("C:\PROGRAM.COM"; the host writes the real
+ * one). `tail`: the command line as in a PSP (length byte, text, CR), or null for an empty one.
+ * fromGuest: called from INT 21h/4Bh, so the CPU is in the INT 21h stub: the parent is saved and continues when the
+ * program ends. Otherwise the program becomes the main program (loadSeg/loadBase). Returns 0 or a DOS error code.
+ */
+uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest) {
+  if (fromGuest && execDepth >= MAX_EXEC) return 4;
+  auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
+  uint32_t image = len, hdr = 0, minPara = 0, maxPara = 0xffff, nrel = 0, relAt = 0;
+  if (exe) {
+    if (len < 0x1c) return 11;
+    const uint32_t pages = w(4), last = w(2);
+    uint32_t size = pages * 512 - (last ? 512 - last : 0);
+    if (size > len) size = len;
+    hdr = w(8) * 16; nrel = w(6); relAt = w(0x18);
+    if (hdr > size || relAt + nrel * 4 > len) return 11;
+    image = size - hdr;
+    minPara = w(0x0a); maxPara = w(0x0c);
+  } else if (len > 0xff00) return 8;
+  // the environment
+  const uint32_t from = envSeg ? envSeg : rd16((curPsp << 4) + 0x2c);
+  uint32_t largest, err;
+  const uint32_t env = memAlloc(ENV_PARAS, DOS_OWNER, largest, err); // (owned by the program below)
+  if (!env) return err;
+  {
+    const uint32_t src = from << 4, dst = env << 4, cap = ENV_PARAS * 16 - 20;
+    uint32_t n = 0;
+    while (n < cap && !(mem[src + n] == 0 && (n == 0 || mem[src + n - 1] == 0))) { mem[dst + n] = mem[src + n]; n++; }
+    if (n && mem[dst + n - 1] != 0) mem[dst + n++] = 0;
+    mem[dst + n++] = 0;
+    mem[dst + n++] = 1; mem[dst + n++] = 0;
+    static const char name[] = "C:\\PROGRAM.COM";
+    std::memcpy(mem + dst + n, name, sizeof name);
+    if (exe) std::memcpy(mem + dst + n + 11, "EXE", 3);
+  }
+  // the program's block: a .COM gets the largest block, an .exe what its header asks for (at least its minimum)
+  const uint32_t imagePara = (image + 15) / 16 + 0x10;
+  uint32_t want = exe ? imagePara + maxPara : 0xffff;
+  if (want > 0xffff) want = 0xffff;
+  uint32_t psp = memAlloc(want, DOS_OWNER, largest, err);
+  if (!psp) {
+    const uint32_t need = exe ? imagePara + minPara : (len + 0x100 + 0x10 + 15) / 16;
+    if (largest < need) { memFree(env); return 8; }
+    psp = memAlloc(largest, DOS_OWNER, largest, err);
+  }
+  const uint32_t paras = rd16(((psp - 1) << 4) + 3);
+  wr16(((psp - 1) << 4) + 1, psp);
+  wr16(((env - 1) << 4) + 1, psp);
+  // the PSP
+  const uint32_t p = psp << 4;
+  std::memset(mem + p, 0, 0x100);
+  mem[p] = 0xcd; mem[p + 1] = 0x20;
+  wr16(p + 2, psp + paras);
+  for (int i = 0; i < 3; i++) { // INT 22h/23h/24h as they were (restored when it ends)
+    wr16(p + 0x0a + 4 * i, rd16((0x22 + i) * 4));
+    wr16(p + 0x0c + 4 * i, rd16((0x22 + i) * 4 + 2));
+  }
+  wr16(p + 0x16, curPsp);
+  wr16(p + 0x2c, env);
+  mem[p + 0x50] = 0xcd; mem[p + 0x51] = 0x21; mem[p + 0x52] = 0xcb; // far call PSP:0050 = INT 21h
+  if (tail) { const uint32_t n = tail[0] > 126 ? 126 : tail[0]; mem[p + 0x80] = uint8_t(n); std::memcpy(mem + p + 0x81, tail + 1, n); mem[p + 0x81 + n] = 0x0d; }
+  else { mem[p + 0x80] = 0; mem[p + 0x81] = 0x0d; }
+  // the name in the MCB (DOS 4+): from the host's path later; "PROGRAM" for now
+  std::memcpy(mem + ((psp - 1) << 4) + 8, "PROGRAM\0", 8);
+  // the program itself, and its registers
+  uint32_t cs, ip, ss, sp;
+  if (exe) {
+    const uint32_t seg = psp + 0x10;
+    std::memcpy(mem + (seg << 4), b + hdr, image);
+    for (uint32_t i = 0; i < nrel; i++) {
+      const uint32_t at = ((seg + w(relAt + 4 * i + 2)) << 4) + w(relAt + 4 * i);
+      if (at + 1 < MEM_SIZE) wr16(at, (rd16(at) + seg) & 0xffff);
+    }
+    cs = (seg + w(0x16)) & 0xffff; ip = w(0x14);
+    ss = (seg + w(0x0e)) & 0xffff; sp = w(0x10);
+  } else {
+    std::memcpy(mem + p + 0x100, b, len);
+    cs = ss = psp; ip = 0x100;
+    sp = paras >= 0x1000 ? 0xfffe : paras * 16 - 2;
+    wr16((ss << 4) + sp, 0); // ret goes to PSP:0000 (INT 20h)
+  }
+  if (fromGuest) {
+    // the parent continues after its INT 21h when the program ends: keep its registers (inside the stub, with
+    // its IRET frame on its stack) and its stack frame
+    Exec &e = execStack[execDepth++];
+    std::memcpy(e.r, cpu.r, sizeof e.r);
+    std::memcpy(e.s, cpu.s, sizeof e.s);
+    e.ip = cpu.ip; e.fl = cpu.fl; e.psp = curPsp;
+    const uint32_t f = (uint32_t(cpu.s[SS]) << 4) + cpu.sp();
+    for (int i = 0; i < 6; i++) e.frame[i] = mem[(f + i) & 0xfffff];
+    // INT 22h: where the parent continues (as DOS sets it)
+    wr16(p + 0x0a, rd16(f)); wr16(p + 0x0c, rd16(f + 2));
+  }
+  for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(psp);
+  cpu.s[CS] = uint16_t(cs); cpu.s[SS] = uint16_t(ss);
+  if (fromGuest) {
+    // the registers MS-DOS starts a program with
+    cpu.r[0] = 0; cpu.r[1] = 0xff; cpu.r[3] = 0; cpu.r[2] = psp; cpu.r[5] = 0x91c; cpu.r[6] = ip; cpu.r[7] = sp;
+    // the stub's IRET goes to the program's entry point
+    sp = (sp - 6) & 0xffff;
+    const uint32_t f = (ss << 4) + sp;
+    wr16(f, ip); wr16(f + 2, cs); wr16(f + 4, 0x202);
+    cpu.ip = BIOS_BASE + 0x21; cpu.s[CS] = BIOS_SEG;
+  } else {
+    cpu.ip = ip;
+    cpu.fl = 0x202;
+    loadSeg = psp;
+    loadBase = exe ? (psp + 0x10) << 4 : (p + 0x100);
+  }
+  cpu.setSp(sp);
+  curPsp = psp;
+  return 0;
+}
+
+/** INT 21h/4Bh AL=03h: loads an overlay at `seg` (an .exe gets its relocations with `reloc` added). Returns 0 or an error. */
+uint32_t Machine::loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t seg, uint32_t reloc) {
+  uint32_t hdr = 0, image = len, nrel = 0, relAt = 0;
+  auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
+  if (exe) {
+    if (len < 0x1c) return 11;
+    uint32_t size = w(4) * 512 - (w(2) ? 512 - w(2) : 0);
+    if (size > len) size = len;
+    hdr = w(8) * 16; nrel = w(6); relAt = w(0x18);
+    if (hdr > size || relAt + nrel * 4 > len) return 11;
+    image = size - hdr;
+  }
+  if ((seg << 4) + image > MEM_TOP << 4) return 8;
+  std::memcpy(mem + (seg << 4), b + hdr, image);
+  for (uint32_t i = 0; i < nrel; i++) {
+    const uint32_t at = ((seg + w(relAt + 4 * i + 2)) << 4) + w(relAt + 4 * i);
+    if (at + 1 < MEM_SIZE) wr16(at, (rd16(at) + reloc) & 0xffff);
+  }
+  return 0;
+}
+
+/* ------------------------------------------------------------ ending programs */
+
+/**
+ * The current program ends with `code` (4Ch's AL). resident: it stays in memory with `keep` paragraphs (31h, INT 27h).
+ * A program started with EXEC returns to its parent; the main program stops the machine with `reason`.
+ */
+void Machine::endProgram(uint32_t code, bool resident, uint32_t keep, const char *reason) {
+  const uint32_t psp = curPsp, p = psp << 4;
+  lastReturn = (code & 0xff) | (resident ? 0x300 : 0);
+  if (resident) {
+    uint32_t max;
+    memResize(psp, keep < 6 ? 6 : keep, max);
+  } else freeOwnedBy(psp);
+  for (int i = 0; i < 3; i++) { // INT 22h/23h/24h back as they were before the program
+    wr16((0x22 + i) * 4, rd16(p + 0x0a + 4 * i));
+    wr16((0x22 + i) * 4 + 2, rd16(p + 0x0c + 4 * i));
+  }
+  if (execDepth == 0) {
+    curPsp = SHELL_PSP;
+    exitCode = int32_t(code & 0xff);
+    stop(reason);
+    return;
+  }
+  const Exec &e = execStack[--execDepth];
+  std::memcpy(cpu.r, e.r, sizeof e.r);
+  std::memcpy(cpu.s, e.s, sizeof e.s);
+  cpu.ip = e.ip; cpu.fl = e.fl;
+  curPsp = e.psp;
+  const uint32_t f = (uint32_t(cpu.s[SS]) << 4) + cpu.sp();
+  for (int i = 0; i < 6; i++) mem[(f + i) & 0xfffff] = e.frame[i];
+  cpu.setStackedFlags(CF, 0); // EXEC succeeded
+  host_dos(EV_CHILD_END);
+}
+
+/* ------------------------------------------------------------ INT 21h */
+
+/** The memory and process functions. Returns false if `ah` isn't one of them. */
+bool Machine::int21Process(uint32_t ah, uint32_t al) {
+  uint32_t *r = cpu.r;
+  auto fail = [&](uint32_t code) { cpu.setReg(0, 2, code); cpu.setStackedFlags(CF, CF); };
+  switch (ah) {
+    case 0x00: endProgram(0, false, 0, "Program terminated (INT 21h/00h)"); return true;
+    case 0x31: endProgram(al, true, r[2] & 0xffff, "Program stayed resident (INT 21h/31h)"); return true;
+    case 0x4c: {
+      char m[64];
+      Str(m, sizeof m).add("Program terminated (exit code ").num(al).add(")");
+      endProgram(al, false, 0, m);
+      return true;
+    }
+    case 0x4d: cpu.setReg(0, 2, lastReturn); lastReturn = 0; cpu.setStackedFlags(CF, 0); return true;
+    case 0x51: case 0x62: cpu.setReg(3, 2, curPsp); return true;
+    case 0x52: cpu.s[ES] = uint16_t(SHELL_PSP); cpu.setReg(3, 2, LOL_OFF); return true;
+    case 0x48: {
+      uint32_t largest, err;
+      const uint32_t seg = memAlloc(r[3] & 0xffff, curPsp, largest, err);
+      if (!seg) { fail(err); if (err == 8) cpu.setReg(3, 2, largest); return true; }
+      cpu.setReg(0, 2, seg); cpu.setStackedFlags(CF, 0);
+      return true;
+    }
+    case 0x49: { const uint32_t e = memFree(cpu.s[ES]); if (e) fail(e); else { mergeFree(); cpu.setStackedFlags(CF, 0); } return true; }
+    case 0x4a: {
+      uint32_t max;
+      const uint32_t e = memResize(cpu.s[ES], r[3] & 0xffff, max);
+      if (e) { fail(e); if (e == 8) cpu.setReg(3, 2, max); return true; }
+      cpu.setStackedFlags(CF, 0);
+      return true;
+    }
+    default: return false;
+  }
+}
+
+} // namespace pa

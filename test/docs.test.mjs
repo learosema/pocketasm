@@ -34,7 +34,8 @@ describe('documentation', () => {
 
   it('documents every INT 21h function the machine handles', () => {
     const handled = [...cases('core/src/machine.cpp', 'bool Machine::int21(', 'int Machine::lineEdit('),
-      ...cases('js/core/dosfs.js', 'int21(ah, m) {', '\n  create(')];
+      ...cases('core/src/dos.cpp', 'bool Machine::int21Process(', '} // namespace pa'),
+      ...cases('js/core/dosfs.js', 'int21(ah, m) {', '\n  create(')].filter((n) => n < 0x100);
     const documented = rows(read('docs/bios-dos.md'), '## INT 21h');
     const missing = handled.filter((ah) => !documented.has(ah)).map(h2);
     assert.deepEqual(missing, [], 'missing in docs/bios-dos.md');

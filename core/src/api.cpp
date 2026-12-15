@@ -22,6 +22,16 @@ EXPORT(pa_stop_reason) const char *pa_stop_reason() { return M.stopReason; }
 EXPORT(pa_reset) void pa_reset() { M.reset(); }
 EXPORT(pa_load) int pa_load(uint32_t len, uint32_t org) { return len <= sizeof loadBuf && M.load(loadBuf, len, org) ? 1 : 0; }
 EXPORT(pa_load_exe) int pa_load_exe(uint32_t len) { return len <= sizeof loadBuf && M.loadExe(loadBuf, len) ? 1 : 0; }
+// DOS processes: one more program started at load time (after an autoexec program ended or stayed resident), and
+// INT 21h/4Bh (EXEC, from dosfs.js) with the command line in pa_tail_buf() (length byte, text, CR)
+static uint8_t tailBuf[128];
+EXPORT(pa_tail_buf) uint8_t *pa_tail_buf() { return tailBuf; }
+EXPORT(pa_exec_top) int pa_exec_top(uint32_t len, int exe) { return len <= sizeof loadBuf ? int(M.startProgram(loadBuf, len, exe != 0, 0, nullptr, false)) : 8; }
+EXPORT(pa_exec) int pa_exec(uint32_t len, int exe, uint32_t envSeg) { return len <= sizeof loadBuf ? int(M.startProgram(loadBuf, len, exe != 0, envSeg, tailBuf, true)) : 8; }
+EXPORT(pa_load_overlay) int pa_load_overlay(uint32_t len, int exe, uint32_t seg, uint32_t reloc) { return len <= sizeof loadBuf ? int(M.loadOverlay(loadBuf, len, exe != 0, seg, reloc)) : 8; }
+EXPORT(pa_get_psp) uint32_t pa_get_psp() { return M.curPsp; }
+/** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
+EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
 EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }
 EXPORT(pa_step_one) int pa_step_one() { return M.stepOne(); }
 EXPORT(pa_step_over) int pa_step_over(uint32_t nextAddr) { return M.stepOver(nextAddr); }

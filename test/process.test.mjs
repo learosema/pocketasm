@@ -1,0 +1,313 @@
+// DOS memory and processes: the memory blocks (INT 21h 48h/49h/4Ah, 52h), EXEC (4Bh) and the return code (4Dh),
+// TSRs (31h, INT 27h) and the autoexec programs that run before the program.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { Machine } from '../js/core/machine.js';
+import { ok } from './helpers.mjs';
+
+const enc = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+const asm = (src, opts) => ok(src, opts);
+
+/** Loads `src` (a .COM) with `files` on drive C: and autoexec programs, runs it until it ends. */
+function run(src, { files = {}, autoexec = [], budget = 5_000_000 } = {}) {
+  const r = asm(src);
+  const m = new Machine();
+  for (const [name, data] of Object.entries(files)) m.dos.drives.C.put(name, data);
+  m.load(r.bytes, r.org, { autoexec });
+  const res = m.run(budget);
+  const at = (name) => (m.loadSeg << 4) + r.symbols.get(name).v;
+  const word = (name) => m.mem[at(name)] | (m.mem[at(name) + 1] << 8);
+  return { m, r, res, word, byte: (name) => m.mem[at(name)] };
+}
+
+/** The memory blocks from the first MCB (52h's list of lists): [{ seg, sig, owner, size }]. */
+function blocks(m) {
+  const w = (a) => m.mem[a] | (m.mem[a + 1] << 8);
+  let seg = 0x0fc0;
+  const out = [];
+  for (let n = 0; n < 100; n++) {
+    const a = seg << 4, sig = String.fromCharCode(m.mem[a]);
+    out.push({ seg, sig, owner: w(a + 1), size: w(a + 3) });
+    if (sig !== 'M') break;
+    seg += w(a + 3) + 1;
+  }
+  return out;
+}
+
+const CHILD = asm(`org 100h
+  mov ah, 9
+  mov dx, msg
+  int 21h
+  mov ah, 40h            ; the command line from the PSP
+  mov bx, 1
+  xor ch, ch
+  mov cl, [80h]
+  mov dx, 81h
+  int 21h
+  mov ax, 4C07h
+  int 21h
+msg db 'child:$'`).bytes;
+
+// a TSR: INT 60h returns AX = 1234h; keeps only the code up to resident_end
+const TSR = asm(`org 100h
+  mov ax, 2560h
+  mov dx, handler
+  int 21h
+  mov ah, 9
+  mov dx, msg
+  int 21h
+  mov dx, (resident_end + 15) / 16
+  mov ax, 3100h
+  int 21h
+handler:
+  mov ax, 1234h
+  iret
+resident_end:
+msg db 'TSR loaded. $'`).bytes;
+
+describe('DOS memory blocks', () => {
+  it('a .COM program owns all memory: 48h fails until it shrinks with 4Ah, then allocates, frees', () => {
+    const { res, word, byte } = run(`org 100h
+  mov ah, 48h
+  mov bx, 100h
+  int 21h
+  mov [err1], ax
+  mov [big1], bx
+  setc [cf1]
+  push cs
+  pop es
+  mov ah, 4Ah
+  mov bx, 1000h
+  int 21h
+  setc [cf2]
+  mov ah, 48h
+  mov bx, 100h
+  int 21h
+  mov [seg1], ax
+  mov ah, 48h
+  mov bx, 0FFFFh
+  int 21h
+  mov [big2], bx
+  mov es, [seg1]
+  mov ah, 49h
+  int 21h
+  setc [cf3]
+  mov ax, es              ; not the start of a block
+  inc ax
+  mov es, ax
+  mov ah, 49h
+  int 21h
+  mov [err4], ax
+  setc [cf4]
+  mov ah, 4Ah             ; growing back (the block after it is free)
+  push cs
+  pop es
+  mov bx, 2000h
+  int 21h
+  setc [cf5]
+  ret
+err1 dw 0
+big1 dw 0
+seg1 dw 0
+big2 dw 0
+err4 dw 0
+cf1 db 0
+cf2 db 0
+cf3 db 0
+cf4 db 0
+cf5 db 0`);
+    assert.equal(res, 'exit');
+    assert.equal(byte('cf1'), 1);
+    assert.equal(word('err1'), 8, 'not enough memory');
+    assert.equal(word('big1'), 0, 'no free block');
+    assert.equal(byte('cf2'), 0);
+    assert.equal(word('seg1'), 0x2001, 'right after the program\'s 64 KB (and its MCB)');
+    assert.equal(word('big2'), 0xa000 - 0x2001 - 0x100 - 1, 'the largest free block');
+    assert.equal(byte('cf3'), 0, 'freed');
+    assert.equal(byte('cf4'), 1, 'not a block');
+    assert.equal(word('err4'), 9);
+    assert.equal(byte('cf5'), 0);
+  });
+
+  it('starts with a chain up to A000h; 52h points to the first block; the program is at 1000h', () => {
+    const { m, res, word } = run(`org 100h
+  mov ah, 52h
+  int 21h
+  mov ax, [es:bx-2]
+  mov [first], ax
+  ret
+first dw 0`);
+    assert.equal(res, 'exit');
+    assert.equal(word('first'), 0x0fc0);
+    assert.equal(m.loadSeg, 0x1000);
+    const b = blocks(m);
+    assert.equal(b.at(-1).sig, 'Z');
+    assert.equal(b.at(-1).seg + b.at(-1).size + 1, 0xa000);
+  });
+});
+
+describe('EXEC', () => {
+  const PARENT = `org 100h
+  push cs
+  pop es
+  mov ah, 4Ah             ; make room
+  mov bx, 1000h
+  int 21h
+  mov [params + 4], cs
+  mov [sp_before], sp
+  mov ax, 4B00h
+  mov dx, fname
+  mov bx, params
+  int 21h
+  setc [cf]
+  mov [err], ax
+  mov [sp_after], sp
+  mov ah, 4Dh
+  int 21h
+  mov [code], ax
+  mov ah, 51h
+  int 21h
+  mov [psp], bx
+  mov ah, 9
+  mov dx, back
+  int 21h
+  ret
+fname db 'CHILD.COM', 0
+params dw 0, tail, 0, 0, 0, 0, 0
+tail db 4, ' a b', 13
+back db '|back$'
+sp_before dw 0
+sp_after dw 0
+code dw 0
+err dw 0
+psp dw 0
+cf db 0`;
+
+  it('runs a .COM program with a command line and returns; 4Dh gives its exit code', () => {
+    const { m, res, word, byte } = run(PARENT, { files: { 'CHILD.COM': CHILD } });
+    assert.equal(res, 'exit');
+    assert.equal(m.output, 'child: a b|back');
+    assert.equal(byte('cf'), 0);
+    assert.equal(word('code'), 0x0007, 'AL = exit code, AH = 0: ended normally');
+    assert.equal(word('sp_after'), word('sp_before'), 'the parent\'s stack is back');
+    assert.equal(word('psp'), 0x1000, 'the parent is the running program again');
+    assert.equal(m.exitCode, 0, 'the parent\'s own exit');
+    const b = blocks(m);
+    assert.ok(!b.some((x) => x.owner !== 0 && x.owner > 0x1000), 'the child\'s memory was freed');
+  });
+
+  it('runs an .exe program', () => {
+    const exe = asm(`format MZ
+entry main:start
+segment main
+start:  mov ax, text
+        mov ds, ax
+        mov dx, msg
+        mov ah, 9
+        int 21h
+        mov ax, 4c03h
+        int 21h
+segment text
+msg db 'exe$'`, { syntax: 'fasm' }).bytes;
+    const { m, res, word } = run(PARENT.replace("'CHILD.COM'", "'CHILD.EXE'"), { files: { 'CHILD.EXE': exe } });
+    assert.equal(res, 'exit');
+    assert.equal(m.output, 'exe|back');
+    assert.equal(word('code'), 3);
+  });
+
+  it('reports a missing file (AX = 2) and too little memory (AX = 8: the parent didn\'t shrink)', () => {
+    const missing = run(PARENT, {});
+    assert.equal(missing.byte('cf'), 1);
+    assert.equal(missing.word('err'), 2);
+    const full = run(PARENT.replace('mov bx, 1000h\n', 'mov bx, 9000h\n'), { files: { 'CHILD.COM': CHILD } });
+    assert.equal(full.byte('cf'), 1);
+    assert.equal(full.word('err'), 8);
+    assert.equal(full.m.output, '|back');
+  });
+
+  it('runs a TSR (INT 27h): it stays in memory, 4Dh says so (AH = 3), and its handler works afterwards', () => {
+    const tsr27 = asm(`org 100h
+  mov ax, 2560h
+  mov dx, handler
+  int 21h
+  mov dx, resident_end
+  int 27h
+handler:
+  mov ax, 1234h
+  iret
+resident_end:`).bytes;
+    const { res, word } = run(PARENT.replace('  mov ah, 51h', '  int 60h\n  mov [v], ax\n  mov ah, 51h') + '\nv dw 0', { files: { 'CHILD.COM': tsr27 } });
+    assert.equal(res, 'exit');
+    assert.equal(word('code') >> 8, 3, 'stayed resident');
+    assert.equal(word('v'), 0x1234);
+  });
+
+  it('loads an overlay (AL = 03h) at a segment', () => {
+    const ovl = enc('OVERLAY!');
+    const { res, m, byte, word } = run(`org 100h
+  push cs
+  pop es
+  mov ah, 4Ah
+  mov bx, 1000h
+  int 21h
+  mov ah, 48h
+  mov bx, 10h
+  int 21h
+  mov [params], ax
+  mov ax, 4B03h
+  mov dx, fname
+  mov bx, params
+  int 21h
+  setc [cf]
+  ret
+fname db 'DATA.OVL', 0
+params dw 0, 0
+cf db 0`, { files: { 'DATA.OVL': ovl } });
+    assert.equal(res, 'exit');
+    assert.equal(byte('cf'), 0);
+    const seg = word('params');
+    assert.equal(String.fromCharCode(...m.mem.slice(seg << 4, (seg << 4) + 8)), 'OVERLAY!');
+  });
+});
+
+describe('autoexec (TSRs before the program)', () => {
+  const MAIN = `org 100h
+  int 60h
+  mov [v], ax
+  mov ah, 51h
+  int 21h
+  mov [psp], bx
+  ret
+v dw 0
+psp dw 0`;
+
+  it('runs a TSR first: it stays resident, its handler serves the program, which loads above it', () => {
+    const { m, res, word } = run(MAIN, { autoexec: [{ bytes: TSR, path: 'C:\\TSR.COM' }] });
+    assert.equal(res, 'exit');
+    assert.equal(word('v'), 0x1234);
+    assert.equal(m.output, 'TSR loaded. ');
+    const b = blocks(m);
+    const tsr = b.find((x) => x.owner === 0x1000 && x.seg === 0x0fff);
+    assert.ok(tsr, 'the TSR\'s block is still there');
+    const keep = Math.ceil((TSR.length + 0x100) / 16);
+    assert.ok(tsr.size < keep, `it kept only the resident part (${tsr.size} paragraphs)`);
+    assert.ok(word('psp') > 0x1000 + tsr.size, 'the program is above it');
+    assert.equal(m.loadSeg, word('psp'), 'the debugger knows where the program is');
+    const name = String.fromCharCode(...m.mem.slice((0x0fff << 4) + 8, (0x0fff << 4) + 11));
+    assert.equal(name, 'TSR', 'the MCB has the TSR\'s name');
+  });
+
+  it('gives an autoexec program its command line', () => {
+    const { m } = run('org 100h\n  ret', { autoexec: [{ bytes: CHILD, cmdline: '/A220', path: 'C:\\CHILD.COM' }] });
+    assert.equal(m.output, 'child: /A220');
+  });
+
+  it('refuses an autoexec program that waits for a key or never ends', () => {
+    const r = asm('org 100h\n  mov ah, 1\n  mov ah, 0\n  int 16h\n  ret');
+    const m = new Machine();
+    assert.throws(() => m.load(r.bytes, r.org, { autoexec: [{ bytes: r.bytes, path: 'C:\\WAIT.COM' }] }), /C:\\WAIT\.COM waits for a key/);
+    const loop = asm('org 100h\n  jmp $').bytes;
+    m.autoexecBudget = 2e6;
+    assert.throws(() => m.load(r.bytes, r.org, { autoexec: [{ bytes: loop, path: 'C:\\LOOP.COM' }] }), /still running after 2 million/);
+  });
+});

@@ -184,9 +184,9 @@ function startRunning() {
 }
 
 const COMMANDS = {
-  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '' }) {
+  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [] }) {
     running = false;
-    m.load(bytes, org, { cmdline, exe, cwd, path });
+    m.load(bytes, org, { cmdline, exe, cwd, path, autoexec });
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
   },
