@@ -33,7 +33,8 @@ public:
   uint16_t fcw = 0x037f, fsw = 0, ftw = 0xffff, fop = 0;
   uint32_t fip = 0, fdp = 0;
   uint32_t ipStart = 0; // the current instruction's IP (its first prefix)
-  uint8_t fpuUsed = 0;  // an FPU instruction ran since the reset (the debugger shows the FPU then)
+  uint8_t fpuUsed = 0;
+  uint64_t mm[8] = {};  // MMX registers (mmx.cpp)  // an FPU instruction ran since the reset (the debugger shows the FPU then)
   void fpuReset();
 
   uint8_t *mem = nullptr;
@@ -136,6 +137,11 @@ private:
   uint32_t floadEnv(int osz);
   void fpremFlags(double x, double y, double r);
   void fprem(double x, double y, bool nearest);
+  bool mmx(uint32_t op);
+  uint64_t mmxRM();
+  void mmxTouch();
+  uint64_t mmxShift(uint64_t v, uint64_t cnt, int bits, int kind);
+  void cpuid();
 };
 
 } // namespace pa

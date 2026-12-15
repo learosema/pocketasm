@@ -16,7 +16,7 @@ function stripComment(s) {
   return s;
 }
 
-const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolute|warning)/i;
+const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolute|warning)\b/i;
 
 /**
  * NASM lines -> internal (FASM-flavoured) lines, one output line per input line (comments are dropped).

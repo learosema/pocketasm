@@ -16,6 +16,15 @@ const SHIFT = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'sal', 'sar'];
 const MEM16 = ['bx+si', 'bx+di', 'bp+si', 'bp+di', 'si', 'di', 'bp', 'bx'];
 const SEG_PREFIX = { 0x26: 'es', 0x2e: 'cs', 0x36: 'ss', 0x3e: 'ds', 0x64: 'fs', 0x65: 'gs' };
 
+// MMX `op mm, mm/m64` (0F xx)
+const MMX = {
+  0x60: 'punpcklbw', 0x61: 'punpcklwd', 0x62: 'punpckldq', 0x63: 'packsswb', 0x64: 'pcmpgtb', 0x65: 'pcmpgtw', 0x66: 'pcmpgtd', 0x67: 'packuswb',
+  0x68: 'punpckhbw', 0x69: 'punpckhwd', 0x6a: 'punpckhdq', 0x6b: 'packssdw', 0x74: 'pcmpeqb', 0x75: 'pcmpeqw', 0x76: 'pcmpeqd',
+  0xd1: 'psrlw', 0xd2: 'psrld', 0xd3: 'psrlq', 0xd5: 'pmullw', 0xd8: 'psubusb', 0xd9: 'psubusw', 0xdb: 'pand', 0xdc: 'paddusb', 0xdd: 'paddusw', 0xdf: 'pandn',
+  0xe1: 'psraw', 0xe2: 'psrad', 0xe5: 'pmulhw', 0xe8: 'psubsb', 0xe9: 'psubsw', 0xeb: 'por', 0xec: 'paddsb', 0xed: 'paddsw', 0xef: 'pxor',
+  0xf1: 'psllw', 0xf2: 'pslld', 0xf3: 'psllq', 0xf5: 'pmaddwd', 0xf8: 'psubb', 0xf9: 'psubw', 0xfa: 'psubd', 0xfc: 'paddb', 0xfd: 'paddw', 0xfe: 'paddd',
+};
+
 const hex = (v) => '0x' + v.toString(16);
 const signed = (v, bits) => (v >= 2 ** (bits - 1) ? v - 2 ** bits : v);
 const sx = (v) => (v < 0 ? '-' + hex(-v) : '+' + hex(v)); // +0x5 / -0x1
@@ -217,6 +226,16 @@ export function disasm(read, ip = 0) {
     else if (op2 >= 0x90 && op2 < 0xa0) { const m = modrm(); set('set' + CC[op2 & 15], E(m, 8, true)); }
     else if (op2 >= 0xc8 && op2 <= 0xcf) set('bswap', R32[op2 & 7]);
     else if (op2 >= 0x40 && op2 < 0x50) { const m = modrm(); set('cmov' + CC[op2 & 15], G(m, vbits), E(m, vbits)); }
+    else if (!o32 && MMX[op2]) { const m = modrm(); set(MMX[op2], 'mm' + m.reg, m.mem ?? 'mm' + m.rm); }
+    else if (!o32 && op2 >= 0x71 && op2 <= 0x73) {
+      const m = modrm();
+      const name = { 0x71: ['psrlw', 'psraw', 'psllw'], 0x72: ['psrld', 'psrad', 'pslld'], 0x73: ['psrlq', null, 'psllq'] }[op2][(m.reg - 2) / 2];
+      if (m.mem !== null || ![2, 4, 6].includes(m.reg) || !name) return bad();
+      set(name, 'mm' + m.rm, hex(b()));
+    } else if (!o32 && (op2 === 0x6e || op2 === 0x7e)) { const m = modrm(); const rm = m.mem === null ? R32[m.rm] : 'dword ' + m.mem; if (op2 === 0x6e) set('movd', 'mm' + m.reg, rm); else set('movd', rm, 'mm' + m.reg); }
+    else if (!o32 && (op2 === 0x6f || op2 === 0x7f)) { const m = modrm(); const rm = m.mem ?? 'mm' + m.rm; if (op2 === 0x6f) set('movq', 'mm' + m.reg, rm); else set('movq', rm, 'mm' + m.reg); }
+    else if (op2 === 0x77) set('emms');
+    else if (op2 === 0xc7) { const m = modrm(); if (m.mem === null || m.reg !== 1) return bad(); set('cmpxchg8b', 'qword ' + m.mem); }
     else {
       const simple = { 0x0b: 'ud2', 0x31: 'rdtsc', 0xa2: 'cpuid', 0x06: 'clts', 0x08: 'invd', 0x09: 'wbinvd', 0xa0: 'push fs', 0xa1: 'pop fs', 0xa8: 'push gs', 0xa9: 'pop gs' };
       if (simple[op2]) { const [mn, ...o] = simple[op2].split(' '); set(mn, ...o); }

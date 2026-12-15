@@ -56,6 +56,7 @@ void CPU::reset() {
   halted = 0; waiting = 0; hasError = 0; error[0] = 0; irqWindow = 0; shadow = 0; breakHit = 0;
   fpuReset();
   fpuUsed = 0;
+  for (auto &x : mm) x = 0;
 }
 
 void CPU::fault(const char *msg) {
@@ -757,6 +758,19 @@ void CPU::stringOp(int op, int sz, int rep) {
   }
 }
 
+/**
+ * CPUID: a Pentium MMX (family 5, model 4) with what this CPU has: FPU, TSC (rdtsc), CX8 (cmpxchg8b), CMOV, MMX.
+ * The vendor is "PocketASMx86".
+ */
+void CPU::cpuid() {
+  const uint32_t leaf = r[0];
+  auto str = [](const char *s) { return uint32_t(uint8_t(s[0])) | (uint32_t(uint8_t(s[1])) << 8) | (uint32_t(uint8_t(s[2])) << 16) | (uint32_t(uint8_t(s[3])) << 24); };
+  if (leaf == 0) { r[0] = 1; r[3] = str("Pock"); r[2] = str("etAS"); r[1] = str("Mx86"); }
+  else if (leaf == 1) { r[0] = 0x0543; r[3] = 0; r[1] = 0; r[2] = (1u << 0) | (1u << 4) | (1u << 8) | (1u << 15) | (1u << 23); }
+  else if (leaf == 0x80000000u) { r[0] = 0x80000000u; r[3] = r[1] = r[2] = 0; }
+  else { r[0] = r[3] = r[1] = r[2] = 0; }
+}
+
 void CPU::exec0f(int osz) {
   uint32_t op = fetch8();
   if (op >= 0x80 && op <= 0x8f) { uint32_t d = uint32_t(int32_t(int16_t(fetch16()))); if (cond(op & 15)) ip = (ip + d) & 0xffff; return; }
@@ -853,7 +867,35 @@ void CPU::exec0f(int osz) {
       return;
     }
     case 0x31: { uint64_t t = uint64_t(icount); r[0] = uint32_t(t); r[2] = uint32_t(t >> 32); return; }
+    case 0xa2: cpuid(); return;
+    case 0xb0: case 0xb1: { // cmpxchg r/m, r: compare the accumulator with r/m; equal: r/m = r, else the accumulator = r/m
+      modrm();
+      const int sz = op == 0xb0 ? 1 : osz;
+      const uint32_t dst = readRM(sz), acc = getReg(0, sz);
+      alu(7, acc, dst, sz);
+      if (fl & ZF) writeRM(sz, getReg(regf, sz));
+      else { writeRM(sz, dst); setReg(0, sz, dst); } // (the destination is written either way, like the CPU)
+      return;
+    }
+    case 0xc0: case 0xc1: { // xadd r/m, r: r = r/m, r/m = the sum
+      modrm();
+      const int sz = op == 0xc0 ? 1 : osz;
+      const uint32_t dst = readRM(sz), src = getReg(regf, sz);
+      const uint32_t sum = alu(0, dst, src, sz);
+      setReg(regf, sz, dst);
+      writeRM(sz, sum);
+      return;
+    }
+    case 0xc7: { // cmpxchg8b m64
+      modrm();
+      if (mod == 3 || regf != 1) { fault("Invalid opcode 0F C7"); return; }
+      const uint64_t m = rq(eaSeg, eaOff), cmp = (uint64_t(r[2]) << 32) | r[0];
+      if (m == cmp) { wq(eaSeg, eaOff, (uint64_t(r[1]) << 32) | r[3]); fl |= ZF; }
+      else { r[0] = uint32_t(m); r[2] = uint32_t(m >> 32); fl &= ~ZF; }
+      return;
+    }
     default: {
+      if (osz == 2 && mmx(op)) return;
       char m[48];
       Str(m, sizeof m).add("Invalid or unsupported opcode 0F ").hex(op, 2);
       fault(m);

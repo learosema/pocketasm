@@ -70,6 +70,10 @@ for (let n = 0; n < 6; n++) {
     add(`inc ${r}`); add(`dec ${r}`); add(`neg ${r}`); add(`not ${r}`, { mask: 0 });
     add(`mov ${r}, ${pr(sz)}`); add(`xchg ${r}, ${pr(sz)}`);
     const m = pick(M16);
+    // xadd and cmpxchg (486): registers and memory; cmpxchg with equal values too (the accumulator copied first)
+    add(`xadd ${pr(sz)}, ${pr(sz)}`); add(`xadd ${szName[sz]} ${m}, ${pr(sz)}`, { mem: m });
+    add(`cmpxchg ${pr(sz)}, ${pr(sz)}`); add(`cmpxchg ${szName[sz]} ${m}, ${pr(sz)}`, { mem: m });
+    { const v = rnd32(); add(`cmpxchg ${sz === 1 ? 'cl' : sz === 2 ? 'cx' : 'ecx'}, ${sz === 1 ? 'dl' : sz === 2 ? 'dx' : 'edx'}`, { regs: { eax: v, ecx: v } }); }
     add(`inc ${szName[sz]} ${m}`, { mem: m }); add(`neg ${szName[sz]} ${m}`, { mem: m }); add(`not ${szName[sz]} ${m}`, { mem: m });
     add(`mov ${szName[sz]} ${m}, ${immFor(sz)}`, { mem: m }); add(`mov ${pr(sz)}, ${szName[sz]} ${m}`, { mem: m });
     add(`xchg ${pr(sz)}, ${szName[sz]} ${m}`, { mem: m });
