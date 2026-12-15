@@ -14,7 +14,9 @@ instead of reopening it). The
 - **Open folder…** opens a folder of your device as a project (Chromium-based browsers: Chrome, Edge, the installed
   app). Changes are written back to the folder, so you can keep the project in git or edit it with other tools.
   Folders starting with `.` (like `.git`) and `node_modules` are left out.
-- **Import…** creates a project from a `.zip` file or from single files.
+- **Import…** creates a project from a `.zip` file or from single files; a `.COM`, `.EXE` or `.IMG` becomes its main file.
+  On a phone, a downloaded `.zip` (for example a demo from scene.org) opens this way, or with *Share* → PocketASM from
+  the downloads when the app is installed.
 - **Open URL…** (also in the **File** menu) creates a project from an address:
   - a GitHub repository or folder (`https://github.com/owner/repo`, `…/tree/main/folder`): all its files (files and
     folders starting with `.` are left out, and files over 4 MB);
