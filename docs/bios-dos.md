@@ -82,12 +82,49 @@ The ROM fonts are at `C000:0100` (8×16), `C000:1100` (8×14) and `C000:1F00` (8
 | 15h | 88h | extended memory in KB: 0 while the XMS or EMS driver owns it (the default), else AX = 16448 |
 | 2Fh | AX = 4300h, 4310h | XMS driver: installed (AL = 80h); its entry point in ES:BX (see [XMS](#xms-and-ems)) |
 | 67h | | EMS driver (see [EMS](#xms-and-ems)) |
+| 33h | | mouse driver (see [INT 33h: mouse](#int-33h-mouse)) |
 | 11h | | equipment: AX = 0021h |
 | 12h | | memory size: AX = 640 (KiB) |
 | 20h | | end the program (like INT 21h/4Ch with exit code 0) |
 | 27h | | end and stay resident: DX = bytes to keep from the PSP (rounded up to paragraphs) |
 | 0 | | divide error: stops the program ("Divide error") unless you hook it |
 | 3 | | breakpoint (`int3`): the debugger stops there |
+
+## INT 33h: mouse
+
+A Microsoft-compatible mouse driver is always there (INT 33h's vector doesn't point to an IRET). The mouse follows the
+pointer over the screen (on phones: your finger; a two-finger tap is a right click). Once a program has called
+AX=0000h, capturing the input (a click on the screen) also locks the pointer: then the mouse moves without limits,
+for games that read the movement (0Bh). Ctrl+Alt gives the pointer back. The cursor is drawn over the picture by
+PocketASM; it never changes video memory.
+
+Coordinates are virtual like the real driver's: 640 × 200 in text mode (multiples of 8: x / 8 is the column) and in
+mode 13h (x / 2 is the pixel); the real size in other modes.
+
+| AX | Function | Input | Result |
+|----|----------|-------|--------|
+| 0000h, 0021h | reset | | AX = FFFFh (installed), BX = 2 buttons; the cursor hidden in the middle |
+| 0001h / 0002h | show / hide the cursor | | (a counter, like the real driver: show after two hides needs two shows) |
+| 0003h | position and buttons | | BX = buttons (bit 0 left, 1 right, 2 middle), CX = x, DX = y |
+| 0004h | set the position | CX = x, DX = y | |
+| 0005h / 0006h | presses / releases since the last call | BX = button (0 left, 1 right, 2 middle) | AX = buttons, BX = count, CX/DX = where the last one was |
+| 0007h / 0008h | horizontal / vertical range | CX = min, DX = max | |
+| 0009h | graphics cursor | BX/CX = hot spot, ES:DX = 16 AND words, then 16 XOR words | |
+| 000Ah | text cursor | BX = 0, CX = AND mask, DX = XOR mask (on the cell's character and attribute) | |
+| 000Bh | movement since the last call | | CX, DX = mickeys |
+| 000Ch | event handler | CX = events (bit 0 moved, 1/2 left pressed/released, 3/4 right, 5/6 middle), ES:DX = far procedure | |
+| 000Fh | mickeys per 8 pixels | CX = horizontal (8), DX = vertical (16) | |
+| 0014h | swap the event handler | like 000Ch | CX, ES:DX = the old one |
+| 0015h–0017h | size of the driver state; save it to / restore it from ES:DX | | BX = size |
+| 001Ah / 001Bh | set / get the sensitivity | BX, CX, DX | |
+| 001Dh / 001Eh | set / get the display page | BX | |
+| 001Fh / 0020h | disable / enable the driver | | |
+| 0024h | version | | BX = 0805h, CH = 4 (PS/2) |
+| 0026h | largest coordinates | | CX = x, DX = y |
+
+**Event handlers** are called like an interrupt, when the CPU accepts interrupts (IF = 1), with AX = the events that
+happened, BX = buttons, CX/DX = position and SI/DI = the mickey counters. They end with `retf`; the registers are saved
+around them. The debugger can step into them.
 
 ## INT 21h: DOS
 

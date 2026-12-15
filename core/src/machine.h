@@ -82,6 +82,29 @@ public:
   void setExtMemory(uint32_t xmsKb, uint32_t emsKb);
   uint32_t xmsSize = 12288, emsSize = 4096;
   bool hleFar(int n);
+
+  /* the INT 33h mouse driver (mouse.cpp): the UI moves it and presses its buttons */
+  struct Mouse {
+    uint8_t installed, busy, disabled;
+    int32_t shown;                        // the cursor shows while >= 0
+    int32_t x, y, minX, maxX, minY, maxY; // virtual coordinates (640 x 200 in text mode and mode 13h)
+    uint32_t buttons;
+    uint32_t pressCount[3], releaseCount[3];
+    int32_t pressX[3], pressY[3], relX[3], relY[3];
+    int32_t mickX, mickY, rawX, rawY;     // since the last 0Bh; in total (for handlers)
+    double fracX, fracY;
+    uint32_t ratioX, ratioY;              // mickeys per 8 pixels
+    uint32_t handlerMask, handlerSeg, handlerOff, pending;
+    uint16_t textScreen, textCursor;
+    int32_t hotX, hotY;
+    uint16_t masks[32];                   // the graphics cursor: 16 AND rows, 16 XOR rows
+    uint32_t sensX, sensY, dblSpeed, page;
+  } mouse;
+  int32_t mouseInfo[48];
+  void mouseMoveTo(double fx, double fy);
+  void mouseMoveBy(double dx, double dy);
+  void mouseButtons(uint32_t b);
+  void mouseSnap();
   void setIpf(double v);
   double ipf() const { return ipf_; }
   /** BIOS timer ticks since midnight (0040:006C). */
@@ -185,6 +208,14 @@ private:
   bool int67();
   bool int15Ext(uint32_t ah);
   bool int2f();
+  void mouseInit();
+  void mouseReset();
+  void mouseDims(int32_t &w, int32_t &h) const;
+  void mouseClamp();
+  void mouseEvent(uint32_t bits);
+  void mouseFar(int n);
+  bool mouseDeliver();
+  bool int33();
   void clearText();
   void putChar(uint32_t ch);
   void setMode(uint32_t m);

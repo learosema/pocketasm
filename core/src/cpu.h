@@ -38,6 +38,7 @@ public:
   void step();
   void exec();
   void intr(int n);
+  void intrTo(uint16_t seg, uint16_t off); // like an interrupt, to seg:off (host-raised events)
   void setStackedFlags(uint32_t mask, uint32_t val);
   uint32_t linIP() const { return ((uint32_t(s[CS]) << 4) + ip) & 0xfffff; }
   uint32_t sp() const { return r[4] & 0xffff; }

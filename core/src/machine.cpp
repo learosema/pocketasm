@@ -158,6 +158,7 @@ void Machine::reset() {
   audioPos = 0;
   dosInit();
   extInit();
+  mouseInit();
 }
 
 /** Load an assembled program. org 0x100 -> .COM (a DOS program), 0x7C00 -> boot sector style, anything else: raw at 1000:org */
@@ -431,6 +432,7 @@ bool Machine::events() {
       cpu.intr(vec);
       delivered = true;
     }
+    if (!delivered) delivered = mouseDeliver(); // a mouse event for the program's handler
   }
   // the instruction at which the next edge is due (rounded up, so that the PIT time has really reached it then)
   nextTick = irq0Next >= PIT_NEVER ? NEVER : __builtin_ceil(icountAt(irq0Next) + 1e-6);
@@ -610,6 +612,7 @@ bool Machine::hle(int n) {
     case 0x27: endProgram(0, true, ((r[2] & 0xffff) + 15) >> 4, "Program stayed resident (INT 27h)"); return true;
     case 0x21: return int21(ah, al);
     case 0x2f: return int2f();
+    case 0x33: return int33();
     case 0x67: return int67();
     case 0x15:
       if (int15Ext(ah)) return true;

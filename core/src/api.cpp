@@ -35,6 +35,12 @@ EXPORT(pa_get_psp) uint32_t pa_get_psp() { return M.curPsp; }
 EXPORT(pa_set_ext_memory) void pa_set_ext_memory(uint32_t xmsKb, uint32_t emsKb) { M.setExtMemory(xmsKb, emsKb); }
 EXPORT(pa_get_xms_size) uint32_t pa_get_xms_size() { return M.xmsSize; }
 EXPORT(pa_get_ems_size) uint32_t pa_get_ems_size() { return M.emsSize; }
+// the mouse: absolute (0..1 of the screen) or relative (mickeys) movement, buttons (bit 0 left, 1 right, 2 middle)
+EXPORT(pa_mouse_to) void pa_mouse_to(double fx, double fy) { M.mouseMoveTo(fx, fy); }
+EXPORT(pa_mouse_by) void pa_mouse_by(double dx, double dy) { M.mouseMoveBy(dx, dy); }
+EXPORT(pa_mouse_buttons) void pa_mouse_buttons(uint32_t b) { M.mouseButtons(b); }
+/** installed, visible, x, y, width, height, hotspot x/y, text screen/cursor mask, buttons, then the 32 cursor mask words */
+EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
 EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }

@@ -561,6 +561,32 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('mouse (INT 33h): a click on the screen is a left click there, a two-finger tap a right click; the DOS cursor replaces the pointer', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    // left presses at 1000h, their x/y at 1002h/1004h, right presses at 1006h
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\n  mov ax, 1\n  int 33h\nagain:\n  mov ax, 5\n  xor bx, bx\n  int 33h\n  add [1000h], bx\n'
+      + '  test bx, bx\n  jz .r\n  mov [1002h], cx\n  mov [1004h], dx\n.r:\n  mov ax, 5\n  mov bx, 1\n  int 33h\n  add [1006h], bx\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse?.visible);
+    const w = (a) => app(page, `(p) => { const m = p.machine.mem, b = (p.machine.loadSeg << 4) + ${a}; return m[b] | (m[b + 1] << 8); }`);
+    const box = await page.locator('#screen').boundingBox();
+    await page.mouse.click(box.x + box.width * 0.75 + 2, box.y + box.height * 0.25 + 2);
+    await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] > 0; });
+    assert.equal(await w(0x1002), 480);
+    assert.equal(await w(0x1004), 48);
+    assert.equal(await page.evaluate(() => document.querySelector('#screen').style.cursor), 'none');
+    // two fingers: a right click (and no left click)
+    await page.evaluate(({ x, y }) => {
+      const c = document.querySelector('#screen');
+      const ev = (type, id, dx) => c.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: id, clientX: x + dx, clientY: y, bubbles: true, isPrimary: id === 11 }));
+      ev('pointerdown', 11, 0); ev('pointerdown', 12, 30); ev('pointerup', 12, 30); ev('pointerup', 11, 0);
+    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1006; return m[b] > 0; });
+    assert.equal(await w(0x1000), 1, 'still one left click');
+    await page.context().close();
+  });
+
   it('fits a 360 px phone without sideways scrolling (header with the project menu and icon buttons)', async () => {
     const page = await openApp(browser, server.url, { width: 360, height: 760 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);

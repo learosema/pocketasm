@@ -4,7 +4,7 @@ import { assemble, MNEMONICS } from './asm.js';
 import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
-import { TextRenderer, TEXT_W, TEXT_H } from './screen.js';
+import { TextRenderer, TEXT_W, TEXT_H, drawGraphicsCursor } from './screen.js';
 import { iconEl, fillIcons } from './icons.js';
 import { menuBar } from './menubar.js';
 import { themePreference, setTheme } from './theme.js';
@@ -45,6 +45,7 @@ const dialect = (nasmText) => (syntax === 'fasm' ? nasmToFasm(nasmText) : nasmTe
 const machine = new RemoteMachine();
 let result = null; // last assemble() result
 let running = false;
+let captured = false, hintTimer = 0, mouseWasInstalled = false; // input capture (see setCapture)
 let loaded = false; // machine holds a program
 let loadedBytes = new Uint8Array(0), loadedOrg = 0; // what start() loaded (runOrContinue compares)
 let rafId = 0;
@@ -1216,12 +1217,19 @@ let curMode = 0;
 
 function render() {
   const mode = machine.mode;
+  // the real pointer hides over the screen while the program shows its mouse cursor
+  const hidePointer = running && !!machine.mouse?.visible;
+  const mouseIn = !!machine.mouse?.installed;
+  if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
+  if ((canvas.style.cursor === 'none') !== hidePointer) canvas.style.cursor = hidePointer ? 'none' : '';
   if (mode === 0x13) {
     const { width, height } = machine.size();
     if (curMode !== 0x13 || canvas.width !== width || canvas.height !== height) {
       canvas.width = width; canvas.height = height; img13 = ctx.createImageData(width, height); curMode = 0x13; updateSmoothing(); if (screenWin) applyScale();
     }
     machine.renderMode13(img13);
+    const ms = machine.mouse;
+    if (ms?.visible && loaded && !machine.exited) drawGraphicsCursor(img13, machine.frame.pixels, width, height, machine.pal32, ms);
     ctx.putImageData(img13, 0, 0);
   } else {
     if (curMode !== 3) {
@@ -1230,9 +1238,11 @@ function render() {
     }
     const blink = (performance.now() >> 9) & 1;
     const m = machine;
+    const ms = m.mouse;
+    const mouse = ms?.visible && loaded && !m.exited ? { i: (ms.y >> 3) * 80 + (ms.x >> 3), and: ms.textScreen, xor: ms.textCursor } : null;
     if (textRenderer.render(imgText, { mem: m.mem, pal: m.pal, fontRam: m.fontRam, rows: m.textRows, charHeight: m.charHeight,
       charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, cursorShape: m.cursorShape, fontVersion: m.fontVersion,
-      paletteVersion: m.paletteVersion })) ctx.putImageData(imgText, 0, 0);
+      paletteVersion: m.paletteVersion, mouse })) ctx.putImageData(imgText, 0, 0);
   }
   const out = CONSOLE;
   // standard output (INT 21h) also goes to a console box, which keeps more than the screen and can be copied
@@ -1292,7 +1302,6 @@ canvas.addEventListener('pointerdown', () => { canvas.focus(); if (running) setC
  * and so do a click outside the screen, leaving the window and pausing. In full screen, Keyboard Lock (Chromium) lets
  * Esc and the browser's shortcuts through as well; holding Esc leaves full screen.
  */
-let captured = false, hintTimer = 0;
 const screenDoc = () => canvas.ownerDocument;
 const isFullscreen = () => screenDoc().fullscreenElement === SCREENWRAP;
 function setCapture(on) {
@@ -1304,6 +1313,7 @@ function setCapture(on) {
   else {
     for (const code of ['ControlLeft', 'AltLeft']) machine.key(code, '', false); // nothing stays held in the program
     nav.keyboard?.unlock?.();
+    if (screenDoc().pointerLockElement === canvas) screenDoc().exitPointerLock();
   }
   SCREENWRAP.classList.toggle('captured', on);
   const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-capture');
@@ -1314,18 +1324,19 @@ function setCapture(on) {
 function updateCaptureHint(flash = null) {
   const el = SCREENWRAP.querySelector('.capturehint'), d = screenDoc();
   const texts = {
-    captured: 'The keyboard goes to the program · Ctrl+Alt releases it',
+    captured: machine.mouse?.installed ? 'The keyboard and the mouse go to the program · Ctrl+Alt releases them' : 'The keyboard goes to the program · Ctrl+Alt releases it',
     esc: 'Esc went to the program · hold Esc to leave full screen · Ctrl+Alt releases',
-    click: 'Click to send the keyboard to the program',
+    click: machine.mouse?.installed ? 'Click to send the keyboard and the mouse to the program' : 'Click to send the keyboard to the program',
   };
   clearTimeout(hintTimer);
   let kind = flash;
   if (!kind && running && !captured && !isFullscreen() && d.defaultView.matchMedia('(any-pointer: fine)').matches) kind = 'click';
   el.hidden = !kind;
   if (kind) { el.textContent = texts[kind]; el.dataset.kind = kind; }
-  if (flash) hintTimer = setTimeout(() => updateCaptureHint(), 3000);
+  hintTimer = flash ? setTimeout(() => { hintTimer = 0; updateCaptureHint(); }, 3000) : 0;
   const sw = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-hint');
-  if (sw) sw.textContent = captured ? 'Ctrl+Alt releases the keyboard' : running ? 'Click the screen to capture the keyboard' : '';
+  const what = machine.mouse?.installed ? 'the keyboard and the mouse' : 'the keyboard';
+  if (sw) sw.textContent = captured ? `Ctrl+Alt releases ${what}` : running ? `Click the screen to capture ${what}` : '';
 }
 function capturedKey(e, down) {
   e.preventDefault();
@@ -1349,6 +1360,60 @@ function watchCapture(w) {
   });
 }
 watchCapture(window);
+
+/*
+ * The mouse (INT 33h): the pointer over the screen moves it (absolute), or with Pointer Lock (while captured, once the
+ * program has installed the driver) its movement does. Touch: a finger moves it there and holds the left button; a
+ * second finger makes it the right button (a two-finger tap is a right click).
+ */
+const touches = new Set();
+let touchTimer = 0, mouseHeld = 0;
+const pointerLocked = () => screenDoc().pointerLockElement === canvas;
+function mouseAt(e) {
+  const r = canvas.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  machine.mouseTo(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)));
+}
+const mouseLive = () => running;
+function setMouseButtons(b) { if (b !== mouseHeld) { mouseHeld = b; machine.mouseButtons(b); } }
+function lockPointer() {
+  if (captured && machine.mouse?.installed && !pointerLocked()) { try { canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* not allowed here */ } }
+}
+canvas.addEventListener('pointermove', (e) => {
+  if (!mouseLive()) return;
+  if (pointerLocked()) machine.mouseBy(e.movementX, e.movementY);
+  else if (e.pointerType !== 'touch' || touches.has(e.pointerId)) mouseAt(e);
+});
+canvas.addEventListener('pointerdown', (e) => {
+  if (!mouseLive()) return;
+  if (e.pointerType === 'touch') {
+    touches.add(e.pointerId);
+    if (touches.size === 1) {
+      mouseAt(e);
+      clearTimeout(touchTimer);
+      touchTimer = setTimeout(() => { touchTimer = 0; if (touches.size === 1) setMouseButtons(1); }, 60);
+    } else { clearTimeout(touchTimer); touchTimer = 0; setMouseButtons(2); }
+    return;
+  }
+  lockPointer();
+  if (!pointerLocked()) mouseAt(e);
+  setMouseButtons(e.buttons & 7);
+});
+const pointerUp = (e) => {
+  if (e.pointerType === 'touch') {
+    if (!touches.delete(e.pointerId)) return;
+    if (touches.size) return;
+    if (touchTimer) { clearTimeout(touchTimer); touchTimer = 0; if (mouseLive()) setMouseButtons(1); } // a quick tap: press, then release
+    if (mouseLive()) setTimeout(() => setMouseButtons(0), mouseHeld === 1 ? 30 : 0);
+    else mouseHeld = 0;
+    return;
+  }
+  if (mouseLive()) setMouseButtons(e.buttons & 7);
+};
+canvas.addEventListener('pointerup', pointerUp);
+canvas.addEventListener('pointercancel', pointerUp);
+canvas.addEventListener('contextmenu', (e) => { if (running || loaded) e.preventDefault(); }); // the right button is the program's
+
 
 // on-screen keys for touch devices
 const PAD_NAMES = { ArrowLeft: 'Left arrow', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowRight: 'Right arrow' };
