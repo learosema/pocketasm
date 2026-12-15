@@ -97,12 +97,13 @@ export class RemoteMachine {
 
   /**
    * Load a program (resets the machine). Rejects if it doesn't fit into memory. Options: cmdline (the PSP command
-   * line), stdin (text read as standard input, like `prog < file`; empty or null = the keyboard), exe (an MZ file).
+   * line), stdin (text read as standard input, like `prog < file`; empty or null = the keyboard), exe (an MZ file),
+   * cwd (the current directory it starts in, e.g. 'C:\\GAMES'), path (its own full DOS path, after the environment).
    */
-  async load(bytes, org, { cmdline = '', stdin = null, exe = false } = {}) {
+  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '' } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    await this._call('load', { bytes: copy, org, cmdline, stdin, exe });
+    await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path });
   }
 
   /* ------------------------------------------------------------ DOS drives */

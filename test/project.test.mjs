@@ -36,6 +36,16 @@ describe('projects', () => {
     assert.equal(problems.length, 2);
   });
 
+  it('gives the DOS path of a project path: on C: when every part is 8.3, else on a pasm.json drive', () => {
+    const p = project({ 'games/tetris/tetris.exe': 'x', 'My Assets/lvl/a.dat': 'y', [CONFIG_FILE]: JSON.stringify({ drives: { D: 'My Assets' } }) });
+    assert.equal(p.dosPathOf('games/tetris/tetris.exe'), 'C:\\GAMES\\TETRIS\\TETRIS.EXE');
+    assert.equal(p.dosPathOf('games/tetris'), 'C:\\GAMES\\TETRIS');
+    assert.equal(p.dosPathOf(''), 'C:\\');
+    assert.equal(p.dosPathOf('My Assets/lvl'), 'D:\\LVL');
+    assert.equal(p.dosPathOf('My Assets'), 'D:\\');
+    assert.equal(p.dosPathOf('Long name/x.com'), null);
+  });
+
   it('maps a DOS path back to the existing file (any case), or to a new upper-case name', () => {
     const p = project({ 'Data/Level1.dat': 'z' });
     assert.equal(p.hostPath('', 'DATA\\LEVEL1.DAT'), 'Data/Level1.dat');

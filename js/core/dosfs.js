@@ -69,6 +69,18 @@ export class DosFs {
     for (const k of Object.keys(this.cwd)) this.cwd[k] = '';
   }
 
+  /**
+   * Makes `dosPath` (e.g. 'C:\\GAMES\\TETRIS') the current drive and directory, if it is an existing directory.
+   * Returns true if it did.
+   */
+  chdir(dosPath) {
+    const p = this.resolve(dosPath);
+    if (p.error || p.device || !p.drive.dirs.has(p.path)) return false;
+    this.drive = p.letter;
+    this.cwd[p.letter] = p.path;
+    return true;
+  }
+
   changed(letter, path) { this.onChange?.(letter, path); }
 
   /* ------------------------------------------------------------ paths */
