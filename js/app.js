@@ -946,7 +946,8 @@ async function start() {
   const autoexec = autoexecPrograms();
   if (autoexec.error) { status(autoexec.error, 'err'); return false; }
   try {
-    await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path, autoexec: autoexec.list });
+    await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path, autoexec: autoexec.list,
+      memory: extMemory() });
   } catch (e) { status(e.message, 'err'); return false; }
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
@@ -1005,6 +1006,13 @@ function autoexecPrograms() {
     list.push({ bytes: project.read(file), cmdline: args.join(' '), path, cwd: path.slice(0, path.lastIndexOf('\\') + 1) });
   }
   return { list };
+}
+
+/** pasm.json "memory": { "xms": KB, "ems": KB } (0 = no driver); missing ones keep the default. */
+function extMemory() {
+  const m = project.config.memory, out = {};
+  if (m && typeof m === 'object') for (const k of ['xms', 'ems']) if (Number.isFinite(+m[k]) && m[k] !== '') out[k] = +m[k];
+  return out;
 }
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */

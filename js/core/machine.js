@@ -23,6 +23,7 @@ async function loadBytes() {
 const wasmModule = await WebAssembly.compile(await loadBytes());
 
 const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running'];
+const DEFAULT_XMS = 12288, DEFAULT_EMS = 4096; // KB
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
 function cString(buf, ptr) {
@@ -83,6 +84,8 @@ export class Machine {
     this.x = x;
     const buf = x.memory.buffer;
     this.mem = new Uint8Array(buf, x.pa_mem(), MEM_SIZE);
+    /** All of physical memory: the first MB, the HMA, extended memory (XMS blocks, EMS pages). */
+    this.physMem = new Uint8Array(buf, x.pa_mem(), x.pa_mem_total());
     this.pal = new Uint8Array(buf, x.pa_pal(), 768);
     /** Character generator RAM: 8 font blocks of 256 glyphs × 32 bytes (INT 10h AH=11h). */
     this.fontRam = new Uint8Array(buf, x.pa_font_ram(), 0x10000);
@@ -130,10 +133,12 @@ export class Machine {
    * path: the program's own full path, which DOS puts after the environment (programs look for their files next to it).
    * autoexec: DOS programs that run first, one after the other, like AUTOEXEC.BAT: [{ bytes, cmdline, path, cwd }]. Each
    * must end or stay resident (a TSR, INT 21h/31h) within `autoexecBudget` instructions; the program runs after them.
+   * memory: { xms, ems } in KB (0 = no XMS / EMS driver); default 12 MB XMS and 4 MB EMS, together at most 16 MB.
    */
-  load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [] } = {}) {
+  load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {} } = {}) {
     this.output = '';
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
+    this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
     const dosProgram = org === 0x100 || exe;
     if (dosProgram && autoexec.length) {
       this.x.pa_reset();
@@ -155,6 +160,14 @@ export class Machine {
       this.setCommandLine(cmdline);
     }
   }
+
+  /** XMS and EMS sizes in KB (0 = none), from the next load on. Together at most 16 MB (EMS in steps of 16 KB). */
+  setExtMemory(xms, ems) {
+    this.x.pa_set_ext_memory(Math.max(0, xms | 0), Math.max(0, ems | 0));
+    this.dos.emsDevice = this.x.pa_get_ems_size() > 0;
+  }
+  get xmsSize() { return this.x.pa_get_xms_size(); }
+  get emsSize() { return this.x.pa_get_ems_size(); }
 
   /** Starts a DOS program from `bytes` (a .COM, or an .exe by its signature) at load time. Returns 0 or a DOS error code. */
   _exec(bytes, exe = isExe(bytes)) {

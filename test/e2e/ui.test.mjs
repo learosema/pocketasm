@@ -692,6 +692,20 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await app(page, (p) => { p.project.setConfig({ autoexec: null }); p.project.remove('drivers'); });
     });
 
+    it('gives programs XMS and EMS memory; pasm.json "memory" sizes it (0 = no driver)', async () => {
+      await app(page, (p) => p.openFile('main.asm'));
+      // '+' when INT 67h answers with AH = 0, '-' when there's no driver; then the XMS answer to 4300h ('X' or '-')
+      await setSource(page, 'org 100h\n  mov ah, 40h\n  int 67h\n  mov dl, "+"\n  test ah, ah\n  jz .e\n  mov dl, "-"\n.e:\n  mov ah, 2\n  int 21h\n'
+        + '  mov ax, 4300h\n  int 2Fh\n  mov dl, "X"\n  cmp al, 80h\n  je .x\n  mov dl, "-"\n.x:\n  mov ah, 2\n  int 21h\n  ret\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok);
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === '+X', null, { timeout: 5000 });
+      await app(page, (p) => p.project.setConfig({ memory: { ems: 0, xms: 0 } }));
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === '--', null, { timeout: 5000 });
+      await app(page, (p) => p.project.setConfig({ memory: null }));
+    });
+
     it('creates, renames and deletes files in the explorer', async () => {
       page.once('dialog', (d) => d.accept('notes.txt'));
       await page.click('#ex-newfile');

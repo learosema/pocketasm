@@ -15,8 +15,11 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
 | `A000:0000` | VGA memory in mode 13h (320 × 200 bytes, one byte per pixel) |
 | `B800:0000` | text screen: 80 × 25 words (character, attribute); 80 × 28 or 80 × 50 with the 8×14 / 8×8 font |
 | `C000:0000` | video BIOS: the ROM fonts 8×16, 8×14, 8×8 (see [fonts](bios-dos.md#int-10h-ah11h-fonts)) |
+| `E000:0000` | the EMS page frame: four 16 KB windows (see [EMS](bios-dos.md#xms-and-ems)) |
+| `F000:E100` | the XMS driver's entry point |
 | `F000:E000` | BIOS INT 8 handler (real code you can chain to) |
 | `F000:FF00` | BIOS stubs: the default handler of interrupt n is at `F000:FF00 + n` |
+| above 1 MB | 16 MB of extended memory: XMS blocks from `110000h`, then the EMS pages (real mode reaches it through the drivers) |
 
 ## Video
 

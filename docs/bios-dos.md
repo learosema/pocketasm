@@ -78,6 +78,10 @@ The ROM fonts are at `C000:0100` (8×16), `C000:1100` (8×14) and `C000:1F00` (8
 | INT | AH | Function |
 |-----|----|----------|
 | 15h | 86h | wait CX:DX microseconds (emulated time; interrupts keep running); other functions return CF = 1 |
+| 15h | 87h | copy CX words between physical addresses: ES:SI = a GDT whose descriptors at +10h (source) and +18h (destination) hold the 24-bit (or 32-bit) base |
+| 15h | 88h | extended memory in KB: 0 while the XMS or EMS driver owns it (the default), else AX = 16448 |
+| 2Fh | AX = 4300h, 4310h | XMS driver: installed (AL = 80h); its entry point in ES:BX (see [XMS](#xms-and-ems)) |
+| 67h | | EMS driver (see [EMS](#xms-and-ems)) |
 | 11h | | equipment: AX = 0021h |
 | 12h | | memory size: AX = 640 (KiB) |
 | 20h | | end the program (like INT 21h/4Ch with exit code 0) |
@@ -192,6 +196,53 @@ Memory for it must be free, so shrink your block first. After it ends, 4Dh gives
 **TSRs:** 31h (or INT 27h with DX = bytes from the PSP) ends a program but keeps DX paragraphs of it in memory, with the
 interrupt vectors it hooked. The `autoexec` setting of the [project](projects.md#pasmjson) runs programs like
 `SOUND.COM` before yours, as an `AUTOEXEC.BAT` would: each one must end or stay resident by itself.
+
+### XMS and EMS
+
+The machine has 16 MB of memory above 1 MB. Two drivers hand it out, as HIMEM.SYS and EMM386 did: by default **XMS**
+with 12 MB and **EMS** with 4 MB; `pasm.json` `"memory": { "xms": 8192, "ems": 8192 }` (KB, together at most 16 MB;
+0 = no driver) changes that.
+
+**XMS 3.0:** INT 2Fh AX=4300h returns AL = 80h, AX=4310h the driver's entry point in ES:BX. Call it with
+`call far [entry]` and AH = the function:
+
+| AH | Function | Input | Result (AX = 1: done; AX = 0: error in BL) |
+|----|----------|-------|--------|
+| 00h | version | | AX = 0300h, DX = 0 (no HMA) |
+| 03h–07h | A20 line | | AX = 1 (addresses above 1 MB go through the driver) |
+| 08h / 88h | free memory | | AX (EAX) = largest block, DX (EDX) = all free, in KB |
+| 09h / 89h | allocate a block | DX (EDX) = KB | DX = handle |
+| 0Ah | free a block | DX = handle | BL = ABh: it's locked |
+| 0Bh | move | DS:SI = length (dd, even), source handle (dw), offset (dd), destination handle, offset; handle 0: the offset is a real-mode segment:offset | |
+| 0Ch / 0Dh | lock / unlock | DX = handle | lock: DX:BX = the block's physical address (from 110000h) |
+| 0Eh / 8Eh | handle info | DX = handle | BH = lock count, BL (CX) = free handles, DX (EDX) = size in KB |
+| 0Fh / 8Fh | resize | DX = handle, BX (EBX) = KB | an unlocked block may move |
+
+The HMA and upper memory blocks (01h, 02h, 10h–12h) aren't offered.
+
+**EMS 4.0:** INT 67h with AH = the function; AH = 0 on return means done, otherwise it's the error (80h–A4h). Programs
+find the driver by its name `EMMXXXX0` at offset 0Ah of INT 67h's segment, or by opening the device `EMMXXXX0`.
+The page frame is at **E000h**: four 16 KB windows (physical pages 0–3 at E000h, E400h, E800h, EC00h).
+
+| AH | Function | Input | Result |
+|----|----------|-------|--------|
+| 40h | status | | |
+| 41h | page frame | | BX = E000h |
+| 42h | page counts | | BX = free pages, DX = all pages |
+| 43h | allocate | BX = pages | DX = handle |
+| 44h | map a page | AL = physical page, BX = logical page (FFFFh = unmap), DX = handle | |
+| 45h | free a handle | DX = handle | |
+| 46h | version | | AL = 40h |
+| 47h / 48h | save / restore the mapping | DX = handle | |
+| 4Bh, 4Ch, 4Dh | number of handles; pages of handle DX; all handles' pages to ES:DI | | BX |
+| 4Eh, 4Fh | get (AL = 0, ES:DI) / set (AL = 1, DS:SI) the mapping; AL = 3: its size | | |
+| 50h | map several pages | AL = 0 (physical page numbers) or 1 (segments), DS:SI = pairs, CX = count, DX = handle | |
+| 51h | resize | DX = handle, BX = pages | BX = pages |
+| 53h, 54h | handle names: get/set (8 bytes); list (AL = 0), find by name (AL = 1, DX = handle), count (AL = 2) | | |
+| 57h | move (AL = 0) or exchange (AL = 1) a region | DS:SI = length (dd), then source and destination: type (0 conventional, 1 EMS), handle, offset, segment or logical page | |
+| 58h | the frame's windows | AL = 0: ES:DI = (segment, page) × 4 | CX = 4 |
+| 59h | AL = 1: raw page counts | | BX = free, DX = all |
+| 5Ah | allocate (0 pages allowed) | BX = pages | DX = handle |
 
 ### The PSP and the environment
 
