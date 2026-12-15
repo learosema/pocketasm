@@ -67,11 +67,11 @@ const KNOWN = [
 ];
 
 describe('disassembler vs ndisasm', { skip: skipUnless('ndisasm', ['-v']) }, () => {
-  it('decodes every instruction of the assembler test like ndisasm', () => {
+  for (const bits of [16, 32]) it(`decodes every instruction of the assembler test like ndisasm (${bits}-bit code)`, () => {
     const starts = [], blob = [];
     for (const l of lines) {
       if (/^(db|dw|dd|dq|dt)\b/.test(l)) continue;
-      const r = assemble(`target equ 0x234\norg 0x100\n${l}`, { syntax: 'nasm' });
+      const r = assemble(`bits ${bits}\ntarget equ 0x234\norg 0x100\n${l}`, { syntax: 'nasm' });
       if (!r.ok || !r.bytes.length) continue;
       starts.push({ off: blob.length, line: l, len: r.bytes.length });
       blob.push(...r.bytes);
@@ -79,7 +79,7 @@ describe('disassembler vs ndisasm', { skip: skipUnless('ndisasm', ['-v']) }, () 
     const dir = mkdtempSync(join(tmpdir(), 'pocketasm-disasm-'));
     const f = join(dir, 'a.bin');
     writeFileSync(f, Uint8Array.from(blob));
-    const out = execFileSync('ndisasm', ['-b', '16', '-o', '0x100', f], { maxBuffer: 64 * 1024 * 1024 }).toString();
+    const out = execFileSync('ndisasm', ['-b', String(bits), '-o', '0x100', f], { maxBuffer: 64 * 1024 * 1024 }).toString();
     const ref = new Map();
     for (const row of out.split('\n')) {
       const m = /^([0-9A-F]{8})\s+([0-9A-F]+)\s+(.*)$/.exec(row);
@@ -90,12 +90,12 @@ describe('disassembler vs ndisasm', { skip: skipUnless('ndisasm', ['-v']) }, () 
     for (const s of starts) {
       const want = ref.get(s.off);
       if (!want) continue; // ndisasm got out of step at an instruction before (that one is reported)
-      const mine = disasm((k) => blob[s.off + k] ?? 0, (0x100 + s.off) & 0xffff);
+      const mine = disasm((k) => blob[s.off + k] ?? 0, (0x100 + s.off) & (bits === 32 ? 0xffffffff : 0xffff), { bits });
       compared++;
       if (mine.len !== s.len) diffs.push(`${s.line}: length ${mine.len}, assembled ${s.len} (${mine.text})`);
       else if (norm(mine.text) !== norm(want.text) && !KNOWN.some((k) => k.test(want.text))) diffs.push(`${s.line}: mine '${mine.text}', ndisasm '${want.text}'`);
     }
     assert.ok(compared > starts.length * 0.95, `only ${compared} of ${starts.length} compared`);
-    assert.equal(diffs.length, 0, `${diffs.length} differences:\n` + diffs.slice(0, 60).join('\n'));
+    assert.equal(diffs.length, 0, `${diffs.length} differences:\n` + diffs.slice(0, Number(process.env.DIFFS || 60)).join('\n'));
   });
 });

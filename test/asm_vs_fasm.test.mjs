@@ -81,6 +81,11 @@ const fasm = makeTool({
   header: ['use16', 'target = 0x234', 'org 0x100'], mineHeader: ['target = 0x234', 'org 0x100'],
 });
 
+const fasm32 = makeTool({
+  name: 'fasm32', cmd: FASM, args: (f, o) => [f, o],
+  header: ['use32', 'target = 0x234', 'org 0x100'], mineHeader: ['use32', 'target = 0x234', 'org 0x100'],
+});
+
 describe('assembler vs fasm (instruction variants)', { skip: skipUnless(FASM) }, () => {
   it(`encodes ${arr.length} instructions like fasm`, () => {
     const r = compareLines(fasm, arr);
@@ -100,6 +105,18 @@ describe('assembler vs fasm (instruction variants)', { skip: skipUnless(FASM) },
 
   it(`picks the same jump sizes as fasm (${jumpLines.length} jumps × 4 distances)`, () => {
     const r = compareJumps(fasm, jumpLines);
+    assert.ok(r.total > 0);
+    assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'fasm'));
+  });
+
+  it(`encodes the ${arr.length} instructions like fasm in 32-bit code (use32)`, () => {
+    const r = compareLines(fasm32, arr);
+    assert.ok(r.total > arr.length * 0.9, `only ${r.total} of ${arr.length} lines compared, ${r.rejected} rejected by fasm`);
+    assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'fasm'));
+  });
+
+  it('picks the same jump sizes as fasm in 32-bit code (use32)', () => {
+    const r = compareJumps(fasm32, jumpLines);
     assert.ok(r.total > 0);
     assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'fasm'));
   });
