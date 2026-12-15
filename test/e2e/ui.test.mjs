@@ -479,6 +479,28 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.match(await page.textContent('#sb-status'), /Paused/);
     });
 
+    it('screen window: the keyboard button captures the keys (Esc and Ctrl+C reach the program), Ctrl+Alt releases them', async () => {
+      // AL of each key at 1000h+, the count at 0FFEh
+      await setSource(page, 'org 100h\n  xor di, di\nagain:\n  xor ax, ax\n  int 16h\n  mov [1000h+di], ax\n  add di, 2\n  mov [0FFEh], di\n  jmp again\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok && window.__pocketasm.result.bytes[0] === 0x31);
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), run(page)]);
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning && window.__pocketasm.screenWindow);
+      assert.match(await popup.textContent('#sw-hint'), /Click the screen/);
+      await popup.click('#sw-capture');
+      assert.equal(await popup.getAttribute('#sw-capture', 'aria-pressed'), 'true');
+      assert.match(await popup.textContent('#sw-hint'), /Ctrl\+Alt releases/);
+      await popup.keyboard.press('Escape');
+      await popup.keyboard.press('Control+c');
+      await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = window.__pocketasm.machine.loadSeg << 4; return (m[b + 0xffe] | (m[b + 0xfff] << 8)) >= 4; });
+      const got = await app(page, (p) => { const m = p.machine.mem, b = p.machine.loadSeg << 4; return [m[b + 0x1000] | (m[b + 0x1001] << 8), m[b + 0x1002] | (m[b + 0x1003] << 8)]; });
+      assert.equal(got[0], 0x011b, 'Esc');
+      assert.equal(got[1] >> 8, 0x2e, 'C (with Ctrl)');
+      await popup.keyboard.down('Control'); await popup.keyboard.down('Alt'); await popup.keyboard.up('Alt'); await popup.keyboard.up('Control');
+      assert.equal(await popup.getAttribute('#sw-capture', 'aria-pressed'), 'false');
+      await popup.close();
+      await page.waitForFunction(() => !window.__pocketasm.screenWindow);
+    });
+
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
 
@@ -498,6 +520,44 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.waitForFunction(() => window.__pocketasm.project?.config?.main === 'DEMO.COM' && window.__pocketasm.settled);
     await run(page);
     await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'demo', null, { timeout: 5000 });
+    await page.context().close();
+  });
+
+  it('captures the keyboard with a click on the screen: Alt, Esc and F7 go to the program; Ctrl+Alt or a click elsewhere releases it', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
+    await setSource(page, 'org 100h\n  xor di, di\nagain:\n  xor ax, ax\n  int 16h\n  mov [1000h+di], ax\n  add di, 2\n  mov [0FFEh], di\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => document.querySelector('#btn-pause').innerText.includes('Pause'));
+    const keys = () => app(page, (p) => { const m = p.machine.mem, b = (p.machine.loadSeg << 4); const n = m[b + 0xffe] | (m[b + 0xfff] << 8); const o = []; for (let i = 0; i < n; i += 2) o.push(m[b + 0x1000 + i] | (m[b + 0x1001 + i] << 8)); return o; });
+    const hint = () => page.evaluate(() => { const h = document.querySelector('#capturehint'); return h.hidden ? null : h.dataset.kind; });
+    assert.equal(await hint(), 'click');
+    await page.click('#screen');
+    assert.ok(await page.evaluate(() => document.querySelector('#screenwrap').classList.contains('captured')));
+    assert.equal(await hint(), 'captured');
+    await page.keyboard.press('F7'); // to the program, not the debugger
+    await page.keyboard.press('Alt+f');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = window.__pocketasm.machine.loadSeg << 4; return (m[b + 0xffe] | (m[b + 0xfff] << 8)) >= 6; });
+    const got = await keys();
+    assert.equal(got[0] >> 8, 0x41, 'F7');
+    assert.equal(got[1] >> 8, 0x21, 'F (with Alt)');
+    assert.equal(got[2], 0x011b, 'Esc');
+    assert.ok(await page.evaluate(() => document.querySelector('#btn-pause').innerText.includes('Pause')), 'still running: F7 didn\'t step');
+    // Ctrl+Alt releases
+    await page.keyboard.down('Control'); await page.keyboard.down('Alt'); await page.keyboard.up('Alt'); await page.keyboard.up('Control');
+    assert.ok(!(await page.evaluate(() => document.querySelector('#screenwrap').classList.contains('captured'))));
+    assert.equal(await hint(), 'click');
+    assert.equal(await app(page, (p) => p.machine.mem[0x417] & 0x0c), 0, 'Ctrl and Alt are not held in the program');
+    await page.keyboard.press('Alt+g'); // not captured: Alt combinations stay the browser's
+    await page.waitForTimeout(150);
+    assert.equal((await keys()).length, 3);
+    // a click outside the screen releases it too
+    await page.click('#screen');
+    assert.ok(await page.evaluate(() => document.querySelector('#screenwrap').classList.contains('captured')));
+    await page.click('#run-status');
+    assert.ok(!(await page.evaluate(() => document.querySelector('#screenwrap').classList.contains('captured'))));
     await page.context().close();
   });
 

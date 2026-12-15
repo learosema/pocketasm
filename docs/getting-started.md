@@ -28,7 +28,7 @@ the size and the `org`.
 The emulated screen shows text mode at the start, VGA mode 13h after `mov ax, 13h` / `int 10h`.
 
 - **Desktop:** **▶ Run** (or **Screen**) opens the screen in a window of its own, so you can put it on another display.
-  Its toolbar has pause, step, step over, restart, the speed, the size (Fit, 1×, 2×), sound and full screen. Closing
+  Its toolbar has pause, step, step over, restart, the speed, the keyboard (capture), the size (Fit, 1×, 2×), sound and full screen. Closing
   the window pauses the program. The browser has to allow pop-ups for PocketASM; if it blocks the window, the status
   bar says so.
 - **Phone:** **▶ Run** opens a screen of its own, with the debugger below it; the back arrow (or the phone's back
@@ -38,7 +38,12 @@ Text that a
 program writes with DOS functions also appears in the console box under the screen, which keeps more lines than the
 screen and can be copied.
 
-To type into a running program, click (or tap) the screen first, then type. On phones, the on-screen keys under the
+To type into a running program, click (or tap) the screen first, then type. A click on the screen while the program
+runs **captures the keyboard** (a frame shows around the screen): every key goes to the program, Ctrl, Alt, Esc, Tab
+and F1–F12 included, so Alt+F or Esc work in DOS programs and F7/F8/F9 don't step. **Ctrl+Alt** releases it, and so do
+a click outside the screen, switching to another window and pausing. In **full screen**, Chrome and Edge let Esc
+through too (hold Esc to leave full screen); other browsers keep Esc for leaving full screen. Without capture, Ctrl and
+Alt combinations stay the app's (Ctrl+Enter, Ctrl+S, the debugger keys). On phones, the on-screen keys under the
 screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and right Shift (held while you touch
 them, for games that use them as buttons).
 
