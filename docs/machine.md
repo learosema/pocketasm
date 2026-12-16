@@ -12,8 +12,9 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
 | `0FC0:0000` | the first DOS memory block (MCB): a small shell with the master environment |
 | `0FDF:0000` | the program's environment (`BLASTER=…`, `COMSPEC=…`, then its path) |
 | `1000:0000` | the PSP of the program (a `.COM` program starts at `1000:0100`; with `autoexec` programs it's higher) |
-| `A000:0000` | VGA memory in mode 13h (320 × 200 bytes, one byte per pixel) |
-| `B800:0000` | text screen: 80 × 25 words (character, attribute); 80 × 28 or 80 × 50 with the 8×14 / 8×8 font |
+| `A000:0000` | VGA memory: mode 13h (320 × 200 bytes, one byte per pixel); the 16-colour modes 0Dh–12h (4 planes) |
+| `B000:0000` | text screen in mode 07h (monochrome) |
+| `B800:0000` | text screen: 80 × 25 words (character, attribute); 80 × 28 or 80 × 50 with the 8×14 / 8×8 font; the CGA modes 04h–06h |
 | `C000:0000` | video BIOS: the ROM fonts 8×16, 8×14, 8×8 (see [fonts](bios-dos.md#int-10h-ah11h-fonts)) |
 | `E000:0000` | the EMS page frame: four 16 KB windows (see [EMS](bios-dos.md#xms-and-ems)) |
 | `F000:E100` | the XMS driver's entry point |
@@ -23,13 +24,39 @@ a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as
 
 ## Video
 
+The emulated card is an IBM VGA with 256 KB and all its BIOS modes (INT 10h AH=00h):
+
+| Mode | What | Memory |
+|------|------|--------|
+| 00h, 01h | text 40 × 25, 16 colours | `B800:0000` |
+| 02h, 03h | text 80 × 25, 16 colours | `B800:0000` |
+| 04h, 05h | CGA 320 × 200, 4 colours (2 bits per pixel, even lines at `B800:0000`, odd lines at `B800:2000`) | `B800:0000` |
+| 06h | CGA 640 × 200, 2 colours (1 bit per pixel, the same two banks) | `B800:0000` |
+| 07h | text 80 × 25, monochrome (attributes: 07h normal, 0Fh bright, 01h underlined, 70h reverse) | `B000:0000` |
+| 0Dh, 0Eh | EGA 320 × 200, 640 × 200, 16 colours (4 planes) | `A000:0000` |
+| 0Fh | EGA 640 × 350 monochrome | `A000:0000` |
+| 10h | EGA 640 × 350, 16 colours | `A000:0000` |
+| 11h, 12h | VGA 640 × 480, 2 and 16 colours | `A000:0000` |
+| 13h | VGA 320 × 200, 256 colours | `A000:0000` |
+
+The picture is drawn from the VGA registers in every mode, so programs that program the CRTC, the attribute
+controller or the planes themselves (tweaked modes, smooth scrolling, split screens) work too. The screen keeps a 4:3
+shape, so 640 × 200 and 640 × 350 pixels are stretched like on a monitor.
+
 - **Mode 03h** (text, 80 × 25): characters in code page 437, attributes = background (bits 4–6) and foreground colour
   (bits 0–3). INT 10h teletype output, cursor, scrolling. The screen is drawn like a real VGA: 720 × 400 pixels,
   9-pixel-wide character cells with the original IBM fonts; the box-drawing characters C0h–DFh repeat their 8th column
   so lines join. Programs can load their own fonts (INT 10h AH=11h): changed glyphs show up at once, and the 8×14 and
-  8×8 fonts give 80 × 28 and 80 × 50 characters.
-- **Mode 13h** (320 × 200, 256 colours): write pixels to `A000:y*320+x`. INT 10h/0Ch and 0Dh also work. Text output
-  (INT 10h and DOS) is drawn into the graphics screen with the 8×8 font, 40 × 25 characters.
+  8×8 fonts give 80 × 28 and 80 × 50 characters. Attribute bit 7 blinks the character (INT 10h AX=1003h BL=0 turns
+  it into bright backgrounds instead). The 16 colours go through the attribute controller's palette (AX=1000h).
+- **The 16-colour modes** (0Dh–12h): each pixel is 4 bits, one in each plane; a byte of a plane holds 8 pixels. Write
+  through the map mask (sequencer register 2), set/reset, the bit mask and the write modes 0–3 of the graphics
+  controller, as on the real card; INT 10h/0Ch and 0Dh draw and read single pixels.
+- **The CGA modes** (04h–06h): 4 pixels per byte (2 bits, the highest first) or 8 (1 bit). INT 10h AH=0Bh picks the
+  palette (green/red/brown or cyan/magenta/white) and the background colour.
+- **Mode 13h** (320 × 200, 256 colours): write pixels to `A000:y*320+x`. INT 10h/0Ch and 0Dh also work.
+- **Text in graphics modes:** INT 10h and DOS output is drawn into the picture with the font INT 43h points to (8×8 in
+  the 200-line modes, 8×14 in the 350-line modes, 8×16 at 480 lines) and scrolls at the bottom.
 - **Unchained modes (Mode X, Mode Y, …):** set mode 13h, then switch chain-4 off (sequencer register 4) and change
   the CRTC, as described in the usual Mode X articles. The VGA has 256 KB in 4 planes: pixel x is in plane `x & 3`.
   Everything a program does with the VGA registers works as on the real card, see [VGA registers](#vga-registers):

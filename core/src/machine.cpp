@@ -15,13 +15,9 @@ extern "C" __attribute__((import_module("env"), import_name("host_dos"))) int32_
 namespace pa {
 
 namespace {
-constexpr uint32_t TEXT_BASE = 0xb8000;
-constexpr uint32_t VGA_BASE = 0xa0000;
 constexpr double NEVER = 1e300;
 
 // video BIOS ROM at C000: the VGA fonts (INT 10h AX=1130h returns pointers into it)
-constexpr uint32_t VBIOS_SEG = 0xc000;
-constexpr uint32_t F16_OFF = 0x0100, F14_OFF = 0x1100, F8_OFF = 0x1f00, F8HI_OFF = 0x2300, ALT_OFF = 0x2700;
 constexpr uint32_t VBIOS_NAME = 0x001e; // " IBM VGA" (programs look for "IBM" or "VGA" in the ROM)
 constexpr uint32_t VBIOS_STATIC = 0x0080; // INT 10h AH=1Bh: the static functionality table
 // an IBM VGA's static functionality table: modes 00h-07h, 0Dh-13h; 200/350/400 scan lines; 8 font blocks, 2 active;
@@ -210,201 +206,6 @@ bool Machine::loadExe(const uint8_t *b, uint32_t len) {
   if (len < 0x1c || !((b[0] == 'M' && b[1] == 'Z') || (b[0] == 'Z' && b[1] == 'M'))) return false; // (ZM: very old linkers)
   reset();
   return startProgram(b, len, true, 0, nullptr, false) == 0;
-}
-
-/* ------------------------------------------------------------ text screen */
-
-void Machine::clearText() {
-  const uint32_t n = rows() * cols() * 2;
-  for (uint32_t i = 0; i < n; i += 2) { mem[TEXT_BASE + i] = 0x20; mem[TEXT_BASE + i + 1] = 0x07; }
-  cursorX = 0; cursorY = 0;
-}
-
-/** Teletype output (INT 10h AH=0Eh, DOS console output). In mode 13h the character is drawn with colour textAttr. */
-void Machine::putChar(uint32_t ch) {
-  ch &= 0xff;
-  const uint32_t nc = cols(), nr = rows();
-  if (ch == 7) return;
-  if (ch == 8) { if (cursorX > 0) cursorX--; return; }
-  if (ch == 13) { cursorX = 0; return; }
-  if (ch == 10) { cursorY++; }
-  else {
-    if (mode == 0x13) drawGlyph(ch, cursorX, cursorY, textAttr);
-    else {
-      uint32_t o = TEXT_BASE + (cursorY * nc + cursorX) * 2;
-      if (o + 1 < MEM_SIZE) { mem[o] = uint8_t(ch); mem[o + 1] = uint8_t(textAttr); }
-    }
-    if (++cursorX >= nc) { cursorX = 0; cursorY++; }
-  }
-  if (cursorY >= nr) {
-    scrollWindow(true, 1, mode == 0x13 ? 0 : textAttr, 0, 0, int(nr) - 1, int(nc) - 1);
-    cursorY = nr - 1;
-  }
-}
-
-/** INT 10h AH=06h/07h and the teletype's scrolling. Rows and columns are character cells; fill is the attribute (text) or colour (mode 13h). */
-void Machine::scrollWindow(bool up, int lines, uint32_t fill, int top, int left, int bottom, int right) {
-  const int nc = int(cols()), nr = int(rows());
-  if (bottom >= nr) bottom = nr - 1;
-  if (right >= nc) right = nc - 1;
-  if (top < 0 || left < 0 || top > bottom || left > right) return;
-  const int height = bottom - top + 1;
-  if (lines <= 0 || lines > height) lines = height;
-  const bool gfx = mode == 0x13;
-  const int ch = gfx ? int(charHeight()) : 1;
-  const int width = right - left + 1;
-  auto line = [&](int row, int s) -> uint8_t * { // start of scan line s of a character row inside the window (null if off screen)
-    if (!gfx) return mem + TEXT_BASE + (row * nc + left) * 2;
-    const int y = row * ch + s;
-    return y < 200 ? mem + VGA_BASE + y * 320 + left * 8 : nullptr;
-  };
-  const int bytes = gfx ? width * 8 : width * 2;
-  auto copyRow = [&](int dst, int src) {
-    for (int s = 0; s < ch; s++) { uint8_t *d = line(dst, s), *q = line(src, s); if (d && q) std::memmove(d, q, size_t(bytes)); }
-  };
-  auto clearRow = [&](int row) {
-    for (int s = 0; s < ch; s++) {
-      uint8_t *d = line(row, s);
-      if (!d) continue;
-      if (gfx) std::memset(d, int(fill), size_t(bytes));
-      else for (int x = 0; x < width; x++) { d[x * 2] = 0x20; d[x * 2 + 1] = uint8_t(fill); }
-    }
-  };
-  if (up) {
-    for (int y = top; y <= bottom - lines; y++) copyRow(y, y + lines);
-    for (int y = bottom - lines + 1; y <= bottom; y++) clearRow(y);
-  } else {
-    for (int y = bottom; y >= top + lines; y--) copyRow(y, y - lines);
-    for (int y = top; y < top + lines; y++) clearRow(y);
-  }
-}
-
-/** Mode 13h: draw a character cell with the graphics font (INT 43h), foreground `color` on black. */
-void Machine::drawGlyph(uint32_t ch, uint32_t col, uint32_t row, uint32_t color) {
-  const uint32_t h = charHeight();
-  if (col >= 40 || !h || (row + 1) * h > 200) return;
-  for (uint32_t y = 0; y < h; y++) {
-    const uint8_t bits = vecByte(0x43, (ch & 0xff) * h + y);
-    uint8_t *p = mem + VGA_BASE + (row * h + y) * 320 + col * 8;
-    for (int x = 0; x < 8; x++) p[x] = bits & (0x80 >> x) ? uint8_t(color) : 0;
-  }
-}
-
-/** Mode 13h: which character is drawn in a cell (non-zero pixels = foreground), like INT 10h AH=08h on a real BIOS. 0 if none matches. */
-uint32_t Machine::readGlyph(uint32_t col, uint32_t row) {
-  const uint32_t h = charHeight();
-  if (col >= 40 || !h || h > 32 || (row + 1) * h > 200) return 0;
-  uint8_t cell[32];
-  for (uint32_t y = 0; y < h; y++) {
-    const uint8_t *p = mem + VGA_BASE + (row * h + y) * 320 + col * 8;
-    uint8_t bits = 0;
-    for (int x = 0; x < 8; x++) if (p[x]) bits |= uint8_t(0x80 >> x);
-    cell[y] = bits;
-  }
-  for (uint32_t c = 0; c < 256; c++) {
-    uint32_t y = 0;
-    while (y < h && vecByte(0x43, c * h + y) == cell[y]) y++;
-    if (y == h) return c;
-  }
-  return 0;
-}
-
-/** Copies glyphs (`height` bytes each) into a block of the character generator RAM. */
-void Machine::loadFont(uint32_t block, const uint8_t *src, uint32_t height, uint32_t first, uint32_t count) {
-  uint8_t *dst = vga.planes[2] + Vga::FONT_BLOCK[block & 7];
-  if (height > 32) height = 32;
-  for (uint32_t c = 0; c < count && first + c < 256; c++) std::memcpy(dst + (first + c) * 32, src + c * height, height);
-  fontVersion++;
-}
-
-/** Text mode: a font with `height` scan lines per character was activated (AX=111xh): 400 / height rows. */
-void Machine::setTextRows(uint32_t height) {
-  if (mode == 0x13 || height < 1 || height > 32) return;
-  uint32_t nr = 400 / height;
-  if (nr > 50) nr = 50; // the text page (B800:0000, 32 KB) holds 80x50 comfortably; more rows aren't useful
-  mem[0x485] = uint8_t(height);
-  mem[0x484] = uint8_t(nr - 1);
-  wr16(0x44c, nr * 160);
-  vga.crtc[0x09] = uint8_t((vga.crtc[0x09] & 0xe0) | (height - 1));
-  vga.crtc[0x0a] = uint8_t(height <= 8 ? height - 2 : height - 3); // the BIOS cursor: two lines near the bottom
-  vga.crtc[0x0b] = uint8_t(height <= 8 ? height - 1 : height - 2);
-  if (cursorY >= nr) cursorY = nr - 1;
-  fontVersion++;
-}
-
-/** Chain-4 switched: the pixels move between A000:0000 (chained, one byte per pixel) and the planes. */
-void Machine::vgaChain4(bool on) {
-  uint8_t *lin = mem + VGA_BASE;
-  if (on) for (uint32_t n = 0; n < 0x10000; n++) lin[n] = vga.planes[n & 3][n & ~3u];
-  else for (uint32_t n = 0; n < 0x10000; n++) vga.planes[n & 3][n & ~3u] = lin[n];
-}
-
-/** The CRTC takes the start address at the vertical retrace: a page flip shows from the next frame on. */
-void Machine::latchStart() {
-  const double f = __builtin_floor((cpu.icount - ipf_ * 0.9) / ipf_); // the last frame whose retrace has begun
-  if (f > latchFrame) { latchFrame = f; startLatched = vga.startAddress(); }
-}
-
-/**
- * Renders the 256-colour picture from the VGA memory and the CRTC: width = (horizontal display end + 1) × 4,
- * lines = (vertical display end + 1) / scan lines per row (/ 2 with double scan), the start address (latched at the
- * retrace, or the current one when `live`), the offset (bytes per line / 2), byte, word or doubleword addressing,
- * pel panning and the line compare (split screen). Chain-4 reads A000:0000, otherwise the planes.
- */
-void Machine::renderFrame(bool live) {
-  const uint8_t *c = vga.crtc;
-  uint32_t w = (uint32_t(c[0x01]) + 1) * 4;
-  const uint32_t rowScan = (uint32_t(c[0x09] & 0x1f) + 1) * ((c[0x09] & 0x80) ? 2 : 1);
-  uint32_t h = (vga.verticalDisplayEnd() + 1) / rowScan;
-  if (w > 400) w = 400;
-  if (h > 600) h = 600;
-  if (!w || !h) { frameW = 320; frameH = 200; std::memset(frame, 0, 64000); return; }
-  frameW = w; frameH = h;
-  latchStart();
-  const uint32_t start = live ? vga.startAddress() : startLatched;
-  const uint32_t lineMA = uint32_t(c[0x13]) * 2;                       // memory address units per line
-  const uint32_t shift = (c[0x14] & 0x40) ? 2 : (c[0x17] & 0x40) ? 0 : 1; // doubleword, byte or word addressing
-  const uint32_t pan = (vga.attr[0x13] >> 1) & 3;                      // 256-colour modes pan in 2-dot steps
-  const uint32_t lc = vga.lineCompare() / rowScan;                      // rows from here on start at address 0
-  const bool chained = vga.chain4();
-  const uint8_t *lin = mem + VGA_BASE;
-  for (uint32_t y = 0; y < h; y++) {
-    const uint32_t rowMA = y <= lc ? start + y * lineMA : (y - lc - 1) * lineMA;
-    uint8_t *out = frame + y * w;
-    for (uint32_t x = 0; x < w; x++) {
-      const uint32_t px = x + (y <= lc ? pan : 0);
-      const uint32_t addr = ((rowMA + (px >> 2)) << shift) & 0xffff, plane = px & 3;
-      out[x] = chained ? lin[(addr & ~3u) | plane] : vga.planes[plane][addr];
-    }
-  }
-}
-
-void Machine::setMode(uint32_t m) {
-  const bool keep = m & 0x80; // bit 7: don't clear the screen
-  m &= 0x7f;
-  if (m == 0x13) {
-    if (keep && vga.planar()) vgaChain4(true); // coming from Mode X: the pixels move back to A000:0000
-    mode = 0x13;
-    vga.setMode13();
-    if (!keep) std::memset(mem + VGA_BASE, 0, 64000);
-    wr16(0x44a, 40); mem[0x484] = 24; mem[0x485] = 8; wr16(0x44c, 64000);
-    setVector(0x43, VBIOS_SEG, F8_OFF);
-    cursorX = 0; cursorY = 0;
-  } else {
-    mode = 3;
-    vga.setText();
-    wr16(0x44a, 80); mem[0x484] = 24; mem[0x485] = 16; wr16(0x44c, 4000);
-    loadFont(0, FONT_8X16, 16, 0, 256);
-    if (!keep) clearText();
-    cursorX = 0; cursorY = 0;
-  }
-  mem[0x449] = uint8_t(mode);
-  cpu.vgaPlanar = vga.planar();
-  startLatched = vga.startAddress();
-  defaultPalette(pal);
-  if (mode != 0x13) egaPalette(pal); // text mode: the 16 colours through the attribute controller
-  paletteVersion++;
-  fontVersion++;
 }
 
 /* ------------------------------------------------------------ keyboard, timer, interrupts */
@@ -702,32 +503,59 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
     case 0x06: case 0x07: // scroll window: AL lines (0 = clear), BH fill attribute/colour, CH/CL top left, DH/DL bottom right
       scrollWindow(ah == 6, int(al), (r[3] >> 8) & 0xff, int((r[1] >> 8) & 0xff), int(r[1] & 0xff), int((r[2] >> 8) & 0xff), int(r[2] & 0xff));
       break;
-    case 0x08: // read character (and attribute) at the cursor
-      if (mode == 0x13) cpu.setReg(0, 2, readGlyph(cursorX, cursorY));
-      else { uint32_t o = TEXT_BASE + (cursorY * cols() + cursorX) * 2; if (o + 1 < MEM_SIZE) cpu.setReg(0, 2, (mem[o + 1] << 8) | mem[o]); }
+    case 0x05: { // select the active page (text modes): the CRTC start address and 0040:004E/0062
+      const uint32_t page = al & 7, start = page * rd16(0x44c);
+      if (videoKind() != V_TEXT || start >= 0x8000) break;
+      mem[0x462] = uint8_t(page); wr16(0x44e, start);
+      vga.crtc[0x0c] = uint8_t((start >> 9) & 0xff); vga.crtc[0x0d] = uint8_t((start >> 1) & 0xff); // in words
+      latchStart();
       break;
-    case 0x09: case 0x0a: { // write character CX times (09h: with attribute BL; in mode 13h both use colour BL). The cursor doesn't move.
-      const uint32_t cnt = r[1] & 0xffff, nc = cols(), nr = rows();
+    }
+    case 0x08: // read character (and attribute) at the cursor
+      if (videoKind() != V_TEXT) cpu.setReg(0, 2, readGlyph(cursorX, cursorY));
+      else { const uint32_t o = textBase() + (cursorY * cols() + cursorX) * 2; if (o + 1 < MEM_SIZE) cpu.setReg(0, 2, (mem[o + 1] << 8) | mem[o]); }
+      break;
+    case 0x09: case 0x0a: { // write character CX times (09h: attribute BL; graphics modes: both colour BL, bit 7 XOR). The cursor doesn't move.
+      const uint32_t cnt = r[1] & 0xffff, nc = cols(), nr = rows(), base = textBase();
+      const bool gfx = videoKind() != V_TEXT;
       for (uint32_t i = 0; i < cnt; i++) {
         const uint32_t x = cursorX + i, col = x % nc, row = cursorY + x / nc;
         if (row >= nr) break;
-        if (mode == 0x13) { drawGlyph(al, col, row, r[3] & 0xff); continue; }
-        uint32_t o = TEXT_BASE + (row * nc + col) * 2;
+        if (gfx) { drawGlyph(al, col, row, r[3] & 0xff); continue; }
+        const uint32_t o = base + (row * nc + col) * 2;
         mem[o] = uint8_t(al); if (ah == 9) mem[o + 1] = uint8_t(r[3]);
       }
       break;
     }
-    case 0x0c: // put pixel
-      if (mode == 0x13) { uint32_t x = r[1] & 0xffff, y = r[2] & 0xffff; if (x < 320 && y < 200) mem[VGA_BASE + y * 320 + x] = uint8_t(al); }
+    case 0x0b: { // CGA palette: BH=0 background/border colour BL (bit 4: bright foregrounds), BH=1 palette BL (0: green/red/brown, 1: cyan/magenta/white)
+      const uint32_t bh = (r[3] >> 8) & 0xff, bl = r[3] & 0xff;
+      uint8_t sel = mem[0x466];
+      if (bh == 0) sel = uint8_t((sel & 0xe0) | (bl & 0x1f));
+      else if (bh == 1) sel = uint8_t((sel & 0xdf) | ((bl & 1) << 5));
+      else break;
+      mem[0x466] = sel;
+      // IRGB -> the attribute palette's colour: the 200-line graphics modes use the CGA colours (bit 4 = bright), text the EGA's
+      const uint8_t egaBg = uint8_t((sel & 7) | ((sel & 8) ? (videoKind() == V_TEXT ? 0x38 : 0x10) : 0));
+      if (videoKind() == V_CGA4) {
+        vga.attr[0] = egaBg;
+        const uint8_t bright = (sel & 0x10) ? 0x10 : 0;
+        for (uint32_t i = 1; i < 4; i++) vga.attr[i] = uint8_t(((sel & 0x20) ? 1 : 0) + 2 * i | bright);
+      } else if (videoKind() == V_TEXT) vga.attr[0x11] = egaBg; // the border
+      else if (videoKind() == V_PLANAR && bh == 0) vga.attr[0] = egaBg;
+      paletteVersion++;
       break;
-    case 0x0d:
-      if (mode == 0x13) { uint32_t x = r[1] & 0xffff, y = r[2] & 0xffff; cpu.setReg(0, 1, x < 320 && y < 200 ? mem[VGA_BASE + y * 320 + x] : 0); }
+    }
+    case 0x0c: // put pixel: AL = colour (bit 7: XOR, not in mode 13h), CX = x, DX = y
+      putPixel(r[1] & 0xffff, r[2] & 0xffff, al);
       break;
-    case 0x0e: // teletype; in mode 13h BL is the colour
-      if (mode == 0x13) { const uint32_t save = textAttr; textAttr = r[3] & 0xff; putChar(al); textAttr = save; }
+    case 0x0d: // read pixel
+      cpu.setReg(0, 1, getPixel(r[1] & 0xffff, r[2] & 0xffff));
+      break;
+    case 0x0e: // teletype; in graphics modes BL is the colour
+      if (videoKind() != V_TEXT) { const uint32_t save = textAttr; textAttr = r[3] & 0xff; putChar(al); textAttr = save; }
       else putChar(al);
       break;
-    case 0x0f: cpu.setReg(0, 2, (cols() << 8) | mode); cpu.setReg(3, 1, 0); break;
+    case 0x0f: cpu.setReg(0, 2, (cols() << 8) | mode); cpu.setReg(3, 1, mem[0x462]); break;
     case 0x12: { // alternate select: BL=10h EGA information; 30h-36h settings (accepted: AL=12h)
       const uint32_t bl = r[3] & 0xff;
       if (bl == 0x10) { cpu.setReg(3, 2, 0x0003); cpu.setReg(1, 2, 0x0009); } // BH=0 colour, BL=3 256 KB; CL = switches
@@ -780,10 +608,12 @@ void Machine::int10State(uint32_t es, uint32_t di) {
   t[0x22] = uint8_t(rows());
   t[0x23] = uint8_t(charHeight());
   t[0x25] = 0x08;                                          // active display: VGA, colour
-  const bool g256 = mode == 0x13;
-  t[0x27] = g256 ? 0x00 : 0x10; t[0x28] = g256 ? 0x01 : 0x00; // colours: 16 or 256
-  t[0x29] = g256 ? 1 : 8;                                  // pages
-  t[0x2a] = g256 ? 0 : 2;                                  // scan lines: 0 = 200, 2 = 400
+  const uint32_t kind = videoKind();
+  const uint32_t colours = kind == V_256 ? 256 : kind == V_CGA4 ? 4 : kind == V_CGA2 ? 2 : mode == 0x11 ? 2 : 16;
+  t[0x27] = uint8_t(colours); t[0x28] = uint8_t(colours >> 8);
+  t[0x29] = uint8_t(kind == V_TEXT ? 0x8000 / rd16(0x44c) : kind == V_PLANAR ? 0x10000 / rd16(0x44c) : 1); // pages
+  const uint32_t lines = kind == V_TEXT ? 400 : gfxHeight();
+  t[0x2a] = uint8_t(lines == 200 ? 0 : lines == 350 ? 1 : lines == 400 ? 2 : 3); // scan lines
   const uint32_t sel = vga.seq[3];                         // character map select: B (attribute bit 3 = 0), A
   t[0x2b] = uint8_t((sel & 3) | ((sel >> 2) & 4));         // primary font block
   t[0x2c] = uint8_t(((sel >> 2) & 3) | ((sel >> 3) & 4));  // secondary
@@ -842,7 +672,23 @@ void Machine::int10Font(uint32_t al) {
 
 void Machine::int10Palette(uint32_t al) {
   uint32_t *r = cpu.r;
+  uint8_t *a = vga.attr;
+  const uint32_t bl = r[3] & 0xff, bh = (r[3] >> 8) & 0xff;
   switch (al) {
+    // the attribute controller: palette registers 0-15 (colour -> DAC entry), the border, blinking, colour pages
+    case 0x00: if (bl < 16) { a[bl] = uint8_t(bh & 0x3f); paletteVersion++; } break;
+    case 0x01: a[0x11] = uint8_t(bh); paletteVersion++; break;
+    case 0x02: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 17; i++) a[i < 16 ? i : 0x11] = cpu.rb(ES, p++); paletteVersion++; break; }
+    case 0x03: a[0x10] = uint8_t(bl & 1 ? a[0x10] | 8 : a[0x10] & ~8); paletteVersion++; break; // BL=1 blinking, 0 bright backgrounds
+    case 0x07: if (bl < 16) cpu.setReg(7, 1, a[bl]); break; // BH
+    case 0x08: cpu.setReg(7, 1, a[0x11]); break;
+    case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 17; i++) cpu.wb(ES, p++, a[i < 16 ? i : 0x11]); break; }
+    case 0x13: // BL=0: BH = paging mode (1: 16 pages of 16 DAC entries), BL=1: BH = the colour page
+      if (bl == 0) a[0x10] = uint8_t(bh & 1 ? a[0x10] | 0x80 : a[0x10] & ~0x80);
+      else if (bl == 1) a[0x14] = uint8_t(a[0x10] & 0x80 ? bh & 15 : (bh & 3) << 2);
+      paletteVersion++;
+      break;
+    case 0x1a: cpu.setReg(3, 1, (a[0x10] >> 7) & 1); cpu.setReg(7, 1, a[0x10] & 0x80 ? a[0x14] & 15 : (a[0x14] >> 2) & 3); break;
     case 0x10: { uint32_t i = r[3] & 0xff; pal[i * 3] = (r[2] >> 8) & 63; pal[i * 3 + 1] = (r[1] >> 8) & 63; pal[i * 3 + 2] = r[1] & 63; paletteVersion++; break; }
     case 0x12: { // set block: BX=first, CX=count, ES:DX=table of RGB triplets
       uint32_t p = r[2] & 0xffff;

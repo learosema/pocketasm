@@ -250,6 +250,19 @@ describe('UI (browser)', { skip: skipReason }, () => {
         // 'A' in the 8x8 font: 30h 78h CCh CCh FCh CCh CCh 00h
         assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
       });
+
+      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h)', async () => {
+        await runAndWait('org 100h\n  mov ax, 12h\n  int 10h\n  mov ax, 0C0Eh\n  mov cx, 639\n  mov dx, 479\n  int 10h\n  xor ax, ax\n  int 16h\n');
+        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [640, 480]);
+        const px = (x, y) => page.evaluate(([x, y]) => [...window.__pocketasm.canvas.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
+        assert.deepEqual(await px(639, 479), [255, 255, 85], 'yellow (colour 14) in the corner');
+        await runAndWait('org 100h\n  mov ax, 1\n  int 10h\n  mov ax, 0E41h\n  int 10h\n  xor ax, ax\n  int 16h\n');
+        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [360, 400]);
+        assert.equal((await cell(0, 0, 9, 16))[7], '#######..', "'A' in the first of 40 cells");
+        await runAndWait('org 100h\n  mov ax, 4\n  int 10h\n  push 0B800h\n  pop es\n  mov byte [es:0], 0C0h\n  xor ax, ax\n  int 16h\n');
+        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [320, 200]);
+        assert.deepEqual(await px(0, 0), [255, 255, 255], 'CGA colour 3 of palette 1: white');
+      });
     });
 
     describe('sound', () => {

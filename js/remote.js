@@ -37,6 +37,7 @@ export class RemoteMachine {
     this.fpu = null;
     this.pm = null;
     this.cursorShape = 0x0d0e; this.frame = { width: 320, height: 200, pixels: new Uint8Array(64000) };
+    this.video = { graphics: false, cell: 9, blink: true, mono: false, cols: 80, start: 0, base: 0xb8000, underline: 31, mode: 3, attrDac: [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63] };
     this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
     this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = 0x1000; this.ticks = 0;
     this.output = '';
@@ -77,6 +78,7 @@ export class RemoteMachine {
       this.pal = s.pal;
       for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
       if (s.frame) this.frame = s.frame;
+      if (s.video) this.video = s.video;
       this.mouse = s.mouse;
       this.fpu = s.fpu;
       this.pm = s.pm;
@@ -194,21 +196,24 @@ export class RemoteMachine {
   mouseBy(dx, dy) { this._post({ cmd: 'mouse', by: [dx, dy] }); }
   mouseButtons(b) { this._post({ cmd: 'mouse', buttons: b }); }
 
-  size() { return this.mode === 0x13 ? { width: this.frame.width, height: this.frame.height } : { width: 720, height: 400 }; }
+  size() {
+    if (this.video.graphics) return { width: this.frame.width, height: this.frame.height };
+    return { width: this.video.cols * this.video.cell, height: 400 };
+  }
 
-  /** Draws the 256-colour picture (any size: 320x200, 320x240, 360x480 …) into `img` (ImageData of size()). */
+  /** Draws the graphics picture (any mode and size: 320x200, 640x480, Mode X …) into `img` (ImageData of size()). */
   renderMode13(img) {
     const d = new Uint32Array(img.data.buffer);
-    if (this.paletteVersion !== this.lastPalVersion || this.pal !== this.lastPal || !this.pal32) {
+    const pal = this.frame.pal || this.pal;
+    if (pal !== this.lastPal || !this.pal32) {
       this.pal32 = new Uint32Array(256);
       for (let i = 0; i < 256; i++) {
-        const r = this.pal[i * 3], g = this.pal[i * 3 + 1], b = this.pal[i * 3 + 2];
+        const r = pal[i * 3], g = pal[i * 3 + 1], b = pal[i * 3 + 2];
         this.pal32[i] = (255 << 24) | (((b << 2) | (b >> 4)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((r << 2) | (r >> 4));
       }
-      this.lastPalVersion = this.paletteVersion;
-      this.lastPal = this.pal;
+      this.lastPal = pal;
     }
-    const p = this.pal32, px = this.frame.pixels, mask = this.pelMask, n = Math.min(px.length, d.length);
-    for (let i = 0; i < n; i++) d[i] = p[px[i] & mask];
+    const p = this.pal32, px = this.frame.pixels, n = Math.min(px.length, d.length);
+    for (let i = 0; i < n; i++) d[i] = p[px[i]]; // (the core applied the PEL mask to the frame's colours)
   }
 }

@@ -335,14 +335,25 @@ export class Machine {
   get cursorShape() { return this.x.pa_get_cursor_shape(); }
 
   /**
-   * Renders the 256-colour picture (Mode 13h, X, Y …) from the VGA memory and registers. live: with the start address
-   * as it is now (else as latched at the last vertical retrace). Returns { width, height, pixels } (colour indices;
-   * `pixels` is a view into the core's memory, valid until the next call).
+   * Renders the graphics picture (any mode: CGA, EGA, VGA, Mode X …) from the VGA memory and registers. live: with the
+   * start address as it is now (else as latched at the last vertical retrace). Returns { width, height, pixels, pal }
+   * (colour indices and their 6-bit RGB colours; views into the core's memory, valid until the next call).
    */
   renderFrame(live = true) {
     this.x.pa_render_frame(live ? 1 : 0);
     const s = this.x.pa_frame_size(), width = s >>> 16, height = s & 0xffff;
-    return { width, height, pixels: new Uint8Array(this.x.memory.buffer, this.x.pa_frame(), width * height) };
+    return { width, height, pixels: new Uint8Array(this.x.memory.buffer, this.x.pa_frame(), width * height),
+      pal: new Uint8Array(this.x.memory.buffer, this.x.pa_frame_pal(), 768) };
+  }
+  /**
+   * The video state the screen needs: graphics (else text), and for text: columns, 8- or 9-dot cells, blinking (else
+   * bright backgrounds), monochrome underlines (and their scan line), where the characters are (base + start) and
+   * the 16 colours' DAC indices (through the attribute controller).
+   */
+  get video() {
+    const b = new Uint8Array(this.x.memory.buffer, this.x.pa_video_info(), 32);
+    return { graphics: !!(b[0] & 1), cell: b[0] & 2 ? 8 : 9, blink: !!(b[0] & 4), mono: !!(b[0] & 8), cols: b[1],
+      start: b[2] | (b[3] << 8), base: b[4] << 12, underline: b[5], mode: b[6], attrDac: [...b.subarray(8, 24)] };
   }
   /** VGA plane 0-3 (64 KB each). */
   vgaPlane(p) { return new Uint8Array(this.x.memory.buffer, this.x.pa_vga_plane(p), 0x10000); }

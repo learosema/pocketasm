@@ -27,8 +27,8 @@ inline int32_t clampi(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : 
 
 /** The virtual screen the driver reports coordinates in: 640 × 200 in text mode and mode 13h, like the real driver. */
 void Machine::mouseDims(int32_t &w, int32_t &h) const {
-  if (mode == 0x13) { w = frameW <= 320 ? 640 : int32_t(frameW); h = int32_t(frameH); }
-  else { w = int32_t(cols()) * 8; h = int32_t(rows()) * 8; }
+  if (videoKind() != V_TEXT) { w = gfxWidth() <= 320 ? 640 : int32_t(gfxWidth()); h = int32_t(gfxHeight()); }
+  else { w = 640; h = int32_t(rows()) * 8; } // 40 columns too: a cell is 16 wide then
 }
 
 /** Driver state as after INT 33h AX=0000h (also at machine reset; `installed` says whether a program called it). */
@@ -42,7 +42,7 @@ void Machine::mouseReset() {
   int32_t w, h;
   mouseDims(w, h);
   mouse.maxX = w - 1; mouse.maxY = h - 1;
-  mouse.x = x ? x : w / 2; mouse.y = y ? y : (mode == 0x13 ? h / 2 : (h / 2) & ~7);
+  mouse.x = x ? x : w / 2; mouse.y = y ? y : (videoKind() != V_TEXT ? h / 2 : (h / 2) & ~7);
   mouse.buttons = b;
   mouse.ratioX = 8; mouse.ratioY = 16;
   mouse.textScreen = 0x77ff; mouse.textCursor = 0x7700;
@@ -75,7 +75,8 @@ static int32_t snap(int32_t v, int32_t grid) { return grid > 1 ? v - (v % grid) 
 void Machine::mouseMoveTo(double fx, double fy) {
   int32_t w, h;
   mouseDims(w, h);
-  const int32_t gx = mode == 0x13 ? (w == 640 ? 2 : 1) : 8, gy = mode == 0x13 ? 1 : 8;
+  const bool gfx = videoKind() != V_TEXT;
+  const int32_t gx = gfx ? (gfxWidth() <= 320 ? 2 : 1) : 640 / int32_t(cols() ? cols() : 80), gy = gfx ? 1 : 8;
   const int32_t nx = snap(clampi(int32_t(fx * w), 0, w - 1), gx), ny = snap(clampi(int32_t(fy * h), 0, h - 1), gy);
   const int32_t ox = mouse.x, oy = mouse.y;
   // mickeys: the movement in the mouse's own units (8 pixels = ratio mickeys)

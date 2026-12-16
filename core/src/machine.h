@@ -48,8 +48,19 @@ public:
   uint32_t fontVersion = 0;  // increases when the fonts or the text geometry change (see fontState())
   uint32_t fontState() const { return fontVersion + vga.plane2Writes; }
   // the 256-colour picture, rendered from the VGA memory and registers (Mode 13h, X, Y, ...): colour indices
-  static constexpr uint32_t FRAME_MAX = 400 * 600;
+  static constexpr uint32_t FRAME_W_MAX = 1024, FRAME_H_MAX = 768, FRAME_MAX = FRAME_W_MAX * FRAME_H_MAX;
   uint8_t frame[FRAME_MAX];
+  uint8_t framePal[768];     // the frame's colours (6-bit RGB): the DAC in 256-colour modes, else the 16 colours
+  // the kinds of video modes (by BIOS mode number, see video.cpp)
+  enum VideoKind : uint8_t { V_TEXT = 0, V_CGA4 = 1, V_CGA2 = 2, V_PLANAR = 3, V_256 = 4 };
+  uint32_t videoKind() const;
+  uint32_t gfxWidth() const;
+  uint32_t gfxHeight() const;
+  uint32_t textBase() const;
+  uint32_t attrDac(uint32_t c) const;
+  void putPixel(uint32_t x, uint32_t y, uint32_t c);
+  uint32_t getPixel(uint32_t x, uint32_t y) const;
+  void videoInfo(uint8_t *out) const;
   uint32_t frameW = 320, frameH = 200;
   void renderFrame(bool live);
   uint32_t pelMask = 0xff;
@@ -257,6 +268,12 @@ private:
   uint32_t scanPop() { uint32_t v = scanQ[scanHead]; scanHead = (scanHead + 1) & 255; scanLen--; return v; }
   void wr16(uint32_t a, uint32_t v) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); }
 };
+
+// memory: the text and CGA screen, mode 13h's pixels; the video BIOS ROM with its fonts (INT 10h AX=1130h)
+constexpr uint32_t TEXT_BASE = 0xb8000;
+constexpr uint32_t VGA_BASE = 0xa0000;
+constexpr uint32_t VBIOS_SEG = 0xc000;
+constexpr uint32_t F16_OFF = 0x0100, F14_OFF = 0x1100, F8_OFF = 0x1f00, F8HI_OFF = 0x2300, ALT_OFF = 0x2700;
 
 void defaultPalette(uint8_t *p);
 void egaPalette(uint8_t *p);
