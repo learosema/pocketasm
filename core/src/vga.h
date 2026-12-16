@@ -26,6 +26,20 @@ public:
   bool chain4() const { return seq[4] & 8; }
   /** CPU accesses to A0000-AFFFF go to the planes (chain-4 off, and the memory map includes A0000). */
   bool planar() const { return !chain4() && ((gc[6] >> 2) & 3) <= 1; }
+  /**
+   * The memory CPU accesses reach the planes through, by the graphics controller's memory map: A0000h (128 or 64 KB),
+   * or B0000h/B8000h (32 KB) with odd/even off in a text mode (programs load fonts into plane 2 that way). Otherwise
+   * B0000h and B8000h are the text screen or the CGA modes' memory, kept in plain memory; with chain-4, A0000h is mode
+   * 13h's plain memory.
+   */
+  bool planarWindow(uint32_t &lo, uint32_t &len) const {
+    if (chain4()) return false;
+    const uint32_t map = (gc[6] >> 2) & 3;
+    if (map <= 1) { lo = 0xa0000; len = map == 0 ? 0x20000 : 0x10000; return true; }
+    if (!(seq[4] & 4) || (gc[5] & 0x10) || (gc[6] & 1)) return false; // odd/even (text), or mode 06h's linear plane 0
+    lo = map == 2 ? 0xb0000 : 0xb8000; len = 0x8000;
+    return true;
+  }
 
   void reset() { std::memset(planes, 0, sizeof planes); std::memset(latch, 0, sizeof latch); setText(); }
 

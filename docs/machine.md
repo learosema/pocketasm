@@ -40,8 +40,9 @@ The emulated card is an IBM VGA with 256 KB and all its BIOS modes (INT 10h AH=0
 | 13h | VGA 320 × 200, 256 colours | `A000:0000` |
 | 100h–105h | VESA 640 × 400, 640 × 480, 800 × 600, 1024 × 768, 256 colours (INT 10h AX=4F02h, see [VESA](bios-dos.md#vesa-vbe)) | 1 MB through a 64 KB window at `A000:0000` |
 
-The picture is drawn from the VGA registers in every mode, so programs that program the CRTC, the attribute
-controller or the planes themselves (tweaked modes, smooth scrolling, split screens) work too. The screen keeps a 4:3
+The picture is drawn from the VGA registers in every mode, text included, so programs that program the CRTC, the
+attribute controller or the planes themselves (tweaked modes, a virtual screen wider than the display, smooth
+scrolling, split screens, their own fonts loaded into plane 2) work too. The screen keeps a 4:3
 shape, so 640 × 200 and 640 × 350 pixels are stretched like on a monitor.
 
 - **Mode 03h** (text, 80 × 25): characters in code page 437, attributes = background (bits 4–6) and foreground colour

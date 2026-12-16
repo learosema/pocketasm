@@ -74,8 +74,8 @@ void CPU::fault(const char *msg) {
 
 /* ------------------------------------------------------------ memory */
 
-uint8_t CPU::vgaRead(uint32_t a) const { return vga->read(a - 0xa0000); }
-void CPU::vgaWrite(uint32_t a, uint8_t v) { vga->write(a - 0xa0000, v); }
+uint8_t CPU::vgaRead(uint32_t a) const { return vga->read(a - vgaLo); }
+void CPU::vgaWrite(uint32_t a, uint8_t v) { vga->write(a - vgaLo, v); }
 
 uint32_t CPU::rw(int seg, uint32_t off) const {
   if (__builtin_expect(realFast && !vgaPlanar, 1)) {

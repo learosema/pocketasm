@@ -280,6 +280,30 @@ describe('text renderer', () => {
     assert.deepEqual([...g.pal.subarray(20 * 3, 20 * 3 + 3)], [14, 14, 14], 'mode 13h keeps the 256-colour default palette');
   });
 
+  it('draws text the way the CRTC fetches it: a virtual width, a split screen at the line compare, pixel panning (9-dot: 8 = none)', () => {
+    // 82 characters per row, start at row 1 (164 bytes); line compare 15: from scan line 16 on, rows start at 0
+    const mem = new Uint8Array(0x100000), font = new Uint8Array(0x10000);
+    font.fill(0xff, 0xdb * 32, 0xdb * 32 + 16); // a full block
+    const put = (row, col, at) => { const a = 0xb8000 + row * 164 + col * 2; mem[a] = 0xdb; mem[a + 1] = at; };
+    put(0, 0, 0x01); put(1, 0, 0x04); put(1, 1, 0x02);
+    const video = { cols: 80, cell: 9, blink: false, mono: false, base: 0xb8000, start: 164, underline: 31, attrDac: [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63],
+      stride: 164, lineCompare: 15, presetRow: 0, pan: 8, panSplit: true, scanLines: 16, doubleScan: false, lines: 400 };
+    const pal = new Uint8Array(768); pal.set([0, 0, 42], 3); pal.set([0, 42, 0], 6); pal.set([42, 0, 0], 12);
+    const im = { width: 720, height: 400, data: new Uint8ClampedArray(720 * 400 * 4) };
+    const r = new TextRenderer();
+    const st = { mem, pal, fontRam: font, rows: 25, charHeight: 16, charMapSel: 0, cursorX: 0, cursorY: 0, cursorOn: 0, fontVersion: 0, paletteVersion: 0, video };
+    assert.equal(r.render(im, st), true);
+    const px = (x, y) => new Uint32Array(im.data.buffer)[y * 720 + x] & 0xffffff;
+    assert.equal(px(0, 0), 0x0000aa, 'top: row 1 (red, colour 4)');
+    assert.equal(px(9, 0), 0x00aa00, 'its second cell (green)');
+    assert.equal(px(0, 16), 0xaa0000, 'after the split: row 0 from address 0 (blue)');
+    video.pan = 2; // 9-dot cells: 3 pixels (8 = none)
+    r.render(im, st);
+    assert.equal(px(5, 0), 0x0000aa, 'panned 3 pixels: x 5 is still the first cell');
+    assert.equal(px(6, 0), 0x00aa00, 'x 6 is the second cell');
+    assert.equal(px(0, 16), 0xaa0000, 'the split screen pans too (attribute mode bit 5 off)');
+  });
+
   it('draws 9-dot cells from the font RAM, repeating column 8 only for C0h-DFh', () => {
     const { m } = run(`org 100h
   push 0B800h

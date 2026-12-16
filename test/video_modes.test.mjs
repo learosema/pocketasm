@@ -214,3 +214,64 @@ y1 dw 0`);
     assert.deepEqual([w('x1'), w('y1')], [639, 199]);
   });
 });
+
+describe('text mode through the registers (YO!)', () => {
+  it('loads a glyph into plane 2 through B800h with odd/even off (the font-loading way), the text stays', () => {
+    const { m } = run(`${mode('3')}  mov ax, 0B800h
+  mov es, ax
+  mov word [es:0], 0741h     ; 'A' on the screen
+  mov dx, 3C4h
+  mov ax, 0402h              ; map mask: plane 2
+  out dx, ax
+  mov ax, 0604h              ; sequential (odd/even off)
+  out dx, ax
+  mov dx, 3CEh
+  mov ax, 0005h              ; no odd/even
+  out dx, ax
+  mov ax, 0C06h              ; map B8000h, text
+  out dx, ax
+  mov di, 41h * 32           ; glyph 'A'
+  mov cx, 16
+  mov al, 0AAh
+  rep stosb
+  mov ax, 1005h              ; back to text: odd/even, map B8000h with chain odd/even
+  out dx, ax
+  mov ax, 0E06h
+  out dx, ax
+  mov dx, 3C4h
+  mov ax, 0302h
+  out dx, ax
+  mov ax, 0204h
+  out dx, ax
+  mov word [es:2], 0742h     ; 'B' after it, through the text memory again
+${WAIT}`);
+    const p2 = m.vgaPlane(2);
+    assert.deepEqual([...p2.subarray(0x41 * 32, 0x41 * 32 + 16)], Array(16).fill(0xaa), 'the glyph in the font RAM');
+    assert.deepEqual([m.mem[0xb8000], m.mem[0xb8002]], [0x41, 0x42], 'the text memory');
+  });
+
+  it('exposes the CRTC text state: a virtual line of 82 characters, the split screen, panning, 8-line cells', () => {
+    const { m } = run(`${mode('3')}  mov ax, 1112h          ; 80x50 (8x8 font)
+  xor bl, bl
+  int 10h
+  mov dx, 3D4h
+  mov ax, 2913h          ; offset 29h: 82 characters per row
+  out dx, ax
+  mov ax, 7F18h          ; line compare 127
+  out dx, ax
+  mov ax, 0F07h          ; overflow: line compare bit 8 off (like YO!)
+  out dx, ax
+  mov ax, 0709h          ; 8 scan lines, line compare bit 9 off
+  out dx, ax
+  mov dx, 3DAh
+  in al, dx
+  mov dx, 3C0h
+  mov al, 33h            ; attribute 13h (panning), screen on
+  out dx, al
+  mov al, 3
+  out dx, al
+${WAIT}`);
+    const v = m.video;
+    assert.deepEqual([v.stride, v.lineCompare, v.pan, v.scanLines, v.lines], [164, 127, 3, 8, 400]);
+  });
+});

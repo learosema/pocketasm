@@ -389,11 +389,11 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
       vga.seq[vga.seqIdx & 7] = uint8_t(v);
       if ((vga.seqIdx & 7) == 3) fontVersion++;
       if (vga.chain4() != was) vgaChain4(vga.chain4());
-      cpu.vgaPlanar = vga.planar();
+      syncVgaMap();
       break;
     }
     case 0x3ce: vga.gcIdx = uint8_t(v & 15); break;
-    case 0x3cf: vga.gc[vga.gcIdx & 15] = uint8_t(v); cpu.vgaPlanar = vga.planar(); break;
+    case 0x3cf: vga.gc[vga.gcIdx & 15] = uint8_t(v); syncVgaMap(); break;
     case 0x3d4: vga.crtcIdx = uint8_t(v & 0x1f); break;
     case 0x3d5: {
       const uint32_t i = vga.crtcIdx & 0x1f;
