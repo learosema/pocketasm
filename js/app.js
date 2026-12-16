@@ -5,7 +5,7 @@ import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
 import { TextRenderer, TEXT_W, TEXT_H, drawGraphicsCursor } from './screen.js';
-import { iconEl, fillIcons } from './icons.js';
+import { icon, iconEl, fillIcons } from './icons.js';
 import { menuBar } from './menubar.js';
 import { themePreference, setTheme } from './theme.js';
 import { Editor, highlightLine } from './editor.js';
@@ -47,7 +47,7 @@ let result = null; // last assemble() result
 let running = false;
 let captured = false, hintTimer = 0, mouseWasInstalled = false; // input capture (see setCapture)
 let loaded = false; // machine holds a program
-let loadedBytes = new Uint8Array(0), loadedOrg = 0; // what start() loaded (runOrContinue compares)
+let loadedBytes = new Uint8Array(0), loadedOrg = 0, loadedMain = null; // what start() loaded (runOrContinue compares)
 let rafId = 0;
 let prevRegs = null;
 let lastDbg = 0;
@@ -181,11 +181,31 @@ function showExportPane() {
   $('codemain').dataset.pane = 'export';
   renderTabs(); updateActivity(); refreshExport();
 }
-let disasmOpen = false;
-function showDisasmPane() {
-  disasmOpen = true;
+// Disassembly tabs: one per executable (.COM/.EXE/.IMG) opened, named after the file, plus RUN_TAB for an assembled
+// program that stopped outside its source (named after its output file).
+const RUN_TAB = '#run';
+let exeTabs = [];      // the executables' paths, in tab order
+let disasmOpen = false; // RUN_TAB is open
+let disasmKey = null;   // the disassembly tab shown
+const runKey = () => (result?.binary ? result.main : RUN_TAB);
+function showDisasmPane(key = runKey()) {
+  if (key === RUN_TAB) disasmOpen = true;
+  else if (!exeTabs.includes(key)) exeTabs.push(key);
+  disasmKey = key;
   $('codemain').dataset.pane = 'disasm';
   renderTabs(); updateActivity(); renderDisasm();
+}
+function closeDisasmTab(key) {
+  if (key === RUN_TAB) disasmOpen = false; else exeTabs = exeTabs.filter((p) => p !== key);
+  if (disasmKey === key) { disasmKey = null; if ($('codemain').dataset.pane === 'disasm') $('codemain').dataset.pane = 'editor'; }
+  renderTabs(); updateActivity();
+}
+/** The name of the assembled program's output (HELLO.COM), for its disassembly tab. */
+function runTabName() {
+  const out = String(project?.config.output || '').trim();
+  if (out) return baseOf(out.replace(/\\/g, '/'));
+  const stem = baseOf(result?.main || 'program').replace(/\.[^.]*$/, '').toUpperCase().slice(0, 8) || 'PROGRAM';
+  return stem + (result?.format === 'mz' ? '.EXE' : result?.org === 0x100 ? '.COM' : '.BIN');
 }
 function showEditorPane() {
   if ($('codemain').dataset.pane === 'editor') return;
@@ -393,6 +413,7 @@ function bpsOf(path) {
 /** Shows a file in the editor (opening a tab for it). Non-text files are shown in the explorer instead. */
 function openFile(path, { line = 0 } = {}) {
   if (!project?.files.has(path)) return;
+  if (BINARY_RE.test(path)) { showDisasmPane(path); return; } // an executable: its disassembly
   if (!isTextFile(path, project.read(path))) { showTab('files'); explorer.select(path); return; }
   showEditorPane();
   if (path !== activePath) {
@@ -463,17 +484,20 @@ function renderTabs() {
     tab.append(b, x);
     box.append(tab);
   }
-  if (disasmOpen && wide()) {
-    // desktop: the disassembly is a read-only editor tab too
+  // disassembly tabs: the executables', named in italics, and the assembled program's (desktop)
+  for (const key of [...exeTabs, ...(disasmOpen && wide() ? [RUN_TAB] : [])]) {
+    const name = key === RUN_TAB ? runTabName() : baseOf(key);
     const tab = document.createElement('div');
-    tab.className = 'edtab' + ($('codemain').dataset.pane === 'disasm' ? ' active' : '');
+    tab.className = 'edtab exe' + ($('codemain').dataset.pane === 'disasm' && disasmKey === key ? ' active' : '');
     const b = document.createElement('button');
-    b.type = 'button'; b.setAttribute('role', 'tab'); b.append(iconEl('debug', 12), ' Disassembly');
-    b.addEventListener('click', showDisasmPane);
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.title = `${key === RUN_TAB ? name : key}: disassembly`;
+    const i = document.createElement('i'); i.textContent = name;
+    b.append(iconEl('chip', 12), i);
+    b.addEventListener('click', () => showDisasmPane(key));
     const x = document.createElement('button');
     x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
-    x.setAttribute('aria-label', 'Close Disassembly');
-    x.addEventListener('click', () => { disasmOpen = false; $('codemain').dataset.pane = 'editor'; renderTabs(); updateActivity(); });
+    x.setAttribute('aria-label', `Close ${name}`);
+    x.addEventListener('click', () => closeDisasmTab(key));
     tab.append(b, x);
     box.append(tab);
   }
@@ -528,6 +552,7 @@ function projectChanged(path, source) {
   }
   // a file the explorer deleted or renamed: close its tab
   if (!project.files.has(path) && openTabs.includes(path)) closeTab(path);
+  if (!project.files.has(path) && exeTabs.includes(path)) closeDisasmTab(path);
   explorer.refreshSoon();
 }
 
@@ -593,7 +618,7 @@ async function openProjectNow(meta, { ask = true } = {}) {
   project.onChange = projectChanged;
   project.onError = (msg) => status(msg, 'err');
   store.set('lastProject', project.id);
-  bpsByFile.clear(); editorState.clear(); openTabs = []; activePath = null;
+  bpsByFile.clear(); editorState.clear(); openTabs = []; activePath = null; exeTabs = []; disasmOpen = false; disasmKey = null;
   let session = {};
   try { session = JSON.parse(store.get('session.' + project.id, '{}')); } catch { /* ignore */ }
   for (const [f, lines] of Object.entries(session.bps || {})) bpsByFile.set(f, new Set(lines));
@@ -623,7 +648,7 @@ async function closeProject({ toLanding = true } = {}) {
     await project.flush();
     project.onChange = null;
   }
-  project = null; activePath = null; openTabs = []; loaded = false;
+  project = null; activePath = null; openTabs = []; loaded = false; exeTabs = []; disasmOpen = false; disasmKey = null;
   $('trustbar').hidden = true;
   $('proj-menu').hidden = true;
   $('win-title').textContent = '';
@@ -1030,7 +1055,7 @@ async function start() {
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
   loaded = true;
-  loadedBytes = r.bytes; loadedOrg = r.org;
+  loadedBytes = r.bytes; loadedOrg = r.org; loadedMain = r.main;
   knownStarts.clear();
   knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip)); // the entry point
   updateRunButton();
@@ -1533,7 +1558,9 @@ function updateDebug(force = false, reveal = false) {
   // a program without source (.COM/.EXE/.IMG): the disassembly opens by itself (desktop: a tab of its own). A source
   // program paused elsewhere (the BIOS waiting for a key, …) keeps the editor: View → Disassembly shows it.
   const noSource = !stmt && loaded && !running && !machine.exited;
-  if (reveal && wide()) { if (noSource && result?.binary) showDisasmPane(); else if (stmt && $('codemain').dataset.pane === 'disasm') showEditorPane(); }
+  if (reveal) showCpu = false; // a new stop: back to the program's code
+  if (reveal && noSource && result?.binary) showDisasmPane(result.main);
+  else if (reveal && wide() && stmt && $('codemain').dataset.pane === 'disasm' && disasmKey === RUN_TAB) showEditorPane();
   if (!running) renderDisasm();
 
   const visible = wide() ? !$('side').hidden && $('side').dataset.view === 'debug' : document.querySelector('.panel.active')?.dataset.panel === 'run';
@@ -1610,9 +1637,12 @@ function renderSourcePane(file, line) {
 // linear addresses known to start an instruction: the entry point and every place the program stopped at. Decoding
 // forward from one of them is reliable; guessing backwards from IP isn't (data or the PSP's zeros decode too).
 const knownStarts = new Set();
-function disasmWindow(before, after) {
-  const cpu = machine.cpu, cs = cpu.s[CS], ip = cpu.ip, mem = machine.mem;
-  const v = codeView(), m = v.mask, dm = (p, n = 1) => disasmMem(mem, cs, p, n, v);
+/** at: { cs, ip } in real mode (else CS:IP with the code segment as the CPU sees it). */
+function disasmWindow(before, after, at = null) {
+  const mem = machine.mem;
+  const cs = at ? at.cs : machine.cpu.s[CS], ip = at ? at.ip : machine.cpu.ip;
+  const v = at ? { base: cs << 4, bits: 16, mask: 0xffff } : codeView();
+  const m = v.mask, dm = (p, n = 1) => disasmMem(mem, cs, p, n, v);
   knownStarts.add(linOf(cs, ip));
   let best = [];
   for (let back = 256; back >= 1 && best.length < before; back--) {
@@ -1632,20 +1662,111 @@ function disasmWindow(before, after) {
   return [...best.slice(-before), ...dm(ip, after + 1)];
 }
 const hexBytes = (bs) => bs.map((v) => hex(v, 2)).join('');
+
+/**
+ * Where the CPU is when it stopped outside the program (real mode only): { what, at, ret, call }. `what` names the
+ * place ("the BIOS (INT 16h, waiting for a key)"), `at` is CS:IP, `ret` the place in the program it returns to and
+ * `call` the instruction that called it (an INT or a far CALL; null for a hardware interrupt). null inside the program.
+ */
+function outsideProgram() {
+  const cpu = machine.cpu, mem = machine.mem;
+  if (machine.pm?.active || !loaded || machine.exited) return null;
+  const cs = cpu.s[CS], ip = cpu.ip, lin = ((cs << 4) + ip) & 0xfffff, lo = machine.loadSeg << 4;
+  if (lin >= lo && lin < 0xa0000) return null;
+  let what = 'DOS memory (DOS or a resident program)';
+  if (lin < 0x500) what = 'the interrupt table';
+  else if (lin >= 0xf0000) {
+    if (cs === 0xf000 && ip >= 0xff00) {
+      const n = ip & 0xff;
+      what = n === 0x21 ? 'DOS (INT 21h)' : `the BIOS (INT ${hex(n, 2)}h${n === 0x16 && cpu.waiting ? ', waiting for a key' : ''})`;
+    } else what = cs === 0xf000 && ip >= 0xe000 && ip < 0xe100 ? 'the BIOS timer interrupt (IRQ 0)' : 'the BIOS';
+  } else if (lin >= 0xc0000) what = 'the video BIOS';
+  else if (lin >= 0xa0000) what = 'video memory';
+  // the way back: the first far return address on the stack that points into the program
+  const ss = cpu.s[SS] << 4, sp = cpu.r[4] & 0xffff;
+  const w = (k) => { const a = ss + ((sp + k * 2) & 0xffff); return mem[a] | (mem[a + 1] << 8); };
+  let ret = null, call = null;
+  for (let k = 0; k < 64 && !ret; k++) {
+    const rip = w(k), rcs = w(k + 1), l = ((rcs << 4) + rip) & 0xfffff;
+    if (l < lo || l >= 0xa0000) continue;
+    const fl = w(k + 2), flagsLike = (fl & 2) && !(fl & 0x28);
+    if (mem[l - 2] === 0xcd && flagsLike) { ret = { cs: rcs, ip: rip }; call = { cs: rcs, ip: (rip - 2) & 0xffff }; }
+    else if (mem[l - 5] === 0x9a) { ret = { cs: rcs, ip: rip }; call = { cs: rcs, ip: (rip - 5) & 0xffff }; }
+    else if (flagsLike) ret = { cs: rcs, ip: rip }; // a hardware interrupt: no calling instruction
+  }
+  return { what, at: { cs, ip }, ret, call };
+}
+let showCpu = false; // stopped outside the program: show the code at CS:IP instead of the program's (until the next stop)
+const segOff = (a) => `${hex4(a.cs)}:${hex4(a.ip)}`;
+
+function disasmRow(d, cs, cls = '') {
+  const c = cls + (addrBps.has(d.lin) ? ' bp' : '');
+  return `<button type="button" class="dl${c}" data-lin="${d.lin}" aria-label="${hex4(cs)}:${ipText(d.ip)} ${esc(d.text)}${c.includes('ret') ? ', returns here' : ''}${addrBps.has(d.lin) ? ', breakpoint' : ''}"><span class="ad">${hex4(cs)}:${ipText(d.ip)}</span><span class="hx">${hexBytes(d.bytes)}</span><span class="tx">${esc(d.text)}</span></button>`;
+}
+const dnote = (cls, ic, html, act = '') => `<div class="dnote${cls}">${icon(ic, 14)}<span>${html}</span>${act}</div>`;
+
+/** An executable that isn't running: its bytes as they'll be in memory, decoded from the entry point. */
+const staticCache = { path: null, data: null, view: null };
+function staticView(path) {
+  const data = project?.read(path);
+  if (!data?.length) return null;
+  if (staticCache.path === path && staticCache.data === data) return staticCache.view;
+  const mem = new Uint8Array(0x100000);
+  const w = (o) => (o + 1 < data.length ? data[o] | (data[o + 1] << 8) : 0);
+  const exe = data.length >= 0x1c && ((data[0] === 0x4d && data[1] === 0x5a) || (data[0] === 0x5a && data[1] === 0x4d));
+  let view;
+  if (exe) {
+    const seg = 0x1010, hdr = w(8) * 16, pages = w(4), last = w(2);
+    const size = Math.min(data.length, pages * 512 - (last ? 512 - last : 0));
+    const img = data.subarray(Math.min(hdr, size), size);
+    mem.set(img.subarray(0, Math.min(img.length, mem.length - (seg << 4))), seg << 4);
+    for (let i = 0, at = w(0x18); i < w(6); i++, at += 4) { // the relocations, for a load at 1010h
+      const a = ((w(at + 2) + seg) << 4) + w(at);
+      if (a + 1 < mem.length) { const v = (mem[a] | (mem[a + 1] << 8)) + seg; mem[a] = v & 0xff; mem[a + 1] = (v >> 8) & 0xff; }
+    }
+    view = { mem, cs: (w(0x16) + seg) & 0xffff, ip: w(0x14), kind: '.EXE', from: 'the entry point (CS:IP from its header, loaded at 1010h)' };
+  } else if (/\.img$/i.test(path)) {
+    mem.set(data.subarray(0, 512), 0x7c00);
+    view = { mem, cs: 0, ip: 0x7c00, kind: 'boot sector', from: '0000:7C00' };
+  } else {
+    mem.set(data.subarray(0, 0xff00), 0x10100);
+    view = { mem, cs: 0x1000, ip: 0x100, kind: '.COM', from: '1000:0100' };
+  }
+  view.size = data.length;
+  Object.assign(staticCache, { path, data, view });
+  return view;
+}
+
 function renderDisasm() {
   const box = $('disasmview');
-  if (!wide() || $('codemain').dataset.pane !== 'disasm') return;
-  if (!loaded || machine.exited) { box.innerHTML = '<p class="hint">Run or step the program: the disassembly follows CS:IP. Click a line for a breakpoint.</p>'; return; }
-  const cs = machine.cpu.s[CS], ip = machine.cpu.ip;
-  let html = '';
-  for (const d of disasmWindow(8, 40)) {
-    const cls = (d.ip === ip ? ' cur' : '') + (addrBps.has(d.lin) ? ' bp' : '');
-    html += `<button type="button" class="dl${cls}" data-lin="${d.lin}" aria-label="${hex4(cs)}:${ipText(d.ip)} ${esc(d.text)}${addrBps.has(d.lin) ? ', breakpoint' : ''}"><span class="ad">${hex4(cs)}:${ipText(d.ip)}</span><span class="hx">${hexBytes(d.bytes)}</span><span class="tx">${esc(d.text)}</span></button>`;
-  }
+  if ($('codemain').dataset.pane !== 'disasm' || !disasmKey) return;
+  const live = loaded && !machine.exited && (disasmKey === RUN_TAB ? !result?.binary : loadedMain === disasmKey);
+  if (live) { box.innerHTML = liveDisasm(); box.querySelector('.ret, .cur')?.scrollIntoView({ block: 'nearest' }); return; }
+  const v = disasmKey !== RUN_TAB && staticView(disasmKey);
+  if (!v) { box.innerHTML = '<p class="hint">Run or step the program: the disassembly follows CS:IP. Click a line for a breakpoint.</p>'; return; }
+  const name = baseOf(disasmKey);
+  let html = dnote('', 'chip', `<b>${esc(name)}</b> · ${v.kind}, ${v.size.toLocaleString('en')} bytes · not running · decoded from ${v.from}`);
+  for (const d of disasmMem(v.mem, v.cs, v.ip, 300)) html += disasmRow(d, v.cs);
   box.innerHTML = html;
-  box.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
+}
+/** The running program's code around CS:IP, or (stopped outside it) around the place it returns to. */
+function liveDisasm() {
+  const cpu = machine.cpu, out = outsideProgram();
+  let html = '';
+  if (out && !showCpu && out.ret) {
+    const via = out.call ? `called from <b>${segOff(out.call)}</b>, continues at ${segOff(out.ret)} (marked)` : `interrupted at <b>${segOff(out.ret)}</b> (marked)`;
+    html += dnote(' away', 'ret', `In ${esc(out.what)} at ${segOff(out.at)} · ${via}`, '<button type="button" class="link" data-act="cpu">Show the code at CS:IP</button>');
+    for (const d of disasmWindow(8, 40, out.ret)) html += disasmRow(d, out.ret.cs, d.ip === out.ret.ip ? ' ret' : '');
+    return html;
+  }
+  if (out) html += dnote(' away', 'ret', `In ${esc(out.what)} at ${segOff(out.at)}${out.ret ? '' : ' · no way back into the program found on the stack'}`,
+    out.ret ? '<button type="button" class="link" data-act="cpu">Back to the program</button>' : '');
+  const cs = cpu.s[CS], ip = cpu.ip;
+  for (const d of disasmWindow(8, 40)) html += disasmRow(d, cs, d.ip === ip ? ' cur' : '');
+  return html;
 }
 $('disasmview').addEventListener('click', (e) => {
+  if (e.target.closest('[data-act=cpu]')) { showCpu = !showCpu; renderDisasm(); return; }
   const row = e.target.closest('.dl');
   if (!row) return;
   const lin = +row.dataset.lin;
@@ -1657,9 +1778,11 @@ $('disasmview').addEventListener('click', (e) => {
 function renderDisasmSrcPane() {
   const pane = $('srcpane');
   pane.hidden = false;
-  const cs = machine.cpu.s[CS], ip = machine.cpu.ip;
-  pane.innerHTML = disasmWindow(SRC_CONTEXT, SRC_CONTEXT + 1).map((d) =>
-    `<div class="sl${d.ip === ip ? ' cur' : ''}${addrBps.has(d.lin) ? ' bp' : ''}"><span class="ln">${hex4(cs)}:${ipText(d.ip)}</span>${esc(d.text)}</div>`).join('');
+  const out = outsideProgram(), at = out?.ret || null;
+  const cs = at ? at.cs : machine.cpu.s[CS], ip = at ? at.ip : machine.cpu.ip;
+  const note = out ? `<div class="sl note">${icon('ret', 12)} In ${esc(out.what)}${out.call ? ` · called from ${segOff(out.call)}` : ''}</div>` : '';
+  pane.innerHTML = note + disasmWindow(SRC_CONTEXT, SRC_CONTEXT + 1, at).map((d) =>
+    `<div class="sl${d.ip === ip ? (at ? ' ret' : ' cur') : ''}${addrBps.has(d.lin) ? ' bp' : ''}"><span class="ln">${hex4(cs)}:${ipText(d.ip)}</span>${esc(d.text)}</div>`).join('');
 }
 
 function parseAddr(text) {
@@ -1941,6 +2064,7 @@ const explorer = new Explorer({
   activePath: () => activePath,
   mainPath: () => project?.mainFile(activePath),
   openFile: (path) => { openFile(path); if (!wide()) showTab('code'); },
+  openExe: (path) => showDisasmPane(path), // phones: ready in the Code tab; the Files tab stays (its Run button)
   setMain: (path) => { project.setConfig({ main: path }); explorer.render(); renderTabs(); doAssemble(false); },
   runFile: (path) => { project.setConfig({ main: path }); explorer.render(); renderTabs(); runFresh(); },
   download: (name, data) => download(name, data),

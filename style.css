@@ -205,8 +205,6 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   #side > #panel-snippets { position: static; padding: 0; overflow: visible; }
   #codemain.codemain { padding: 8px; }
   #codemain > #panel-export { display: none !important; }
-  #codemain[data-pane=disasm] > :not(#disasmview):not(.bar) { display: none !important; }
-  #codemain[data-pane=disasm] > #disasmview { display: flex; }
   #codemain[data-pane=export] > :not(#panel-export):not(.bar) { display: none !important; }
   #codemain[data-pane=export] > #panel-export { display: flex !important; position: static; flex: 1; padding: 8px; background: var(--bg2);
     border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
@@ -243,6 +241,21 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 #disasmview .dl.bp .ad { background: var(--bp); color: var(--on-bp); }
 #disasmview .ad, #disasmview .hx { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
 #disasmview .hint { padding: 8px 12px; color: var(--dim); white-space: normal; }
+/* a disassembly tab (round 6): every screen size; the note line on top says what is shown */
+#codemain[data-pane=disasm] > :not(#disasmview):not(.bar) { display: none !important; }
+#codemain[data-pane=disasm] > #disasmview { display: flex; }
+#disasmview .dnote { position: sticky; top: -4px; z-index: 1; flex: none; display: flex; align-items: center; gap: 8px; margin: -4px 0 4px;
+  padding: 6px 12px; background: var(--bg3); border-bottom: 1px solid var(--line); color: var(--dim); font: 12.5px/1.4 system-ui, sans-serif; white-space: normal; }
+#disasmview .dnote b { color: var(--fg); }
+#disasmview .dnote.away { background: color-mix(in srgb, var(--warn) 16%, var(--bg2)); color: var(--fg); }
+#disasmview .dnote.away .ic { color: var(--warn); flex: none; }
+#disasmview .dnote > span { flex: 1; min-width: 0; }
+#disasmview .dnote .link { flex: none; border: 0; background: none; min-height: 0; padding: 2px 4px; color: var(--accent); font: inherit; text-decoration: underline; }
+#disasmview .dl.ret { background: color-mix(in srgb, var(--warn) 22%, transparent); box-shadow: inset 3px 0 var(--warn); }
+#srcpane .sl.ret { background: color-mix(in srgb, var(--warn) 22%, transparent); box-shadow: inset 3px 0 var(--warn); }
+#srcpane .sl.note { color: var(--dim); font-style: italic; white-space: normal; }
+.edtab.exe > button:first-child { display: inline-flex; align-items: center; gap: 5px; }
+@media (max-width: 520px) { #disasmview .dl { grid-template-columns: 10ch minmax(0, 1fr); } #disasmview .dl .hx { display: none; } }
 /* the screen window (desktop): a browser window of its own, filled by app.js */
 body.screenwin { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #000; }
 .screenwin-bar { padding: 6px 8px; background: var(--chrome); color: var(--on-chrome); border-bottom: 1px solid var(--bg3); flex-wrap: nowrap; }
