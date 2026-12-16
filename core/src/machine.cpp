@@ -133,6 +133,7 @@ void Machine::reset() {
   setVector(0x1f, VBIOS_SEG, F8HI_OFF);
   setVector(0x43, VBIOS_SEG, F8_OFF);
   vga.reset();
+  vesaInit();
   cpu.vgaPlanar = 0;
   startLatched = 0; latchFrame = -1;
   loadFont(0, FONT_8X16, 16, 0, 256);
@@ -565,6 +566,7 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
     case 0x1a: // display combination code: AL=00h read (BL = active 08h: VGA with a colour display, BH = none), 01h set
       if (al <= 1) { cpu.setReg(0, 1, 0x1a); if (al == 0) cpu.setReg(3, 2, 0x0008); }
       break;
+    case 0x4f: int10Vbe(al); break; // VESA BIOS extensions
     case 0x1b: // functionality and state information: BX=0, a 64-byte table at ES:DI
       if ((r[3] & 0xffff) == 0) { int10State(cpu.s[ES], r[7] & 0xffff); cpu.setReg(0, 1, 0x1b); }
       break;
@@ -609,7 +611,7 @@ void Machine::int10State(uint32_t es, uint32_t di) {
   t[0x23] = uint8_t(charHeight());
   t[0x25] = 0x08;                                          // active display: VGA, colour
   const uint32_t kind = videoKind();
-  const uint32_t colours = kind == V_256 ? 256 : kind == V_CGA4 ? 4 : kind == V_CGA2 ? 2 : mode == 0x11 ? 2 : 16;
+  const uint32_t colours = kind == V_256 || kind == V_VESA ? 256 : kind == V_CGA4 ? 4 : kind == V_CGA2 ? 2 : mode == 0x11 ? 2 : 16;
   t[0x27] = uint8_t(colours); t[0x28] = uint8_t(colours >> 8);
   t[0x29] = uint8_t(kind == V_TEXT ? 0x8000 / rd16(0x44c) : kind == V_PLANAR ? 0x10000 / rd16(0x44c) : 1); // pages
   const uint32_t lines = kind == V_TEXT ? 400 : gfxHeight();
