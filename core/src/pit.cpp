@@ -10,7 +10,7 @@ inline uint64_t u(double v) { return uint64_t(v); }
 
 uint32_t PitChannel::count(double t) const {
   if (!counting) return reload & 0xffff;
-  if (!gate && (mode == 2 || mode == 3)) return reload & 0xffff; // stopped, reloads when the gate rises
+  if (!gate && (mode == 2 || mode == 3)) return (held >= 0 ? uint32_t(held) : reload) & 0xffff; // stopped: holds
   const uint64_t e = u(elapsed(*this, t));
   switch (mode) {
     case 2: return uint32_t(reload - e % reload) & 0xffff;
@@ -62,6 +62,7 @@ void Pit::reset() {
 
 void Pit::load(PitChannel &c, uint32_t v, double now) {
   c.reload = v ? v : 0x10000;
+  c.held = -1;
   if (c.mode == 2 || c.mode == 3) { if (c.reload == 1) c.reload = 2; }
   c.start = __builtin_ceil(now);
   c.counting = true;
@@ -133,6 +134,9 @@ uint32_t Pit::read(uint32_t port, double now) {
 
 void Pit::setGate2(bool g, double now) {
   PitChannel &c = ch[2];
+  // a falling gate stops modes 2 and 3 where they are (the count stays readable); a rising one reloads
+  if (!g && c.gate) c.held = c.counting ? int32_t(c.count(now)) : -1;
+  if (g) c.held = -1;
   if (g && !c.gate && (c.mode == 1 || c.mode == 2 || c.mode == 3 || c.mode == 5) && c.counting) c.start = __builtin_ceil(now); // rising gate restarts
   if (g != c.gate) changed2 = true;
   c.gate = g;
