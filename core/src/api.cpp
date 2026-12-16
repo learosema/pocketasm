@@ -96,6 +96,9 @@ EXPORT(pa_get_cursor_shape) uint32_t pa_get_cursor_shape() { return (uint32_t(M.
 EXPORT(pa_render_frame) void pa_render_frame(int live) { M.renderFrame(live != 0); }
 EXPORT(pa_frame) uint8_t *pa_frame() { return M.frame; }
 EXPORT(pa_frame_size) uint32_t pa_frame_size() { return (M.frameW << 16) | M.frameH; }
+EXPORT(pa_frame_pal) uint8_t *pa_frame_pal() { return M.framePal; }
+static uint8_t videoInfoBuf[32];
+EXPORT(pa_video_info) uint8_t *pa_video_info() { M.videoInfo(videoInfoBuf); return videoInfoBuf; }
 // VGA state for the tests: planes and registers
 EXPORT(pa_vga_plane) uint8_t *pa_vga_plane(int p) { return M.vga.planes[p & 3]; }
 EXPORT(pa_vga_reg) uint32_t pa_vga_reg(int group, int i) {

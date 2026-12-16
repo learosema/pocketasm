@@ -8,20 +8,22 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 
 | AH | Function | Input | Result |
 |----|----------|-------|--------|
-| 00h | set video mode | AL = 03h (text) or 13h (320×200×256); bit 7 set = keep the screen | clears the screen, resets the palette and the text font (80×25, 8×16) |
+| 00h | set video mode | AL = mode: 00h–03h, 07h (text), 04h–06h (CGA), 0Dh–12h (EGA/VGA, 16 colours), 13h (256 colours), see [the modes](machine.md#video); bit 7 set = keep the screen | clears the screen, resets the registers, the palette and the fonts; another AL: nothing changes |
 | 01h | cursor shape | CH = first scan line (bit 5 set: no cursor), CL = last scan line | |
 | 02h | set cursor | DH = row, DL = column | |
 | 03h | get cursor | | DH, DL = position, CX = shape (CH, CL as for 01h) |
+| 05h | select the active page (text modes) | AL = page (0–7) | the CRTC start address; 0040:004E and 0040:0062 |
 | 06h | scroll up | AL = lines (0 = clear), BH = attribute (mode 13h: colour), CH/CL – DH/DL = window | |
 | 07h | scroll down | as 06h | |
-| 08h | read character | | AL = character, AH = attribute at the cursor. Mode 13h: AL = the character whose glyph matches the cell (0 if none) |
-| 09h | write character with attribute | AL = character, BL = attribute (mode 13h: colour), CX = count | cursor doesn't move; continues on the next rows |
-| 0Ah | write character | AL = character, CX = count (mode 13h: BL = colour) | keeps the attributes |
-| 0Ch | put pixel (mode 13h) | AL = colour, CX = x, DX = y | |
-| 0Dh | get pixel (mode 13h) | CX = x, DX = y | AL = colour |
-| 0Eh | teletype output | AL = character (7, 8, 10, 13 handled); mode 13h: BL = colour | scrolls at the bottom |
-| 0Fh | get video mode | | AL = mode, AH = columns (80, mode 13h: 40), BH = 0 |
-| 10h | palette | AL = 10h: set one colour (BX = index, DH/CH/CL = r/g/b); 12h: set a block (BX = first, CX = count, ES:DX = r,g,b table); 15h: read one (BX) → DH/CH/CL; 17h: read a block into ES:DX | |
+| 08h | read character | | AL = character, AH = attribute at the cursor. Graphics modes: AL = the character whose glyph matches the cell (0 if none) |
+| 09h | write character with attribute | AL = character, BL = attribute (graphics modes: colour; bit 7 XORs, except in mode 13h), CX = count | cursor doesn't move; continues on the next rows |
+| 0Ah | write character | AL = character, CX = count (graphics modes: BL = colour) | keeps the attributes |
+| 0Bh | CGA palette | BH = 0: BL = background colour (text: the border), bit 4 = bright foregrounds; BH = 1: BL = palette (0: green, red, brown; 1: cyan, magenta, white) | sets the attribute controller's palette |
+| 0Ch | put pixel (graphics modes) | AL = colour (bit 7: XOR, except in mode 13h), CX = x, DX = y | |
+| 0Dh | get pixel (graphics modes) | CX = x, DX = y | AL = colour |
+| 0Eh | teletype output | AL = character (7, 8, 10, 13 handled); graphics modes: BL = colour | scrolls at the bottom |
+| 0Fh | get video mode | | AL = mode, AH = columns, BH = the active page |
+| 10h | palette | AL = 00h: attribute palette register BL = BH; 01h: border = BH; 02h: all 16 + border from ES:DX; 03h: BL = 1 blinking, 0 bright backgrounds; 07h: BH = register BL; 08h: BH = border; 09h: all 17 to ES:DX; 10h: set one DAC colour (BX = index, DH/CH/CL = r/g/b); 12h: set a block (BX = first, CX = count, ES:DX = r,g,b table); 13h: colour pages (BL = 0: BH = mode, 1: BH = page); 15h: read one (BX) → DH/CH/CL; 17h: read a block into ES:DX; 1Ah: BL = paging mode, BH = page | |
 | 11h | fonts | AL = subfunction, see [INT 10h AH=11h: fonts](#int-10h-ah11h-fonts) | |
 | 12h | alternate select | BL = 10h: EGA information; BL = 30h–36h: settings (accepted, nothing changes) | 10h: BH = 0 (colour), BL = 3 (256 KB), CL = 09h (switches); 30h–36h: AL = 12h |
 | 13h | write string | AL = mode (bit 0: move the cursor, bit 1: string has attributes), BL = attribute (mode 13h: colour), CX = length, DH/DL = position, ES:BP = string | |
@@ -31,10 +33,11 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 **VGA detection:** the machine answers like an IBM VGA with 256 KB: 1Ah, 12h/10h and 1Bh above, the video BIOS ROM at
 C000:0000 (signature 55h AAh, " IBM VGA" at C000:001E) and the EGA/VGA bytes of the BIOS data area (0040:0087h–008Ah).
 
-**Text in mode 13h:** the BIOS draws characters into the graphics screen with the font INT 43h points to (8×8 after
-setting the mode, so 40 × 25 characters). Foreground pixels get the colour, the rest of the cell is set to 0. AH=09h, 0Ah,
-0Eh, 13h and DOS output (INT 21h 02h, 06h, 09h, 40h to the screen, in colour 7) all work, and the screen scrolls up at the
-bottom. There is no cursor in graphics modes.
+**Text in graphics modes:** the BIOS draws characters into the graphics screen with the font INT 43h points to (8×8 in
+the 200-line modes, so 40 × 25 characters in mode 13h; 8×14 at 350 lines; 8×16 at 480 lines, 80 × 30). Foreground pixels
+get the colour, the rest of the cell is set to 0 (with bit 7 of the colour, outside mode 13h, the foreground is XORed
+instead). AH=09h, 0Ah, 0Eh, 13h and DOS output (INT 21h 02h, 06h, 09h, 40h to the screen, in colour 7) all work, and the
+screen scrolls up at the bottom. There is no cursor in graphics modes.
 
 ## INT 10h AH=11h: fonts
 

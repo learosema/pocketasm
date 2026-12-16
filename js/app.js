@@ -4,7 +4,7 @@ import { assemble, MNEMONICS } from './asm.js';
 import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
 import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
-import { TextRenderer, TEXT_W, TEXT_H, drawGraphicsCursor } from './screen.js';
+import { TextRenderer, drawGraphicsCursor } from './screen.js';
 import { icon, iconEl, fillIcons } from './icons.js';
 import { menuBar } from './menubar.js';
 import { themePreference, setTheme } from './theme.js';
@@ -1309,13 +1309,13 @@ const textRenderer = new TextRenderer();
 let curMode = 0;
 
 function render() {
-  const mode = machine.mode;
+  const video = machine.video;
   // the real pointer hides over the screen while the program shows its mouse cursor
   const hidePointer = running && !!machine.mouse?.visible;
   const mouseIn = !!machine.mouse?.installed;
   if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
   if ((canvas.style.cursor === 'none') !== hidePointer) canvas.style.cursor = hidePointer ? 'none' : '';
-  if (mode === 0x13) {
+  if (video.graphics) {
     const { width, height } = machine.size();
     if (curMode !== 0x13 || canvas.width !== width || canvas.height !== height) {
       canvas.width = width; canvas.height = height; img13 = ctx.createImageData(width, height); curMode = 0x13; updateSmoothing(); if (screenWin) applyScale();
@@ -1325,17 +1325,18 @@ function render() {
     if (ms?.visible && loaded && !machine.exited) drawGraphicsCursor(img13, machine.frame.pixels, width, height, machine.pal32, ms);
     ctx.putImageData(img13, 0, 0);
   } else {
-    if (curMode !== 3) {
-      canvas.width = TEXT_W; canvas.height = TEXT_H; curMode = 3; updateSmoothing(); if (screenWin) applyScale();
-      imgText = ctx.createImageData(TEXT_W, TEXT_H); textRenderer.state = '';
+    const { width, height } = machine.size(); // 720 or 360 (9-dot cells; 8-dot: 640, 320) by 400
+    if (curMode !== 3 || canvas.width !== width || canvas.height !== height) {
+      canvas.width = width; canvas.height = height; curMode = 3; updateSmoothing(); if (screenWin) applyScale();
+      imgText = ctx.createImageData(width, height); textRenderer.state = '';
     }
-    const blink = (performance.now() >> 9) & 1;
+    const now = performance.now(), blink = (now >> 9) & 1, blinkOn = !((now >> 10) & 1);
     const m = machine;
-    const ms = m.mouse;
-    const mouse = ms?.visible && loaded && !m.exited ? { i: (ms.y >> 3) * 80 + (ms.x >> 3), and: ms.textScreen, xor: ms.textCursor } : null;
+    const ms = m.mouse, cols = video.cols || 80;
+    const mouse = ms?.visible && loaded && !m.exited ? { i: (ms.y >> 3) * cols + Math.floor(ms.x / (640 / cols)), and: ms.textScreen, xor: ms.textCursor } : null;
     if (textRenderer.render(imgText, { mem: m.mem, pal: m.pal, fontRam: m.fontRam, rows: m.textRows, charHeight: m.charHeight,
-      charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, cursorShape: m.cursorShape, fontVersion: m.fontVersion,
-      paletteVersion: m.paletteVersion, mouse })) ctx.putImageData(imgText, 0, 0);
+      charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, blinkOn, cursorShape: m.cursorShape, fontVersion: m.fontVersion,
+      paletteVersion: m.paletteVersion, video, mouse })) ctx.putImageData(imgText, 0, 0);
   }
   const out = CONSOLE;
   // standard output (INT 21h) also goes to a console box, which keeps more than the screen and can be copied
