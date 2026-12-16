@@ -330,3 +330,66 @@ ${WAIT}`);
     assert.equal(r.render(im, state(m)), false);
   });
 });
+
+describe('VGA detection (video BIOS)', () => {
+  const sym = (m, r, name, n = 1) => {
+    const a = (m.loadSeg << 4) + r.symbols.get(name).v;
+    return n === 1 ? m.mem[a] : n === 2 ? m.mem[a] | (m.mem[a + 1] << 8) : [...m.mem.subarray(a, a + n)];
+  };
+
+  it('answers AX=1A00h (display combination: VGA, colour) and AH=12h BL=10h (EGA information)', () => {
+    // YO! (Future Crew) asks 1A00h and refused to run ("requires an IBM VGA"); the QuickBASIC runtime asks 12h/10h
+    const { m, r } = run(`org 100h
+  mov ax, 1A00h
+  int 10h
+  mov [dcc_al], al
+  mov [dcc_bx], bx
+  mov ah, 12h
+  mov bx, 0FF10h
+  int 10h
+  mov [ega_bx], bx
+  mov [ega_cx], cx
+${WAIT}dcc_al db 0
+dcc_bx dw 0
+ega_bx dw 0
+ega_cx dw 0`);
+    assert.equal(sym(m, r, 'dcc_al'), 0x1a, 'function supported');
+    assert.equal(sym(m, r, 'dcc_bx', 2), 0x0008, 'active: VGA colour, alternate: none');
+    assert.equal(sym(m, r, 'ega_bx', 2), 0x0003, 'colour, 256 KB');
+    assert.equal(sym(m, r, 'ega_cx', 2) & 0xff, 0x09, 'switches');
+  });
+
+  it('fills the AH=1Bh state table and points to the static functionality table in the ROM', () => {
+    const { m, r } = run(`org 100h
+  mov ax, 13h
+  int 10h
+  push cs
+  pop es
+  mov di, buf
+  mov ax, 1B00h
+  xor bx, bx
+  int 10h
+  mov [res], al
+${WAIT}res db 0
+buf db 64 dup (0FFh)`);
+    assert.equal(sym(m, r, 'res'), 0x1b);
+    const t = sym(m, r, 'buf', 64);
+    const ptr = ((t[2] | (t[3] << 8)) << 4) + (t[0] | (t[1] << 8));
+    assert.deepEqual([...m.mem.subarray(ptr, ptr + 3)], [0xff, 0xe0, 0x0f], 'modes 00h-07h, 0Dh-13h');
+    assert.equal(t[4], 0x13, 'mode');
+    assert.equal(t[5] | (t[6] << 8), 40, 'columns');
+    assert.equal(t[0x22], 25, 'rows');
+    assert.equal(t[0x25], 0x08, 'display combination');
+    assert.equal(t[0x27] | (t[0x28] << 8), 256, 'colours');
+    assert.equal(t[0x31], 3, '256 KB');
+    assert.equal(t[63], 0, 'the rest is cleared');
+  });
+
+  it('has a video BIOS ROM signature and an "IBM VGA" name at C000h, and the VGA bytes in the BIOS data area', () => {
+    const { m } = run(`org 100h\n${WAIT}`);
+    assert.deepEqual([...m.mem.subarray(0xc0000, 0xc0003)], [0x55, 0xaa, 0x40]);
+    assert.ok(Buffer.from(m.mem.subarray(0xc0000, 0xc0100)).toString('latin1').includes('IBM VGA'));
+    assert.equal(m.mem[0x489] & 1, 1, 'VGA active');
+    assert.equal(m.mem[0x487] & 0x60, 0x60, '256 KB');
+  });
+});

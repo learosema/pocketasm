@@ -236,6 +236,7 @@ private:
   uint32_t readGlyph(uint32_t col, uint32_t row);
   void scrollWindow(bool up, int lines, uint32_t fill, int top, int left, int bottom, int right);
   void int10Font(uint32_t al);
+  void int10State(uint32_t es, uint32_t di);
   void vgaChain4(bool on);
   void latchStart();
   uint32_t startLatched = 0;   // CRTC start address as of the last vertical retrace (page flips take effect then)

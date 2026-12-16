@@ -22,6 +22,11 @@ constexpr double NEVER = 1e300;
 // video BIOS ROM at C000: the VGA fonts (INT 10h AX=1130h returns pointers into it)
 constexpr uint32_t VBIOS_SEG = 0xc000;
 constexpr uint32_t F16_OFF = 0x0100, F14_OFF = 0x1100, F8_OFF = 0x1f00, F8HI_OFF = 0x2300, ALT_OFF = 0x2700;
+constexpr uint32_t VBIOS_NAME = 0x001e; // " IBM VGA" (programs look for "IBM" or "VGA" in the ROM)
+constexpr uint32_t VBIOS_STATIC = 0x0080; // INT 10h AH=1Bh: the static functionality table
+// an IBM VGA's static functionality table: modes 00h-07h, 0Dh-13h; 200/350/400 scan lines; 8 font blocks, 2 active;
+// the BIOS functions (palette, fonts, DCC, state save) as a real VGA BIOS reports them
+const uint8_t VBIOS_STATIC_TABLE[16] = {0xff, 0xe0, 0x0f, 0, 0, 0, 0, 0x07, 0x08, 0x02, 0xff, 0x0e, 0, 0, 0x3f, 0};
 constexpr uint32_t F8LO_SYS = 0xfa6e; // F000:FA6E, the system BIOS's 8x8 font (characters 0-127)
 
 // BIOS INT 8 handler (IRQ 0), real code at F000:E000 so that programs can chain to it:
@@ -106,7 +111,14 @@ void Machine::reset() {
   mem[0x484] = 24;      // rows - 1
   mem[0x485] = 16;      // scan lines per character
   // video BIOS ROM with the fonts; INT 1Fh -> characters 128-255 (8x8), INT 43h -> the graphics font
-  mem[0xc0000] = 0x55; mem[0xc0001] = 0xaa; mem[0xc0002] = 0x40;
+  mem[0xc0000] = 0x55; mem[0xc0001] = 0xaa; mem[0xc0002] = 0x40; // the option ROM signature, 32 KB
+  mem[0xc0003] = 0xcb; // its init entry: RETF
+  std::memcpy(mem + (VBIOS_SEG << 4) + VBIOS_NAME, " IBM VGA", 8);
+  std::memcpy(mem + (VBIOS_SEG << 4) + VBIOS_STATIC, VBIOS_STATIC_TABLE, sizeof VBIOS_STATIC_TABLE);
+  mem[0x487] = 0x60;    // EGA/VGA: 256 KB video memory, the BIOS emulates the cursor
+  mem[0x488] = 0x09;    // EGA switches: colour display, 80x25 enhanced
+  mem[0x489] = 0x11;    // VGA: active, 400 scan lines in text modes
+  mem[0x48a] = 0x0b;    // display combination code table index
   std::memcpy(mem + (VBIOS_SEG << 4) + F16_OFF, FONT_8X16, sizeof FONT_8X16);
   std::memcpy(mem + (VBIOS_SEG << 4) + F14_OFF, FONT_8X14, sizeof FONT_8X14);
   std::memcpy(mem + (VBIOS_SEG << 4) + F8_OFF, FONT_8X8, sizeof FONT_8X8);
@@ -703,6 +715,18 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
       else putChar(al);
       break;
     case 0x0f: cpu.setReg(0, 2, (cols() << 8) | mode); cpu.setReg(3, 1, 0); break;
+    case 0x12: { // alternate select: BL=10h EGA information; 30h-36h settings (accepted: AL=12h)
+      const uint32_t bl = r[3] & 0xff;
+      if (bl == 0x10) { cpu.setReg(3, 2, 0x0003); cpu.setReg(1, 2, 0x0009); } // BH=0 colour, BL=3 256 KB; CL = switches
+      else if (bl >= 0x30 && bl <= 0x36) cpu.setReg(0, 1, 0x12);
+      break;
+    }
+    case 0x1a: // display combination code: AL=00h read (BL = active 08h: VGA with a colour display, BH = none), 01h set
+      if (al <= 1) { cpu.setReg(0, 1, 0x1a); if (al == 0) cpu.setReg(3, 2, 0x0008); }
+      break;
+    case 0x1b: // functionality and state information: BX=0, a 64-byte table at ES:DI
+      if ((r[3] & 0xffff) == 0) { int10State(cpu.s[ES], r[7] & 0xffff); cpu.setReg(0, 1, 0x1b); }
+      break;
     case 0x10: int10Palette(al); break;
     case 0x11: int10Font(al); break;
     case 0x13: { // write string: AL=mode, BL=attr, CX=len, DH/DL=row/col, ES:BP=string
@@ -722,6 +746,36 @@ bool Machine::int10(uint32_t ah, uint32_t al) {
     default: break;
   }
   return true;
+}
+
+/** INT 10h AH=1Bh: the state table (64 bytes) at es:di, as an IBM VGA BIOS fills it. */
+void Machine::int10State(uint32_t es, uint32_t di) {
+  const uint32_t a = ((es << 4) + di) & 0xfffff;
+  if (a + 64 > MEM_SIZE) return;
+  uint8_t *t = mem + a;
+  std::memset(t, 0, 64);
+  t[0] = uint8_t(VBIOS_STATIC); t[1] = 0; t[2] = uint8_t(VBIOS_SEG); t[3] = uint8_t(VBIOS_SEG >> 8);
+  t[4] = mem[0x449];                                       // mode
+  t[5] = mem[0x44a]; t[6] = mem[0x44b];                    // columns
+  t[7] = mem[0x44c]; t[8] = mem[0x44d];                    // page size
+  t[9] = mem[0x44e]; t[10] = mem[0x44f];                   // page start
+  t[11] = uint8_t(cursorX); t[12] = uint8_t(cursorY);      // cursor of page 0 (pages 1-7 stay 0)
+  t[0x1b] = vga.crtc[0x0b]; t[0x1c] = vga.crtc[0x0a];      // cursor end, start
+  t[0x1d] = mem[0x462];                                    // active page
+  t[0x1e] = mem[0x463]; t[0x1f] = mem[0x464];              // CRTC port
+  t[0x20] = mem[0x465]; t[0x21] = mem[0x466];              // 3x8h, 3x9h
+  t[0x22] = uint8_t(rows());
+  t[0x23] = uint8_t(charHeight());
+  t[0x25] = 0x08;                                          // active display: VGA, colour
+  const bool g256 = mode == 0x13;
+  t[0x27] = g256 ? 0x00 : 0x10; t[0x28] = g256 ? 0x01 : 0x00; // colours: 16 or 256
+  t[0x29] = g256 ? 1 : 8;                                  // pages
+  t[0x2a] = g256 ? 0 : 2;                                  // scan lines: 0 = 200, 2 = 400
+  const uint32_t sel = vga.seq[3];                         // character map select: B (attribute bit 3 = 0), A
+  t[0x2b] = uint8_t((sel & 3) | ((sel >> 2) & 4));         // primary font block
+  t[0x2c] = uint8_t(((sel >> 2) & 3) | ((sel >> 3) & 4));  // secondary
+  t[0x2d] = 0x21;                                          // all modes on all displays, blinking
+  t[0x31] = 0x03;                                          // 256 KB video memory
 }
 
 /** INT 10h AH=11h: character generator (fonts). */
