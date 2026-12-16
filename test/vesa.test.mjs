@@ -1,0 +1,198 @@
+// VESA BIOS extensions (round 6, phase 3): INT 10h AX=4F00h-4F09h, the 256-colour modes 100h-105h with 1 MB of video
+// memory seen through a 64 KB window at A000:0000 (bank switching), logical line length and display start.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { run } from './helpers.mjs';
+
+const WAIT = '  xor ax, ax\n  int 16h\n'; // keeps the program alive, so the state can be inspected
+const sym = (m, r, name) => (m.loadSeg << 4) + r.symbols.get(name).v;
+const word = (m, a) => m.mem[a] | (m.mem[a + 1] << 8);
+const str = (m, seg, off) => { let s = ''; for (let a = (seg << 4) + off; m.mem[a]; a++) s += String.fromCharCode(m.mem[a]); return s; };
+
+describe('VESA (VBE 2.0)', () => {
+  it('AX=4F00h: "VESA", version 2.0, 1 MB, the modes 100h/101h/103h/105h and the strings', () => {
+    const { m, r } = run(`org 100h
+  push cs
+  pop es
+  mov di, info
+  mov ax, 4F00h
+  int 10h
+  mov [res], ax
+${WAIT}res dw 0
+info db 'VBE2'
+  db 508 dup (0)`);
+    const a = sym(m, r, 'info');
+    assert.equal(word(m, sym(m, r, 'res')), 0x004f);
+    assert.equal(String.fromCharCode(...m.mem.subarray(a, a + 4)), 'VESA');
+    assert.equal(word(m, a + 4), 0x0200);
+    assert.equal(word(m, a + 18), 16, '16 × 64 KB');
+    const modes = [];
+    for (let p = (word(m, a + 16) << 4) + word(m, a + 14); word(m, p) !== 0xffff; p += 2) modes.push(word(m, p));
+    assert.deepEqual(modes, [0x100, 0x101, 0x103, 0x105]);
+    assert.match(str(m, word(m, a + 8), word(m, a + 6)), /VGA/, 'OEM string');
+    assert.ok(str(m, word(m, a + 24), word(m, a + 22)).length > 0, 'vendor (VBE 2.0 part)');
+  });
+
+  it('AX=4F01h: mode 101h is 640×480, 8 bits, packed, a 64 KB window at A000h with a bank switch function', () => {
+    const { m, r } = run(`org 100h
+  push cs
+  pop es
+  mov di, info
+  mov ax, 4F01h
+  mov cx, 101h
+  int 10h
+  mov [res], ax
+  mov di, info2
+  mov ax, 4F01h
+  mov cx, 102h           ; (16 colours: not here)
+  int 10h
+  mov [res2], ax
+${WAIT}res dw 0
+res2 dw 0
+info db 256 dup (0)
+info2 db 256 dup (0)`);
+    const a = sym(m, r, 'info');
+    assert.equal(word(m, sym(m, r, 'res')), 0x004f);
+    assert.equal(word(m, sym(m, r, 'res2')), 0x014f);
+    assert.equal(word(m, a) & 0x99, 0x19, 'supported, colour, graphics; no linear frame buffer (bit 7)');
+    assert.deepEqual([word(m, a + 4), word(m, a + 6), word(m, a + 8)], [64, 64, 0xa000]);
+    assert.deepEqual([word(m, a + 16), word(m, a + 18), word(m, a + 20), m.mem[a + 25], m.mem[a + 27]], [640, 640, 480, 8, 4]);
+    assert.ok(word(m, a + 14), 'WinFuncPtr');
+  });
+
+  it('AX=4F02h sets 101h: pixels through the window, with AX=4F05h and the far bank switch function', () => {
+    // pixel (639, 479) is byte 307199 of the video memory: bank 4, offset AFFFh; (0, 103) is byte 65920: bank 1
+    const { m, r } = run(`org 100h
+  mov ax, 4F02h
+  mov bx, 101h
+  int 10h
+  mov [res], ax
+  mov ax, 4F03h
+  int 10h
+  mov [cur], bx
+  mov ax, 0A000h
+  mov es, ax
+  mov ax, 4F05h          ; bank 4
+  xor bx, bx
+  mov dx, 4
+  int 10h
+  mov byte [es:0AFFFh], 9
+  push cs
+  pop es
+  mov di, info
+  mov ax, 4F01h
+  mov cx, 101h
+  int 10h
+  mov ax, word [info + 12] ; WinFuncPtr
+  mov word [fn], ax
+  mov ax, word [info + 14]
+  mov word [fn + 2], ax
+  xor bx, bx             ; bank 1 through the far function
+  mov dx, 1
+  call far [fn]
+  mov ax, 0A000h
+  mov es, ax
+  mov byte [es:65920 - 65536], 7
+  mov byte [es:0], 5     ; byte 65536 = pixel (256, 102)
+${WAIT}res dw 0
+cur dw 0
+fn dd 0
+info db 256 dup (0)`);
+    assert.equal(word(m, sym(m, r, 'res')), 0x004f);
+    assert.equal(word(m, sym(m, r, 'cur')), 0x101);
+    const f = m.renderFrame(true);
+    assert.deepEqual([f.width, f.height], [640, 480]);
+    assert.equal(f.pixels[479 * 640 + 639], 9, 'bank 4');
+    assert.equal(f.pixels[103 * 640], 7, 'bank 1');
+    assert.equal(f.pixels[102 * 640 + 256], 5);
+  });
+
+  it('AX=4F06h/4F07h: a 1024-pixel logical line and the display start move the picture', () => {
+    const { m, r } = run(`org 100h
+  mov ax, 4F02h
+  mov bx, 101h
+  int 10h
+  mov ax, 4F06h          ; 1024 pixels per line
+  xor bl, bl
+  mov cx, 1024
+  int 10h
+  mov [pitch], bx
+  mov ax, 0C0Ch          ; BIOS pixel (700, 20): beyond the visible 640, colour 12
+  mov cx, 700
+  mov dx, 20
+  int 10h
+  mov ax, 4F07h          ; display start (100, 10)
+  xor bx, bx
+  mov cx, 100
+  mov dx, 10
+  int 10h
+  mov ax, 4F07h
+  mov bl, 1
+  int 10h
+  mov [sx], cx
+  mov [sy], dx
+${WAIT}pitch dw 0
+sx dw 0
+sy dw 0`);
+    assert.equal(word(m, sym(m, r, 'pitch')), 1024);
+    assert.deepEqual([word(m, sym(m, r, 'sx')), word(m, sym(m, r, 'sy'))], [100, 10]);
+    const f = m.renderFrame(true);
+    assert.equal(f.pixels[(20 - 10) * 640 + (700 - 100)], 12, 'shown at (600, 10)');
+  });
+
+  it('AX=4F09h sets and reads palette entries (blue, green, red, 0); teletype text works; mode 3 returns to text', () => {
+    const { m, r } = run(`org 100h
+  mov ax, 4F02h
+  mov bx, 103h
+  int 10h
+  push cs
+  pop es
+  mov di, col
+  mov ax, 4F09h
+  xor bl, bl
+  mov cx, 1
+  mov dx, 200
+  int 10h
+  mov di, back
+  mov ax, 4F09h
+  mov bl, 1
+  mov cx, 1
+  mov dx, 200
+  int 10h
+  mov ax, 0E41h          ; 'A' in colour 200 at (0, 0), 8x16 font
+  mov bx, 200
+  int 10h
+${WAIT}col db 10, 20, 30, 0
+back db 4 dup (0FFh)`);
+    assert.deepEqual([...m.pal.subarray(600, 603)], [30, 20, 10]);
+    assert.deepEqual([...m.mem.subarray(sym(m, r, 'back'), sym(m, r, 'back') + 4)], [10, 20, 30, 0]);
+    const f = m.renderFrame(true);
+    assert.deepEqual([f.width, f.height], [800, 600]);
+    assert.equal(f.pixels[7 * 800 + 0], 200, "row 7 of 'A' in the 8x16 font starts with a pixel");
+    const { m: t } = run(`org 100h\n  mov ax, 4F02h\n  mov bx, 105h\n  int 10h\n  mov ax, 3\n  int 10h\n${WAIT}`);
+    assert.equal(t.video.graphics, false);
+    assert.equal(t.vesaMode ?? 0, 0);
+  });
+
+  it('refuses a linear frame buffer (bit 14) and unknown modes; AX=4F0Ah is not supported', () => {
+    const { m, r } = run(`org 100h
+  mov ax, 4F02h
+  mov bx, 4101h
+  int 10h
+  mov [lfb], ax
+  mov ax, 4F02h
+  mov bx, 1FFh
+  int 10h
+  mov [bad], ax
+  mov ax, 4F0Ah
+  int 10h
+  mov [pm], ax
+${WAIT}lfb dw 0
+bad dw 0
+pm dw 0`);
+    assert.equal(word(m, sym(m, r, 'lfb')), 0x014f);
+    assert.equal(word(m, sym(m, r, 'bad')), 0x014f);
+    assert.equal(word(m, sym(m, r, 'pm')), 0x014f);
+    assert.equal(m.video.graphics, false, 'still in text mode');
+  });
+});

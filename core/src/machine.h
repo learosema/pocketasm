@@ -52,7 +52,17 @@ public:
   uint8_t frame[FRAME_MAX];
   uint8_t framePal[768];     // the frame's colours (6-bit RGB): the DAC in 256-colour modes, else the 16 colours
   // the kinds of video modes (by BIOS mode number, see video.cpp)
-  enum VideoKind : uint8_t { V_TEXT = 0, V_CGA4 = 1, V_CGA2 = 2, V_PLANAR = 3, V_256 = 4 };
+  enum VideoKind : uint8_t { V_TEXT = 0, V_CGA4 = 1, V_CGA2 = 2, V_PLANAR = 3, V_256 = 4, V_VESA = 5 };
+  // VESA (VBE 2.0, 256-colour modes 100h-105h): 1 MB of video memory; the 64 KB window at A000:0000 is the bank
+  // `vesaBank` of it, kept in plain memory (a bank switch copies it back and fetches the new one)
+  static constexpr uint32_t SVGA_SIZE = 1u << 20;
+  uint8_t svga[SVGA_SIZE];
+  uint32_t vesaMode = 0, vesaBank = 0, vesaPitch = 0, vesaStartX = 0, vesaStartY = 0;
+  void vesaInit();
+  void vesaSetBank(uint32_t bank);
+  void vesaSync();
+  bool vesaSetMode(uint32_t bx);
+  void int10Vbe(uint32_t al);
   uint32_t videoKind() const;
   uint32_t gfxWidth() const;
   uint32_t gfxHeight() const;
