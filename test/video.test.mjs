@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { run } from './helpers.mjs';
-import { TextRenderer, TEXT_W, TEXT_H, fontBlocks } from '../js/screen.js';
+import { TextRenderer, TEXT_W, TEXT_H, fontBlocks, textPalette } from '../js/screen.js';
 
 const font = (n) => readFileSync(new URL(`../core/third_party/vga-fonts/8X${n}.BIN`, import.meta.url));
 const F8 = font(8), F14 = font(14), F16 = font(16);
@@ -266,6 +266,19 @@ describe('text renderer', () => {
   }
   const state = (m, extra = {}) => ({ mem: m.mem, pal: m.pal, fontRam: m.fontRam, rows: m.textRows, charHeight: m.charHeight,
     charMapSel: m.charMapSel, cursorX: 79, cursorY: 24, cursorOn: 0, fontVersion: m.fontVersion, paletteVersion: m.paletteVersion, ...extra });
+
+  it('shows the 16 standard text colours (the DAC holds the EGA palette in text mode, like a VGA BIOS)', () => {
+    // brown (6) used to come out grey and 8-15 pastel: the text colours were looked up in the 256-colour default palette
+    const rgb = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff].map((c) => c.toString(16).padStart(2, '0')).join('');
+    const want = ['000000', '0000aa', '00aa00', '00aaaa', 'aa0000', 'aa00aa', 'aa5500', 'aaaaaa',
+      '555555', '5555ff', '55ff55', '55ffff', 'ff5555', 'ff55ff', 'ffff55', 'ffffff'];
+    const { m } = run(`org 100h\n  mov ax, 13h\n  int 10h\n  mov ax, 3\n  int 10h\n${WAIT}`);
+    assert.deepEqual(textPalette(m.pal).map(rgb), want, 'after a mode set');
+    const { m: fresh } = run(`org 100h\n${WAIT}`);
+    assert.deepEqual(textPalette(fresh.pal).map(rgb), want, 'at start');
+    const { m: g } = run(`${MODE13}${WAIT}`);
+    assert.deepEqual([...g.pal.subarray(20 * 3, 20 * 3 + 3)], [14, 14, 14], 'mode 13h keeps the 256-colour default palette');
+  });
 
   it('draws 9-dot cells from the font RAM, repeating column 8 only for C0h-DFh', () => {
     const { m } = run(`org 100h

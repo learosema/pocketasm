@@ -71,6 +71,17 @@ void defaultPalette(uint8_t *p) {
   }
 }
 
+/**
+ * The 16-colour modes' DAC: the VGA BIOS loads entries 0-63 with the EGA's 64 colours (index bits: 5 r, 4 g, 3 b at a
+ * third, 2 R, 1 G, 0 B at two thirds), so the attribute controller's palette (0-5, 14h, 7, 38h-3Fh) gives the 16 colours.
+ */
+void egaPalette(uint8_t *p) {
+  for (int i = 0; i < 64; i++) {
+    const int r = ((i >> 2) & 1) * 42 + ((i >> 5) & 1) * 21, g = ((i >> 1) & 1) * 42 + ((i >> 4) & 1) * 21, b = (i & 1) * 42 + ((i >> 3) & 1) * 21;
+    p[i * 3] = uint8_t(r); p[i * 3 + 1] = uint8_t(g); p[i * 3 + 2] = uint8_t(b);
+  }
+}
+
 Machine::Machine() {
   cpu.mem = mem;
   cpu.bus = this;
@@ -136,6 +147,7 @@ void Machine::reset() {
   mode = 3;
   cursorX = 0; cursorY = 0; textAttr = 7;
   defaultPalette(pal);
+  egaPalette(pal); // text mode
   dacWriteIdx = 0; dacReadIdx = 0; dacPhase = 0; dacReadPhase = 0; pelMask = 0xff;
   keyLen = 0;
   scanHead = 0; scanLen = 0;
@@ -390,6 +402,7 @@ void Machine::setMode(uint32_t m) {
   cpu.vgaPlanar = vga.planar();
   startLatched = vga.startAddress();
   defaultPalette(pal);
+  if (mode != 0x13) egaPalette(pal); // text mode: the 16 colours through the attribute controller
   paletteVersion++;
   fontVersion++;
 }

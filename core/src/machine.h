@@ -259,5 +259,6 @@ private:
 };
 
 void defaultPalette(uint8_t *p);
+void egaPalette(uint8_t *p);
 
 } // namespace pa
