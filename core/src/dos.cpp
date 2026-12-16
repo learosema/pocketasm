@@ -56,10 +56,9 @@ void Machine::dosInit() {
 template <typename F> bool Machine::eachBlock(F f) {
   uint32_t seg = SHELL_MCB;
   for (int n = 0; n < MAX_BLOCKS; n++) {
-    const uint8_t sig = mem[seg << 4];
-    if (sig != 'M' && sig != 'Z') return false;
+    if (mem[seg << 4] != 'M' && mem[seg << 4] != 'Z') return false;
     if (!f(seg)) return true;
-    if (sig == 'Z') return true;
+    if (mem[seg << 4] == 'Z') return true; // read again: f may have joined the last block to this one (mergeFree)
     seg += rd16((seg << 4) + 3) + 1;
     if (seg >= MEM_TOP) return false;
   }
