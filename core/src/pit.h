@@ -19,6 +19,7 @@ struct PitChannel {
   bool nullCount = true; // a count was written but not loaded yet (read-back status bit 6)
   uint32_t reload = 0x10000;
   double start = 0;      // PIT time when the count was loaded (or the gate rose)
+  int32_t held = -1;     // modes 2/3 with the gate low: the count it stopped at (-1: none yet, the reload value)
 
   // register access state
   bool writeHigh = false; // lohi: next byte written is the high byte

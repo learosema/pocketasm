@@ -305,6 +305,48 @@ status db 0`);
       assert.equal(m.mem[(m.loadSeg << 4) + r.symbols.get('status').v] & 0x3f, 0x34); // lo/hi, mode 2, binary
     });
 
+    it('channel 2 holds its count while the gate is low (speed tests: MadTV)', () => {
+      // gate on, a short loop, gate off, then read the count without a latch command: a real 8254 in mode 2 stops
+      // where it is; we used to return the reload value (0 here), so the game's elapsed time was 0 (divide error)
+      const { m, r } = run(`org 100h
+  in al, 61h
+  and al, 0FCh
+  out 61h, al
+  mov ah, al
+  mov al, 0B4h          ; channel 2, lo/hi, mode 2
+  out 43h, al
+  xor al, al            ; count 0 = 65536
+  out 42h, al
+  out 42h, al
+  mov cx, 100h
+  mov dx, 388h
+  mov al, ah
+  or al, 1              ; gate on
+  out 61h, al
+@@: in al, dx
+  loop @b
+  mov al, ah            ; gate off
+  out 61h, al
+  in al, 42h
+  mov bl, al
+  in al, 42h
+  mov bh, al
+  mov [held], bx
+  mov cx, 100h          ; time passes, the count doesn't
+@@: loop @b
+  in al, 42h
+  mov bl, al
+  in al, 42h
+  mov bh, al
+  mov [later], bx
+  ret
+held dw 0
+later dw 0`);
+      const held = word(m, r, 'held'), later = word(m, r, 'later');
+      assert.ok(held > 0 && held < 0xffff, `held ${held}`);
+      assert.equal(later, held, 'stays while the gate is low');
+    });
+
     it('toggles the refresh bit (port 61h bit 4)', () => {
       const { m, r } = run(`org 100h
   xor bx, bx
