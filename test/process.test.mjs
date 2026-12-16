@@ -66,6 +66,44 @@ resident_end:
 msg db 'TSR loaded. $'`).bytes;
 
 describe('DOS memory blocks', () => {
+  it('4Ah: shrinking twice, then growing again joins the free blocks (Borland C\'s heap, MadTV)', () => {
+    // a shrink leaves a free block right before the last one ('Z'); the next resize joins them first, which used to
+    // end the walk past the end of memory: "MCB chain destroyed" (error 7), so the game's malloc returned NULL
+    const { m, res, word, byte } = run(`org 100h
+  push cs
+  pop es
+  mov ah, 4Ah
+  mov bx, 1000h
+  int 21h
+  adc byte [fails], 0
+  mov ah, 4Ah
+  mov bx, 1100h           ; grow
+  int 21h
+  adc byte [fails], 0
+  mov ah, 4Ah
+  mov bx, 10C0h           ; shrink: a free block after it, then the rest ('Z')
+  int 21h
+  adc byte [fails], 0
+  mov ah, 4Ah
+  mov bx, 1080h           ; shrink again
+  int 21h
+  adc byte [fails], 0
+  mov ah, 4Ah
+  mov bx, 1100h           ; grow: joins the free blocks first
+  int 21h
+  adc byte [fails], 0
+  mov ah, 48h             ; the largest free block: everything after the program's block
+  mov bx, 0FFFFh
+  int 21h
+  mov [big], bx
+  ret
+big dw 0
+fails db 0`);
+    assert.equal(res, 'exit');
+    assert.equal(byte('fails'), 0, 'every 4Ah call succeeds');
+    assert.equal(word('big'), 0xa000 - (m.loadSeg + 0x1100) - 1, 'one free block up to the top of conventional memory');
+  });
+
   it('a .COM program owns all memory: 48h fails until it shrinks with 4Ah, then allocates, frees', () => {
     const { res, word, byte } = run(`org 100h
   mov ah, 48h
