@@ -46,6 +46,9 @@ export function drawGraphicsCursor(img, pixels, width, height, pal32, m) {
   }
 }
 
+/** Pixel panning (attribute register 13h) in pixels: 9-dot cells shift 0 for 8, 1-8 for 0-7; 8-dot cells 0-7. */
+const panShift = (p, cw) => (cw === 9 ? (p >= 8 ? 0 : p + 1) : p & 7);
+
 export class TextRenderer {
   constructor() { this.cache = new Int32Array(160 * 64).fill(-1); this.state = ''; }
 
@@ -60,6 +63,7 @@ export class TextRenderer {
     const d = new Uint32Array(img.data.buffer);
     const v = s.video || TEXT_DEFAULT;
     const cols = Math.min(160, Math.max(1, v.cols | 0)), cw = v.cell === 8 ? 8 : 9, W = img.width || cols * cw;
+    if (v.stride !== undefined && this.tweaked(v, cols, s, cw)) return this.renderScan(img, s, v, cols, cw, W);
     const h = Math.min(32, Math.max(1, s.charHeight | 0)), rows = Math.min(64, Math.max(1, s.rows | 0));
     const state = `${s.fontVersion}/${s.paletteVersion}/${h}/${rows}/${s.charMapSel}/${s.cursorShape}/${cols}/${cw}/${v.blink}/${v.mono}/${v.underline}/${v.attrDac}`;
     const cache = this.cache;
@@ -100,5 +104,47 @@ export class TextRenderer {
       }
     }
     return drawn;
+  }
+
+  /** Does the program drive the text mode through the CRTC (virtual width, split screen, smooth scrolling, own cell height)? */
+  tweaked(v, cols, s, cw) {
+    return v.stride !== cols * 2 || panShift(v.pan, cw) !== 0 || v.presetRow !== 0 || v.lineCompare < v.lines - 1 || v.scanLines !== (s.charHeight | 0);
+  }
+
+  /**
+   * Text the way the CRTC fetches it, scan line by scan line: the start address, the offset register (bytes per
+   * character row), the cell height (maximum scan line), the preset row scan (vertical smooth scrolling), pixel
+   * panning, and the line compare (from there on rows start at address 0: a split screen). Draws everything (no cell
+   * cache); the text cursor isn't drawn here (programs doing this hide it). Returns true.
+   */
+  renderScan(img, s, v, cols, cw, W) {
+    this.state = ''; this.cache.fill(-1); // the cell cache doesn't know this picture
+    const d = new Uint32Array(img.data.buffer), H = img.height || 400;
+    const colours = textPalette(s.pal, v.attrDac);
+    const { a: mapA, b: mapB } = fontBlocks(s.charMapSel);
+    const font = s.fontRam, m = s.mem, base = v.base, ch = Math.max(1, v.scanLines);
+    const blinkOff = v.blink && s.blinkOn === false;
+    for (let sl = 0; sl < H; sl++) {
+      const split = sl > v.lineCompare;
+      const y = v.doubleScan ? (split ? (sl - v.lineCompare - 1) >> 1 : sl >> 1) : split ? sl - v.lineCompare - 1 : sl;
+      const rel = split ? y : y + v.presetRow;
+      const row = Math.floor(rel / ch), line = rel % ch;
+      const rowAddr = (split ? 0 : v.start) + row * v.stride;
+      const pan = split && !v.panSplit ? 0 : panShift(v.pan, cw);
+      const out = sl * W;
+      let col = 0, bit = pan; // the first cell, from its pixel `pan` on
+      for (let x = 0; x < W; ) {
+        const a = base + ((rowAddr + col * 2) & 0x7fff);
+        const c = m[a], at = m[a + 1];
+        const hide = blinkOff && (at & 0x80);
+        const bg = colours[v.blink ? (at >> 4) & 7 : (at >> 4) & 15], fg = hide ? bg : colours[at & 15];
+        const ul = v.mono && (at & 7) === 1 && line === v.underline;
+        const bits = ul ? 0xff : font[FONT_BLOCK[(at & 8) ? mapA : mapB] + c * 32 + line];
+        const line9 = cw === 9 && c >= 0xc0 && c <= 0xdf && (bits & 1);
+        for (; bit < cw && x < W; bit++, x++) d[out + x] = (bit < 8 ? bits & (0x80 >> bit) : line9) ? fg : bg;
+        bit = 0; col++;
+      }
+    }
+    return true;
   }
 }

@@ -353,7 +353,9 @@ export class Machine {
   get video() {
     const b = new Uint8Array(this.x.memory.buffer, this.x.pa_video_info(), 32);
     return { graphics: !!(b[0] & 1), cell: b[0] & 2 ? 8 : 9, blink: !!(b[0] & 4), mono: !!(b[0] & 8), cols: b[1],
-      start: b[2] | (b[3] << 8), base: b[4] << 12, underline: b[5], mode: b[6], attrDac: [...b.subarray(8, 24)] };
+      start: b[2] | (b[3] << 8), base: b[4] << 12, underline: b[5], mode: b[6], attrDac: [...b.subarray(8, 24)],
+      stride: b[24] | (b[25] << 8), lineCompare: b[26] | (b[27] << 8), presetRow: b[28], pan: b[29] & 15, panSplit: !(b[29] & 0x80),
+      scanLines: b[30] & 0x3f || 16, doubleScan: !!(b[30] & 0x80), lines: b[31] * 2 };
   }
   /** VGA plane 0-3 (64 KB each). */
   vgaPlane(p) { return new Uint8Array(this.x.memory.buffer, this.x.pa_vga_plane(p), 0x10000); }

@@ -158,7 +158,7 @@ void Machine::setMode(uint32_t m) {
     }
   }
   cursorX = 0; cursorY = 0;
-  cpu.vgaPlanar = vga.planar();
+  syncVgaMap();
   startLatched = vga.startAddress();
   defaultPalette(pal);
   if (info->dac == DAC_EGA) egaPalette(pal); // the 16 colours through the attribute controller
@@ -515,6 +515,15 @@ void Machine::videoInfo(uint8_t *o) const {
   o[5] = vga.crtc[0x14] & 0x1f;
   o[6] = uint8_t(mode); o[7] = 0;
   for (uint32_t i = 0; i < 16; i++) o[8 + i] = uint8_t(attrDac(i));
+  // the CRTC's say for text: bytes per character row (offset register), line compare (split screen), preset row
+  // scan (vertical smooth scrolling), pixel panning, scan lines per character (+ bit 7: double scan), lines / 2
+  const uint32_t stride = uint32_t(vga.crtc[0x13]) * 4, lc = vga.lineCompare();
+  o[24] = uint8_t(stride); o[25] = uint8_t(stride >> 8);
+  o[26] = uint8_t(lc); o[27] = uint8_t(lc >> 8);
+  o[28] = vga.crtc[0x08] & 0x1f;
+  o[29] = uint8_t((at[0x13] & 0x0f) | ((at[0x10] & 0x20) ? 0x80 : 0)); // bit 7: the split screen doesn't pan
+  o[30] = uint8_t(((vga.crtc[0x09] & 0x1f) + 1) | (vga.crtc[0x09] & 0x80));
+  o[31] = uint8_t((vga.verticalDisplayEnd() + 1) >> 1);
 }
 
 

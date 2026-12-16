@@ -259,6 +259,7 @@ private:
   void int10Font(uint32_t al);
   void int10State(uint32_t es, uint32_t di);
   void vgaChain4(bool on);
+  void syncVgaMap() { cpu.vgaPlanar = vga.planarWindow(cpu.vgaLo, cpu.vgaLen) ? 1 : 0; }
   void latchStart();
   uint32_t startLatched = 0;   // CRTC start address as of the last vertical retrace (page flips take effect then)
   double latchFrame = -1;      // the virtual frame whose retrace latched it

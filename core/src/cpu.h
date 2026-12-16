@@ -40,7 +40,8 @@ public:
   uint8_t *mem = nullptr;
   Machine *bus = nullptr; // I/O ports and the host-side BIOS/DOS services (direct calls, no virtual dispatch)
   Vga *vga = nullptr;
-  uint8_t vgaPlanar = 0;  // set by the machine: accesses to A0000-AFFFF go to the VGA planes (Mode X/Y)
+  uint8_t vgaPlanar = 0;  // set by the machine: accesses to [vgaLo, vgaLo + vgaLen) go to the VGA planes
+  uint32_t vgaLo = 0xa0000, vgaLen = 0x10000; // the graphics controller's memory map (A000h 64/128 KB, B000h, B800h)
 
   void reset();
   void step();
@@ -84,12 +85,12 @@ public:
   }
   uint8_t rb(int seg, uint32_t off) const {
     const uint32_t a = lin(seg, off);
-    if (__builtin_expect(vgaPlanar, 0) && a - 0xa0000 < 0x10000) return vgaRead(a);
+    if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) return vgaRead(a);
     return mem[a];
   }
   void wb(int seg, uint32_t off, uint32_t v) {
     const uint32_t a = lin(seg, off);
-    if (__builtin_expect(vgaPlanar, 0) && a - 0xa0000 < 0x10000) { vgaWrite(a, uint8_t(v)); return; }
+    if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }
     mem[a] = uint8_t(v);
   }
   uint32_t rw(int seg, uint32_t off) const;
