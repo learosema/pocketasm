@@ -10,7 +10,7 @@ const size = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1
 const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
 
 /**
- * host: { project(), activePath(), mainPath(), openFile(path), setMain(path), download(name, data), status(msg, cls) }
+ * host: { project(), activePath(), mainPath(), openFile(path), openExe(path), setMain(path), download(name, data), status(msg, cls) }
  */
 export class Explorer {
   constructor(host) {
@@ -95,6 +95,7 @@ export class Explorer {
     this.sel = e.path;
     const p = this.host.project();
     if (isTextFile(e.path, p.read(e.path))) this.host.openFile(e.path);
+    else if (/\.(com|exe|img)$/i.test(e.path)) this.host.openExe(e.path); // its disassembly, in a tab of its own
     this.render();
   }
 

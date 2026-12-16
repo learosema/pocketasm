@@ -1393,6 +1393,25 @@ n       dw 0
 msg     db 'binary$'`);
     const writeBin = (name, bytes) => app(page, `(p) => p.project.write(${JSON.stringify(name)}, new Uint8Array(${JSON.stringify(bytes)}))`);
 
+    it('opens a .COM in a tab named after it, decoded from 100h before it runs', async () => {
+      await writeBin('VIEW.COM', COM);
+      await openView(page, 'files');
+      await page.click('#ex-tree button:has-text("VIEW.COM")');
+      await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'disasm');
+      assert.ok(await page.locator('#edtabs .edtab.exe.active i:text-is("VIEW.COM")').isVisible(), 'its own tab, the name in italics');
+      assert.match(await page.textContent('#disasmview .dnote'), /VIEW\.COM · \.COM, \d+ bytes · not running · decoded from 1000:0100/);
+      assert.equal(await page.textContent('#disasmview .dl .ad'), '1000:0100', 'from the entry point');
+      assert.match(await page.textContent('#disasmview .dl .tx'), /^mov ah,0x9/);
+      // a breakpoint can be set before it runs (a linear address, where the program will be)
+      await page.locator('#disasmview .dl').nth(2).click();
+      assert.equal(await app(page, (p) => p.machine.breakpoints.size), 1);
+      await page.locator('#disasmview .dl').nth(2).click();
+      assert.equal(await app(page, (p) => p.machine.breakpoints.size), 0);
+      await page.click('#edtabs button[aria-label="Close VIEW.COM"]');
+      assert.equal(await page.locator('#edtabs .edtab.exe').count(), 0);
+      assert.equal(await page.evaluate(() => document.querySelector('#codemain').dataset.pane), 'editor');
+    });
+
     it('runs a .COM from the explorer (it becomes the main file)', async () => {
       await writeBin('PROG.COM', COM);
       await openView(page, 'files');
@@ -1409,8 +1428,9 @@ msg     db 'binary$'`);
     it('shows the disassembly where there is no source, with breakpoints on addresses', async () => {
       // paused somewhere in the loop: the Disassembly tab opens on its own, the current line marked
       await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'disasm');
-      assert.ok(await page.locator('#edtabs button:has-text("Disassembly")').isVisible());
-      const cur = await page.textContent('#disasmview .dl.cur .tx');
+      assert.ok(await page.locator('#edtabs .edtab.exe.active i:text-is("PROG.COM")').isVisible(), 'the tab is named after the file');
+      // (paused in the BIOS: the program's instruction it returns to is marked instead)
+      const cur = await page.textContent('#disasmview .dl.cur .tx, #disasmview .dl.ret .tx');
       assert.ok(cur.length > 0, 'the current instruction is marked');
       // The pause can land in the BIOS (CS = F000, the INT 16h handler the loop keeps calling: ~15% of stops), where
       // the program's instructions aren't in the view; and it can land on `inc word` itself, where "stopped there"
@@ -1437,13 +1457,39 @@ msg     db 'binary$'`);
       // step until the call, then step over it: IP lands right after the call (count returned)
       for (let k = 0; k < 12 && !/^call/.test(await page.textContent('#disasmview .dl.cur .tx')); k++) {
         const ip = await app(page, (p) => p.machine.cpu.ip);
-        await page.keyboard.press('F7');
+        // over the INT 16h (F7 would step into the BIOS, where the program's return line is marked instead)
+        await page.keyboard.press(/^int/.test(await page.textContent('#disasmview .dl.cur .tx')) ? 'F8' : 'F7');
         await page.waitForFunction((v) => window.__pocketasm.machine.cpu.ip !== v, ip);
       }
       assert.match(await page.textContent('#disasmview .dl.cur .tx'), /^call/);
       const ip = await app(page, (p) => p.machine.cpu.ip);
       await page.keyboard.press('F8');
       await page.waitForFunction((v) => window.__pocketasm.machine.cpu.ip === v + 3, ip);
+    });
+
+    it('stopped in the BIOS: says where, shows the program\'s code it returns to, and the BIOS code on request', async () => {
+      const curText = () => page.textContent('#disasmview .dl.cur .tx');
+      for (let k = 0; k < 20 && !/^int 0x16/.test(await curText()); k++) {
+        const ip = await app(page, (p) => p.machine.cpu.ip);
+        await page.keyboard.press('F7');
+        await page.waitForFunction((v) => window.__pocketasm.machine.cpu.ip !== v, ip);
+      }
+      assert.match(await curText(), /^int 0x16/);
+      const ret = (await app(page, (p) => p.machine.cpu.ip)) + 2;
+      await page.keyboard.press('F7'); // into the BIOS
+      await page.waitForFunction(() => window.__pocketasm.machine.cpu.s[1] === 0xf000);
+      await page.waitForSelector('#disasmview .dnote.away');
+      const note = await page.textContent('#disasmview .dnote');
+      assert.match(note, /In the BIOS \(INT 16h\) at F000:FF16 · called from 1000:[0-9A-F]{4}, continues at 1000:/);
+      assert.equal(await page.textContent('#disasmview .dl.ret .ad'), `1000:${ret.toString(16).toUpperCase().padStart(4, '0')}`, 'the return line is marked');
+      assert.equal(await page.locator('#disasmview .dl.cur').count(), 0);
+      await page.click('#disasmview [data-act=cpu]');
+      assert.match(await page.textContent('#disasmview .dl.cur .ad'), /^F000:FF16/, 'the code at CS:IP');
+      await page.click('#disasmview [data-act=cpu]');
+      assert.ok(await page.locator('#disasmview .dl.ret').isVisible(), 'back to the program');
+      await page.keyboard.press('F7'); // IRET: back in the program
+      await page.waitForFunction(() => window.__pocketasm.machine.cpu.s[1] === 0x1000);
+      await page.waitForFunction(() => !document.querySelector('#disasmview .dnote') && document.querySelector('#disasmview .dl.cur'));
     });
 
     it('runs an .EXE that is the main file (settings list programs too)', async () => {
