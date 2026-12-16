@@ -23,7 +23,13 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 | 0Fh | get video mode | | AL = mode, AH = columns (80, mode 13h: 40), BH = 0 |
 | 10h | palette | AL = 10h: set one colour (BX = index, DH/CH/CL = r/g/b); 12h: set a block (BX = first, CX = count, ES:DX = r,g,b table); 15h: read one (BX) → DH/CH/CL; 17h: read a block into ES:DX | |
 | 11h | fonts | AL = subfunction, see [INT 10h AH=11h: fonts](#int-10h-ah11h-fonts) | |
+| 12h | alternate select | BL = 10h: EGA information; BL = 30h–36h: settings (accepted, nothing changes) | 10h: BH = 0 (colour), BL = 3 (256 KB), CL = 09h (switches); 30h–36h: AL = 12h |
 | 13h | write string | AL = mode (bit 0: move the cursor, bit 1: string has attributes), BL = attribute (mode 13h: colour), CX = length, DH/DL = position, ES:BP = string | |
+| 1Ah | display combination code | AL = 00h read, 01h set | AL = 1Ah; read: BL = 08h (VGA, colour display), BH = 00h (none) |
+| 1Bh | functionality and state information | BX = 0, ES:DI = a 64-byte buffer | AL = 1Bh; the buffer gets the state (mode, columns, cursor, rows, character height, colours, …) and a far pointer to the static functionality table in the video BIOS (C000:0080) |
+
+**VGA detection:** the machine answers like an IBM VGA with 256 KB: 1Ah, 12h/10h and 1Bh above, the video BIOS ROM at
+C000:0000 (signature 55h AAh, " IBM VGA" at C000:001E) and the EGA/VGA bytes of the BIOS data area (0040:0087h–008Ah).
 
 **Text in mode 13h:** the BIOS draws characters into the graphics screen with the font INT 43h points to (8×8 after
 setting the mode, so 40 × 25 characters). Foreground pixels get the colour, the rest of the cell is set to 0. AH=09h, 0Ah,
