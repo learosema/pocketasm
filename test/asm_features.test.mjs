@@ -180,3 +180,17 @@ describe('NASM conditional assembly', () => {
     assert.deepEqual(assemble(out, { syntax: 'fasm' }).errors, []);
   });
 });
+
+describe('dq: 64-bit integers exactly (round 7)', () => {
+  const bytes = (src, syntax = 'nasm') => [...ok(src, { syntax }).bytes].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+  it('keeps every bit of constants above 2^53 (hex, decimal, negative), in NASM and FASM syntax', () => {
+    assert.equal(bytes('dq 0123456789ABCDEFh'), 'ef cd ab 89 67 45 23 01');
+    assert.equal(bytes('dq 0x0123456789abcdef', 'fasm'), 'ef cd ab 89 67 45 23 01');
+    assert.equal(bytes('dq 18446744073709551615'), 'ff ff ff ff ff ff ff ff');
+    assert.equal(bytes('dq -9223372036854775807'), '01 00 00 00 00 00 00 80');
+    assert.equal(bytes('dq 1.5'), '00 00 00 00 00 00 f8 3f', 'floats as before');
+  });
+  it('a constant that doesn\'t fit is an error', () => {
+    assert.match(assemble('dq 18446744073709551616', { syntax: 'nasm' }).errors[0].msg, /out of range/);
+  });
+});
