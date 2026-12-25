@@ -522,3 +522,21 @@ sub1:
     });
   });
 });
+
+describe('the debugger edits the machine (round 7)', () => {
+  it('sets registers (a segment register like mov: its base follows), the flags (defined bits) and memory', () => {
+    const m = new Machine();
+    const r = ok('org 100h\n  mov ax, [es:0]\n  ret');
+    m.load(r.bytes, r.org);
+    m.edit({ reg: 0, value: 0x12345678 });
+    m.edit({ reg: 8, value: 0x2000 }); // es
+    m.edit({ poke: { lin: 0x20000, bytes: [0xcd, 0xab] } });
+    m.edit({ fl: 0xffffffff });
+    assert.equal(m.cpu.r[0], 0x12345678);
+    assert.equal(m.cpu.s[0], 0x2000);
+    assert.equal(m.x.pa_get_fl(), 0x3d7fd7, 'the defined bits but VM, bit 1 set');
+    m.edit({ fl: 0x202 });
+    m.run(10);
+    assert.equal(m.cpu.r[0] & 0xffff, 0xabcd, 'mov ax, [es:0] read the poked bytes through the new ES');
+  });
+});

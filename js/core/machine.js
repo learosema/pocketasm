@@ -285,6 +285,20 @@ export class Machine {
     return { used: !!v[11], st: Array.from(v.subarray(0, 8)), empty: Array.from({ length: 8 }, (_, i) => ((tw >> (((top + i) & 7) * 2)) & 3) === 3), sw, cw: v[9], tw };
   }
 
+  /**
+   * The debugger changes the machine (paused): { reg: 0-7 (eax…edi), 8-13 (es…gs, real mode), 14 (eip), value } or
+   * { fl } or { poke: { lin, bytes, linear } } (linear: through paging; else an address in the first megabyte).
+   */
+  edit({ reg, value, fl, poke }) {
+    if (reg !== undefined) {
+      if (reg < 8) this.cpu.r[reg] = value >>> 0;
+      else if (reg < 14) this.x.pa_set_seg(reg - 8, value);
+      else this.x.pa_set_ip(value >>> 0);
+    }
+    if (fl !== undefined) this.x.pa_set_fl((fl & 0x3d7fd5) | 2); // (the defined bits but VM; bit 1 is always set)
+    if (poke) poke.bytes.forEach((b, i) => { if (poke.linear) this.x.pa_poke((poke.lin + i) >>> 0, b); else this.mem[(poke.lin + i) & 0xfffff] = b; });
+  }
+
   /** `n` bytes (at most 256) at a linear address, through paging: { bytes, mapped } (the debugger's memory view). */
   peekLinear(lin, n) {
     n = this.x.pa_peek(lin >>> 0, n);

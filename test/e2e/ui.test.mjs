@@ -763,6 +763,35 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('debugger: registers, flags and memory can be edited while paused (hex fields; two digits move to the next byte)', async () => {
+    const page = await openApp(browser, server.url, { width: 1280, height: 800 });
+    await setSource(page, 'org 100h\n  nop\n  mov bx, [val]\n  adc bx, ax\n  ret\nval dw 1\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await page.click('[data-view="debug"]');
+    await page.evaluate(() => window.__pocketasm.stepInto());
+    await page.waitForFunction(() => window.__pocketasm.machine.cpu.ip === 0x101);
+    // ax = 10h
+    await page.click('#regs [data-reg="0"] .rv');
+    await page.fill('#regs input.ed', '10');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.__pocketasm.machine.cpu.r[0] & 0xffff) === 0x10);
+    // CF on
+    await page.click('#flags [data-flag="1"]');
+    await page.waitForFunction(() => window.__pocketasm.machine.cpu.fl & 1);
+    // val = 1234h: two bytes typed one after the other
+    await page.fill('#memaddr', 'cs:108');
+    await page.waitForFunction(() => /^0108 01 00/.test(document.querySelector('#mem').textContent));
+    await page.click('#mem .mb');
+    await page.keyboard.type('3412'); // (fast: the next byte's field is there at once)
+    await page.waitForFunction(() => /^0108 34 12/.test(document.querySelector('#mem').textContent));
+    await page.keyboard.press('Escape');
+    // the program uses them: bx = 1234h + 10h + CF
+    for (const ip of [0x105, 0x107]) { await page.evaluate(() => window.__pocketasm.stepInto()); await page.waitForFunction((x) => window.__pocketasm.machine.cpu.ip === x, ip); }
+    assert.equal(await page.evaluate(() => window.__pocketasm.machine.cpu.r[3] & 0xffff), 0x1245);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('debugger: the memory view shows linear addresses beyond 1 MB, and protected-mode segments by their base', async () => {
     const page = await openApp(browser, server.url, { width: 1280, height: 800 });
     await setSource(page, ['org 100h', '        cli', '        in al, 92h', '        or al, 2', '        out 92h, al', '        lgdt [gdtr]', '        mov eax, cr0', '        or al, 1', '        mov cr0, eax',

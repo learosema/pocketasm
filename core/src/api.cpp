@@ -95,6 +95,15 @@ EXPORT(pa_peek) uint32_t pa_peek(uint32_t lin, uint32_t n) {
   return n;
 }
 EXPORT(pa_peek_buf) uint8_t *pa_peek_buf() { return peekBuf; }
+/** The debugger edits memory: one byte at a linear address, through paging (0: not mapped). */
+EXPORT(pa_poke) int pa_poke(uint32_t lin, uint32_t v) {
+  const int64_t p = M.cpu.peekLin(lin);
+  if (p < 0) return 0;
+  M.cpu.mem[p] = uint8_t(v);
+  return 1;
+}
+/** The debugger edits a segment register (real mode: the base follows, like mov sreg). */
+EXPORT(pa_set_seg) void pa_set_seg(int seg, uint32_t v) { if (!M.cpu.pe()) M.cpu.loadSeg(seg, v & 0xffff); }
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
@@ -157,7 +166,7 @@ EXPORT(pa_cpu_exec) void pa_cpu_exec() { M.cpu.csLin = M.cpu.segBase(CS); M.cpu.
 EXPORT(pa_cpu_step) void pa_cpu_step() { M.cpu.csLin = M.cpu.segBase(CS); if (M.cpu.pgOn) M.cpu.stepPaged(); else M.cpu.step(); if (M.cpu.exc) M.cpu.deliverException(); }
 EXPORT(pa_cpu_intr) void pa_cpu_intr(int n) { M.cpu.ipStart = M.cpu.ip; M.cpu.spStart = M.cpu.r[4]; M.cpu.spIc = M.cpu.icount; M.cpu.intr(n); if (M.cpu.exc) M.cpu.deliverException(); }
 EXPORT(pa_get_ip) uint32_t pa_get_ip() { return M.cpu.ip; }
-EXPORT(pa_set_ip) void pa_set_ip(uint32_t v) { M.cpu.ip = v & 0xffff; }
+EXPORT(pa_set_ip) void pa_set_ip(uint32_t v) { M.cpu.ip = v & M.cpu.ipMask; }
 EXPORT(pa_get_fl) uint32_t pa_get_fl() { return M.cpu.fl; }
 EXPORT(pa_set_fl) void pa_set_fl(uint32_t v) { M.cpu.fl = v; }
 EXPORT(pa_get_icount) double pa_get_icount() { return M.cpu.icount; }

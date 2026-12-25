@@ -142,6 +142,11 @@ code { font-family: var(--mono); }
 #regs { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 2px 8px; }
 #regs span { white-space: nowrap; } #regs b { color: var(--dim); font-weight: normal; } #regs .chg { color: var(--warn); }
 #flags span { margin-right: 8px; color: var(--dim); } #flags .on { color: var(--ok); font-weight: bold; }
+/* editing in the debugger (paused): values and bytes are clickable */
+#regs i.rv { font-style: normal; }
+#regs.editable [data-reg]:not([data-ro]) .rv, #mem.editable .mb, #flags.editable [data-flag] { cursor: pointer; }
+#regs.editable [data-reg]:not([data-ro]) .rv:hover, #mem.editable .mb:hover, #flags.editable [data-flag]:hover { text-decoration: underline; }
+.dbg input.ed, #mem input.ed { font: inherit; color: var(--fg); background: var(--bg2); padding: 0 1px; margin: 0; min-height: 0; height: 1.3em; border: 1px solid var(--accent); border-radius: 2px; box-sizing: content-box; vertical-align: baseline; }
 /* the FPU (once the program used it): ST0-ST7, then the status and control words */
 #fpu-h, #fpu, #pm-h, #pm { grid-column: 1 / -1; }
 #fpu, #pm { font-family: var(--mono); }
