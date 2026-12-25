@@ -126,8 +126,17 @@ The CPU can switch to **protected mode** like a 386, for learning how operating 
   protection: an LDT selector*), and the debugger shows where.
 - In real mode an invalid opcode goes to INT 6 if the program hooked it (some detect the CPU that way); otherwise the
   machine stops with a message, which says more than the BIOS's empty handler would.
-- Not (yet): privilege levels (everything runs in ring 0), the LDT, task switches (a task gate stops with a message),
-  paging, V86 mode.
+- **Privilege levels** (rings 0–3, CPL = CS's RPL): segment loads check DPL against CPL and RPL; far jumps and calls
+  go to code segments of the same ring (or conforming ones) or through **call gates**, which may call a more privileged
+  ring: its stack comes from the **TSS** (`ltr`), with the caller's SS:ESP and the gate's parameters copied there;
+  `retf` and `iret` return to an outer ring (with its SS:ESP), and data segment registers it may not use become null.
+  Interrupts and exceptions into a more privileged ring switch stacks the same way; `int n` checks the gate's DPL.
+  Ring 0 only: `lgdt`, `lidt`, `lldt`, `ltr`, `lmsw`, `clts`, `mov` to/from control and debug registers, `hlt`.
+  Above IOPL: `cli`/`sti` raise #GP, `popf`/`iret` leave IF (and outside ring 0 IOPL) alone, and `in`/`out`/`ins`/`outs`
+  need the TSS's **I/O permission bitmap** (386 TSS). `lar`, `lsl`, `verr`, `verw`, `arpl` look at descriptors.
+- The **LDT** (`lldt`: an LDT descriptor in the GDT): selectors with TI = 1 use it.
+- Not (yet): task switches (a far jump/call to a TSS or task gate, or `iret` with NT, stops with a message), paging,
+  V86 mode.
 
 ```nasm
         cli

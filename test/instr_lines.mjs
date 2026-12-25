@@ -106,6 +106,8 @@ add('movq mm0, mm1'); add('movq mm6, mm2');
 // system instructions (protected mode)
 for (const m of ['[bx]', '[si+4]', '[1234h]', '[eax]', '[es:di]']) for (const op of ['lgdt', 'lidt', 'sgdt', 'sidt', 'invlpg', 'smsw', 'lmsw', 'sldt', 'str', 'lldt', 'ltr', 'verr', 'verw']) add(`${op} ${m}`);
 for (const r of ['ax', 'bx', 'di']) for (const op of ['smsw', 'lmsw', 'sldt', 'str', 'lldt', 'ltr', 'verr', 'verw']) add(`${op} ${r}`);
+// lar, lsl, arpl (round 7)
+for (const m of ['[bx]', '[si+4]', '[1234h]', '[eax]', 'cx']) { add(`lar ax, ${m}`); add(`lar edx, ${m}`); add(`lsl bx, ${m}`); add(`lsl ecx, ${m}`); add(`arpl ${m}, dx`); }
 add('smsw eax'); add('clts'); add('invd'); add('wbinvd');
 for (const c of ['cr0', 'cr2', 'cr3', 'cr4', 'dr0', 'dr3', 'dr6', 'dr7']) for (const r of ['eax', 'ebx', 'edi']) { add(`mov ${r}, ${c}`); add(`mov ${c}, ${r}`); }
 add('jmp dword 8:12345678h'); add('jmp word 8:1234h'); add('call dword 10h:1000h');

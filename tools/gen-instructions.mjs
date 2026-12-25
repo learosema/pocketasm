@@ -104,7 +104,11 @@ const GROUPS = [
     [['lgdt', 'lidt', 'sgdt', 'sidt'], 'load / store the GDT and IDT registers (limit word, base dword)'],
     [['lmsw', 'smsw'], 'load / store the low word of CR0 (the machine status word)'],
     [['clts', 'invd', 'wbinvd', 'invlpg'], 'clear CR0.TS; caches and TLB (do nothing here)'],
-    [['sldt', 'str', 'lldt', 'ltr', 'verr', 'verw'], 'LDT and task register: not supported (sldt/str give 0, lldt 0 is accepted)'],
+    [['lldt', 'sldt'], 'load / store the LDT register (protected mode; lldt in ring 0)'],
+    [['ltr', 'str'], 'load / store the task register: the TSS with the inner rings\' stacks and the I/O bitmap (protected mode; ltr in ring 0)'],
+    [['verr', 'verw'], 'ZF = 1 if the segment can be read / written at the current privilege level'],
+    [['lar', 'lsl'], 'a descriptor\'s access rights / limit, if visible at the current privilege level (ZF = 1)'],
+    [['arpl'], 'raise a selector\'s RPL to another one\'s (ZF = 1 if it changed)'],
   ]],
   ['Other', [
     [['nop'], 'no operation'],

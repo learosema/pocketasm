@@ -379,7 +379,7 @@ const STRING_OPS = { movs: [0xa4, 0xa5], cmps: [0xa6, 0xa7], stos: [0xaa, 0xab],
 const OTHER_MNEMONICS = [
   'mov', 'push', 'pop', 'xchg', 'lea', 'les', 'lds', 'lss', 'lfs', 'lgs', 'inc', 'dec', 'test', 'imul', 'jmp', 'call',
   'ret', 'retn', 'retf', 'int', 'in', 'out', 'loop', 'loope', 'loopz', 'loopne', 'loopnz', 'jcxz', 'jecxz', 'enter',
-  'movzx', 'movsx', 'shld', 'shrd', 'bt', 'bts', 'btr', 'btc', 'bsf', 'bsr', 'bswap', 'aam', 'aad', 'rep', 'repe',
+  'movzx', 'movsx', 'shld', 'shrd', 'bt', 'bts', 'btr', 'btc', 'bsf', 'bsr', 'bswap', 'lar', 'lsl', 'arpl', 'aam', 'aad', 'rep', 'repe',
   'repz', 'repne', 'repnz', 'lock',
 ];
 const CC_NAMES = Object.keys(CC);
@@ -1504,6 +1504,20 @@ class Assembler {
         if (a.k !== 'r' || a.size === 1 || !this.isMR(b)) err(`invalid operands for ${mn}`);
         const e = new Enc(); e.size(a.size);
         e.body.push(0x0f, mn === 'bsf' ? 0xbc : 0xbd); this.rm(e, a.n, b); return e.bytes();
+      }
+      case 'lar': case 'lsl': { // protected mode: a descriptor's access rights / limit; the selector is a word
+        this.want(ops, 2, mn);
+        const [a, b] = ops;
+        if (a.k !== 'r' || a.size === 1 || !this.isMR(b) || (b.k === 'r' && b.size === 1) || (b.k === 'm' && b.size && b.size !== 2)) err(`invalid operands for ${mn}`);
+        const e = new Enc(); e.size(a.size);
+        e.body.push(0x0f, mn === 'lar' ? 0x02 : 0x03); this.rm(e, a.n, b); return e.bytes();
+      }
+      case 'arpl': { // arpl r/m16, r16
+        this.want(ops, 2, mn);
+        const [a, b] = ops;
+        if (b.k !== 'r' || b.size !== 2 || !this.isMR(a) || (a.k === 'r' && a.size !== 2) || (a.k === 'm' && a.size && a.size !== 2)) err('invalid operands for arpl');
+        const e = new Enc();
+        e.body.push(0x63); this.rm(e, b.n, a); return e.bytes();
       }
       case 'xadd': case 'cmpxchg': {
         this.want(ops, 2, mn);

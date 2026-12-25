@@ -4,7 +4,7 @@
 
 namespace pa {
 
-enum : uint32_t { CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, TF = 256, IF = 512, DF = 1024, OF = 2048 };
+enum : uint32_t { CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, TF = 256, IF = 512, DF = 1024, OF = 2048, IOPL_MASK = 0x3000, NT = 0x4000, VM = 0x20000 };
 enum : int { ES = 0, CS = 1, SS = 2, DS = 3, FS = 4, GS = 5 };
 constexpr uint16_t BIOS_SEG = 0xf000;
 constexpr uint32_t BIOS_BASE = 0xff00; // F000:FF00 + n is the default handler stub of interrupt n
@@ -206,6 +206,24 @@ private:
   /** Divide error: a fault (286+): the return address is the dividing instruction itself. */
   void divError() { ip = ipStart; intr(0); }
   void pmIntr(int n, int err = -1);
+  // privilege levels (pmode.cpp)
+  bool descAddr(uint32_t sel, uint32_t &addr);
+  bool tssStack(uint32_t dpl, uint32_t &ss, uint32_t &esp);
+  uint64_t checkInnerSS(uint32_t ss, uint32_t dpl);
+  bool outerSS(uint32_t ss, uint32_t level);
+  void dropInaccessibleSegs();
+  void commitCS(uint32_t sel, uint64_t d, uint32_t newCpl);
+  void farTransfer(uint32_t sel, uint32_t off, bool call, int osz);
+  void farReturn(int osz, uint32_t n);
+  void pmIret(int sz);
+  void loadTr(uint32_t sel);
+  void loadLdtr(uint32_t sel);
+  bool descInfo(uint32_t sel, bool lim, uint32_t &out);
+  bool verify(uint32_t sel, bool write);
+  bool ioAllowed(uint32_t port, int size);
+  bool ring0(const char *what);
+  __attribute__((noinline)) void ioOp(uint32_t op, int osz, int rep);
+  __attribute__((noinline)) void iopl(const char *what); // #GP(0): cli/sti above IOPL
   uint64_t descriptor(uint32_t sel);
   void farJump(uint32_t sel, uint32_t off);
 
@@ -220,6 +238,13 @@ public:
   uint32_t spStart = 0;
   double spIc = -1;
   uint8_t segType[6] = {}; // protected mode: the descriptor's type (access bits 0-4; 0 = a null selector)
+  uint8_t segDpl[6] = {};  // and its DPL
+  // privilege levels, the task register and the LDT (pmode.cpp)
+  uint8_t cpl = 0;           // the current privilege level (CS's RPL in protected mode; 0 in real mode)
+  mutable uint8_t softInt = 0; // the interrupt comes from INT n / INT3 / INTO (its gate's DPL is checked)
+  uint16_t tr = 0, ldtr = 0;
+  uint8_t trType = 0;        // the TSS descriptor's type (0Bh: busy 386 TSS, 03h: busy 286 TSS)
+  uint32_t trBase = 0, trLimit = 0, ldtBase = 0, ldtLimit = 0;
 };
 
 } // namespace pa
