@@ -50,6 +50,14 @@ for (let n = 0; n < 8; n++) {
   add('cmpxchg8b not equal', '  mov eax, 1\n  mov edx, 2\n  cmpxchg8b [va]\n  movq mm0, [va]');
 }
 
+// the registers are shared (round 7): FSAVE after MMX code (the mantissa; the exponent FFFFh that Intel's manual gives
+// an MMX write isn't modelled by Unicorn/QEMU, which stores 0: test/mmx_alias.test.mjs checks it), an FPU value read through MMX
+for (let n = 0; n < 6; n++) {
+  add('fnsave after movq', '  jmp skipx\nsbuf: times 94 db 0\nskipx:\n  fnsave [sbuf]\n  frstor [sbuf]\n  xor eax, eax\n  mov edx, dword [sbuf + 14 + 10 + 4]\n  movq mm0, [sbuf + 14]');
+  add('fld then movq mm, mm7', '  emms\n  finit\n  fld qword [vb]\n  movq mm0, mm7\n  movd eax, mm1');
+  add('fild then movq', '  emms\n  finit\n  fild dword [vb]\n  fld1\n  movq mm0, mm7\n  movq mm1, mm6');
+}
+
 describe('MMX vs Unicorn', { skip: hasUnicorn ? false : 'unicorn is not installed (pip install unicorn)' }, () => {
   it(`computes ${cases.length} MMX cases like Unicorn`, () => {
     const ref = JSON.parse(execFileSync(PYTHON, [fileURLToPath(new URL('uc_fpu.py', import.meta.url))], { input: JSON.stringify(cases), maxBuffer: 1 << 28 }));

@@ -1,6 +1,7 @@
 // mmx.cpp - MMX (Pentium MMX): eight 64-bit registers mm0..mm7 with packed byte/word/dword/qword arithmetic.
-// On real CPUs they share the FPU's registers; here they are kept apart, but an MMX instruction sets the FPU's TOP to
-// 0 and all tags to valid, and EMMS empties them, as the programs expect (FPU code after MMX code needs EMMS).
+// They are the FPU's registers, as on a real CPU: mmN is the mantissa of physical register N. An MMX instruction sets
+// the FPU's TOP to 0 and all tags to valid; what it writes gets the exponent FFFFh (so the FPU sees NaN or infinity);
+// EMMS empties the tags. FSAVE/FRSTOR (and 80-bit loads and stores) keep an MMX value exactly.
 #include "cpu.h"
 #include <cstring>
 
@@ -22,6 +23,18 @@ inline uint64_t put(uint64_t v, int i, int bits, uint64_t x) {
 uint64_t CPU::mmxRM() { return mod == 3 ? mm[rmf] : rq(eaSeg, eaOff); }
 
 void CPU::mmxTouch() { fsetTop(0); ftw = 0; fpuUsed = 1; }
+
+/** Physical register p as 80 bits in mm[p]/mmE[p] (from the FPU's double if the FPU wrote it last). */
+void CPU::mmSync(int p) {
+  if (mmRaw[p]) return;
+  doubleToF80(fst[p], mm[p], mmE[p]);
+  mmRaw[p] = 1;
+}
+/** An MMX instruction wrote mm[p]: the exponent becomes FFFFh, and the FPU sees that value. */
+void CPU::mmWrote(int p) {
+  mmE[p] = 0xffff; mmRaw[p] = 1;
+  fst[p] = f80ToDouble(mm[p], 0xffff);
+}
 
 /** Opcodes 0F 60-7F and D0-FF (the MMX ones). Returns false if `op` isn't one. */
 bool CPU::mmx(uint32_t op) {
@@ -48,6 +61,8 @@ bool CPU::mmx(uint32_t op) {
   if (!known) return false;
   modrm();
   mmxTouch();
+  mmSync(regf);
+  if (mod == 3) mmSync(rmf);
   uint64_t &d = mm[regf];
   if (shiftImm) { // 0F 71/72/73 /2 /4 /6 ib: shift mm (r/m) by an immediate
     const uint32_t cnt = fetch8();
@@ -55,13 +70,14 @@ bool CPU::mmx(uint32_t op) {
     const int bits = op == 0x71 ? 16 : op == 0x72 ? 32 : 64;
     if (mod != 3 || (regf != 2 && regf != 4 && regf != 6) || (bits == 64 && regf == 4)) { fault("Invalid MMX shift"); return true; }
     t = mmxShift(t, cnt, bits, regf == 2 ? 0 : regf == 4 ? 1 : 2);
+    mmWrote(rmf);
     return true;
   }
   switch (op) {
-    case 0x6e: d = mod == 3 ? r[rmf] : rd(eaSeg, eaOff); return true;                        // movd mm, r/m32
+    case 0x6e: d = mod == 3 ? r[rmf] : rd(eaSeg, eaOff); mmWrote(regf); return true;          // movd mm, r/m32
     case 0x7e: if (mod == 3) r[rmf] = uint32_t(mm[regf]); else wd(eaSeg, eaOff, uint32_t(mm[regf])); return true; // movd r/m32, mm
-    case 0x6f: d = mmxRM(); return true;                                                     // movq mm, mm/m64
-    case 0x7f: if (mod == 3) mm[rmf] = mm[regf]; else wq(eaSeg, eaOff, mm[regf]); return true; // movq mm/m64, mm
+    case 0x6f: d = mmxRM(); mmWrote(regf); return true;                                       // movq mm, mm/m64
+    case 0x7f: if (mod == 3) { mm[rmf] = mm[regf]; mmWrote(rmf); } else wq(eaSeg, eaOff, mm[regf]); return true; // movq mm/m64, mm
   }
   const uint64_t s = mmxRM(), a = d;
   switch (op) {
@@ -106,6 +122,7 @@ bool CPU::mmx(uint32_t op) {
     case 0xe1: case 0xe2: d = mmxShift(a, s, 16 << (op - 0xe1), 1); break;              // psraw/d
     case 0xf1: case 0xf2: case 0xf3: d = mmxShift(a, s, 16 << (op - 0xf1), 2); break;   // psllw/d/q
   }
+  mmWrote(regf);
   return true;
 }
 
