@@ -802,6 +802,65 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('saved states: save into a slot, load it back (paused), refuse a changed program; Run continues where you left off after a reload', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    const SRC = 'org 100h\n.l: inc dword [1000h]\n  mov cx, 50\n.w: loop .w\n  jmp .l\n';
+    await setSource(page, SRC);
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    const cnt = () => app(page, (p) => { const m = p.machine.mem, b = (p.machine.loadSeg << 4) + 0x1000; return m[b] | (m[b + 1] << 8) | (m[b + 2] << 16); });
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.waitForTimeout(300);
+    await page.click('#run-states');
+    await page.click('#states-list li[data-slot="1"] [data-act=save]');
+    await page.waitForFunction(() => /State saved in slot 1/.test(document.getElementById('status').textContent));
+    assert.ok(await app(page, (p) => p.machine.coreRunning), 'saving does not stop the program');
+    await page.waitForSelector('#states-list li[data-slot="1"] img[src^="data:image/png"]');
+    await page.waitForTimeout(300);
+    await page.click('#states-close');
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    const later = await cnt();
+    await page.click('#run-states');
+    await page.click('#states-list li[data-slot="1"] [data-act=load]');
+    await page.waitForFunction(() => !document.getElementById('states').open);
+    const saved = await cnt();
+    assert.ok(saved > 0 && saved < later, `back to the saved counter (${saved}, it was at ${later})`);
+    assert.match(await page.textContent('#status'), /State loaded/);
+    await page.click('#btn-pause'); // continue
+    await page.waitForFunction((s) => window.__pocketasm.machine.coreRunning, saved);
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    // a changed program can't continue an old state
+    await setSource(page, SRC.replace('mov cx, 50', 'mov cx, 60'));
+    await page.click('#run-states');
+    await page.click('#states-list li[data-slot="1"] [data-act=load]');
+    await page.waitForSelector('#states-list li[data-slot="1"] .note');
+    assert.match(await page.textContent('#states-list li[data-slot="1"] .note'), /program changed/);
+    await page.click('#states-close');
+    // resume: leaving saves the machine; after a reload, Run continues there
+    await setSource(page, SRC);
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.waitForTimeout(500);
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    const left = await cnt();
+    await app(page, (p) => p.saveResume());
+    await page.reload();
+    await ready(page);
+    await page.waitForFunction(() => window.__pocketasm.pendingResume);
+    assert.match(await page.textContent('#status'), /Run continues where you left off/);
+    await page.click('#btn-run');
+    await page.waitForFunction(() => /Continued where you left off/.test(document.getElementById('status').textContent));
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.ok(await cnt() >= left, `continued from the counter it had (${left})`);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   describe('phone without the File System Access API', () => {
     let page, dir;
     before(async () => {

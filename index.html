@@ -106,6 +106,7 @@
     <div id="run-top" class="run-top">
       <button id="run-back" class="icon" title="Back (pauses the program)"><span data-icon="arrowLeft" data-size="20"></span><span class="visually-hidden">Back</span></button>
       <div class="run-title"><b id="run-file"></b><span id="run-status"></span></div>
+      <button id="run-states" class="icon" title="Saved states"><span data-icon="states"></span><span class="visually-hidden">Saved states</span></button>
       <button id="run-sound" class="icon" title="Sound on/off" aria-pressed="true"><span data-icon="sound"></span><span class="visually-hidden">Sound</span></button>
       <button id="run-full" class="icon" title="Full screen"><span data-icon="fullscreen"></span><span class="visually-hidden">Full screen</span></button>
     </div>
@@ -212,6 +213,18 @@
     <button id="help-close" title="Close (Esc)"><span data-icon="close"></span><span class="visually-hidden">Close help</span></button>
   </div>
   <div id="help-body" class="help-body"></div>
+</dialog>
+
+<dialog id="states" class="dlg" aria-labelledby="states-title">
+  <div class="help-bar">
+    <h2 id="states-title">Saved states</h2>
+    <span class="grow"></span>
+    <button id="states-close" title="Close (Esc)"><span data-icon="close"></span><span class="visually-hidden">Close saved states</span></button>
+  </div>
+  <div class="states-body">
+    <p class="hint" id="states-hint">The whole machine: the program, its memory and screen, open files. Kept in this browser.</p>
+    <ul id="states-list" class="states-list"></ul>
+  </div>
 </dialog>
 
 <dialog id="settings" class="dlg" aria-labelledby="settings-title">

@@ -33,6 +33,7 @@ const PATHS = {
   export: `<path ${S} d="M8 2v8.5M4.5 7 8 10.5 11.5 7M2.5 13.5h11"/>`,
   screen: `<rect ${S} x="1.5" y="2.5" width="13" height="9" rx="1"/><path ${S} d="M5.5 14h5M8 11.5V14"/>`,
   fullscreen: `<path ${S} d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>`,
+  states: `<path ${S} d="M2.5 3.5a1 1 0 0 1 1-1h7.5l2.5 2.5v7.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/><path ${S} d="M5 2.5v3h5v-3M5 13.5v-4h6v4"/>`,
   chip: `<rect ${S} x="3.5" y="3.5" width="9" height="9" rx="1"/><path ${S} d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/>`,
   ret: `<path ${S} d="M13 3v4.5a2 2 0 0 1-2 2H3.5M6.5 6.5 3.5 9.5l3 3"/>`,
 };

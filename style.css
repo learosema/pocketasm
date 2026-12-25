@@ -429,3 +429,16 @@ label.check small { grid-column: 2; color: var(--dim); font-size: 12px; }
 @media (min-width: 900px) { .statusbar button:disabled { opacity: 1; cursor: default; text-decoration: none; } }
 /* the screen window's "Fit": as large as fits in width and height (4:3) */
 body.screenwin #screen { width: min(100%, calc((100vh - 96px) * 4 / 3)); max-width: none; }
+
+/* saved states (Run → Saved states…, the run screen's disk button) */
+dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, calc(100vw - 16px)); }
+.states-body { overflow: auto; padding: 4px 18px 18px; }
+.states-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.states-list li { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 12px; align-items: center; padding: 8px; border: 1px solid var(--bg3); border-radius: var(--radius); }
+.states-list .thumb { grid-row: span 2; width: 96px; aspect-ratio: 4 / 3; background: #000; border-radius: calc(var(--radius) / 2); object-fit: fill; image-rendering: auto; }
+.states-list .what { min-width: 0; }
+.states-list .what b { display: block; }
+.states-list .what span { color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
+.states-list .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.states-list .note { grid-column: 2; color: var(--err, #c33); font-size: 13px; }
+.states-list .thumb.empty { background: transparent; border: 1px dashed var(--bg3); }
