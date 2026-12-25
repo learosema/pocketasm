@@ -130,7 +130,8 @@ The ROM fonts are at `C000:0100` (8×16), `C000:1100` (8×14) and `C000:1F00` (8
 ## INT 33h: mouse
 
 A Microsoft-compatible mouse driver is always there (INT 33h's vector doesn't point to an IRET). The mouse follows the
-pointer over the screen (on phones: your finger; a two-finger tap is a right click). Once a program has called
+pointer over the screen (on phones: the screen is a touchpad; tap to click, two-finger tap for a right click; see
+[the screen and the keyboard](getting-started.md#the-screen-and-the-keyboard)). Once a program has called
 AX=0000h, capturing the input (a click on the screen) also locks the pointer: then the mouse moves without limits,
 for games that read the movement (0Bh). Ctrl+Alt gives the pointer back. The cursor is drawn over the picture by
 PocketASM; it never changes video memory.

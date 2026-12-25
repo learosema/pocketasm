@@ -1458,31 +1458,59 @@ watchCapture(window);
 
 /*
  * The mouse (INT 33h): the pointer over the screen moves it (absolute), or with Pointer Lock (while captured, once the
- * program has installed the driver) its movement does. Touch: a finger moves it there and holds the left button; a
- * second finger makes it the right button (a two-finger tap is a right click).
+ * program has installed the driver) its movement does. Moves are sent to the machine once per display frame.
+ *
+ * Touch, 'trackpad' (the default): like a laptop's touchpad. A finger anywhere on the screen moves the cursor by its
+ * movement (faster moves go further); a tap is a left click, a two-finger tap a right click; tap, then touch again
+ * and move: a drag with the left button held. Touch, 'direct': the finger is the cursor and holds the left button;
+ * a second finger makes it the right button.
  */
-const touches = new Set();
+const TAP_MS = 250, TAP_MOVE = 10, CLICK_HOLD = 80, DRAG_GAP = 300; // a tap: shorter than TAP_MS, moved < TAP_MOVE px
+let touchMode = store.get('touchmouse', 'trackpad') === 'direct' ? 'direct' : 'trackpad';
+const touches = new Map(); // pointerId -> { x, y, x0, y0, t0 }
 let touchTimer = 0, mouseHeld = 0;
+let gesture = null; // trackpad: { t0, fingers (most at once), moved, drag }
+let lastTap = 0, lastTapX = 0, lastTapY = 0;
+let pendingTo = null, pendingBy = [0, 0], flushQueued = false;
 const pointerLocked = () => screenDoc().pointerLockElement === canvas;
+function flushMouse() {
+  flushQueued = false;
+  if (pendingTo) { machine.mouseTo(pendingTo[0], pendingTo[1]); pendingTo = null; }
+  const dx = Math.trunc(pendingBy[0]), dy = Math.trunc(pendingBy[1]);
+  if (dx || dy) { machine.mouseBy(dx, dy); pendingBy[0] -= dx; pendingBy[1] -= dy; }
+}
+function queueFlush() { if (!flushQueued) { flushQueued = true; raf(flushMouse); } }
 function mouseAt(e) {
   const r = canvas.getBoundingClientRect();
   if (!r.width || !r.height) return;
-  machine.mouseTo(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)));
+  pendingTo = [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+  pendingBy = [0, 0];
+  queueFlush();
 }
+/** Relative movement by dx, dy mickeys (fractions add up). */
+function mouseBy(dx, dy) { pendingBy[0] += dx; pendingBy[1] += dy; queueFlush(); }
 const mouseLive = () => running;
-function setMouseButtons(b) { if (b !== mouseHeld) { mouseHeld = b; machine.mouseButtons(b); } }
+function setMouseButtons(b) { if (b !== mouseHeld) { flushMouse(); mouseHeld = b; machine.mouseButtons(b); } }
+/** A click: pressed, then released after CLICK_HOLD ms (long enough for a program that polls the buttons per frame). */
+function mouseClick(b) {
+  setMouseButtons(b);
+  setTimeout(() => { if (mouseHeld === b) setMouseButtons(0); }, CLICK_HOLD);
+}
 function lockPointer() {
   if (captured && machine.mouse?.installed && !pointerLocked()) { try { canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* not allowed here */ } }
 }
-canvas.addEventListener('pointermove', (e) => {
-  if (!mouseLive()) return;
-  if (pointerLocked()) machine.mouseBy(e.movementX, e.movementY);
-  else if (e.pointerType !== 'touch' || touches.has(e.pointerId)) mouseAt(e);
-});
-canvas.addEventListener('pointerdown', (e) => {
-  if (!mouseLive()) return;
-  if (e.pointerType === 'touch') {
-    touches.add(e.pointerId);
+/** Trackpad: finger movement in CSS pixels -> mickeys: the mouse's range across the screen's width, faster = further. */
+function trackpadMove(dx, dy) {
+  const r = canvas.getBoundingClientRect();
+  if (!r.width) return;
+  const range = machine.mouse?.width || 640;
+  const speed = Math.hypot(dx, dy);
+  const gain = (range / r.width) * Math.min(2.5, 1 + Math.max(0, speed - 4) / 12);
+  mouseBy(dx * gain, dy * gain);
+}
+function touchDown(e) {
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: e.timeStamp });
+  if (touchMode === 'direct') {
     if (touches.size === 1) {
       mouseAt(e);
       clearTimeout(touchTimer);
@@ -1490,17 +1518,58 @@ canvas.addEventListener('pointerdown', (e) => {
     } else { clearTimeout(touchTimer); touchTimer = 0; setMouseButtons(2); }
     return;
   }
+  if (touches.size === 1) {
+    // touched again right after a tap, near it: a drag (the left button stays down until the finger lifts)
+    const drag = e.timeStamp - lastTap < DRAG_GAP && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 40;
+    gesture = { t0: e.timeStamp, fingers: 1, moved: false, drag };
+    if (drag) setMouseButtons(1);
+  } else if (gesture) gesture.fingers = Math.max(gesture.fingers, touches.size);
+}
+function touchMove(e) {
+  const t = touches.get(e.pointerId);
+  if (!t) return;
+  if (touchMode === 'direct') { mouseAt(e); t.x = e.clientX; t.y = e.clientY; return; }
+  const dx = e.clientX - t.x, dy = e.clientY - t.y;
+  t.x = e.clientX; t.y = e.clientY;
+  if (gesture && Math.hypot(e.clientX - t.x0, e.clientY - t.y0) >= TAP_MOVE) gesture.moved = true;
+  // the first finger moves the cursor; a second one only makes the gesture a right click
+  if (e.pointerId === touches.keys().next().value) trackpadMove(dx, dy);
+}
+function touchUp(e) {
+  if (!touches.delete(e.pointerId)) return;
+  if (touchMode === 'direct') {
+    if (touches.size) return;
+    if (touchTimer) { clearTimeout(touchTimer); touchTimer = 0; if (mouseLive()) setMouseButtons(1); } // a quick tap: press, then release
+    if (mouseLive()) setTimeout(() => setMouseButtons(0), mouseHeld === 1 ? CLICK_HOLD : 0);
+    else mouseHeld = 0;
+    return;
+  }
+  if (touches.size || !gesture) return;
+  const g = gesture; gesture = null;
+  if (g.drag) { setMouseButtons(0); return; }
+  const tap = !g.moved && e.timeStamp - g.t0 < TAP_MS;
+  if (!tap || !mouseLive()) return;
+  if (g.fingers >= 2) { mouseClick(2); return; }
+  mouseClick(1);
+  lastTap = e.timeStamp; lastTapX = e.clientX; lastTapY = e.clientY;
+}
+canvas.addEventListener('pointermove', (e) => {
+  if (!mouseLive()) return;
+  if (e.pointerType === 'touch') { touchMove(e); return; }
+  if (pointerLocked()) mouseBy(e.movementX, e.movementY);
+  else mouseAt(e);
+});
+canvas.addEventListener('pointerdown', (e) => {
+  if (!mouseLive()) return;
+  if (e.pointerType === 'touch') { touchDown(e); return; }
   lockPointer();
   if (!pointerLocked()) mouseAt(e);
   setMouseButtons(e.buttons & 7);
 });
 const pointerUp = (e) => {
   if (e.pointerType === 'touch') {
-    if (!touches.delete(e.pointerId)) return;
-    if (touches.size) return;
-    if (touchTimer) { clearTimeout(touchTimer); touchTimer = 0; if (mouseLive()) setMouseButtons(1); } // a quick tap: press, then release
-    if (mouseLive()) setTimeout(() => setMouseButtons(0), mouseHeld === 1 ? 30 : 0);
-    else mouseHeld = 0;
+    if (!mouseLive()) { touches.delete(e.pointerId); gesture = null; mouseHeld = 0; return; }
+    touchUp(e);
     return;
   }
   if (mouseLive()) setMouseButtons(e.buttons & 7);
@@ -1907,7 +1976,7 @@ function openSettings() {
   const pref = themePreference();
   for (const r of document.querySelectorAll('#theme-choice input')) r.checked = r.value === pref;
   $('set-font').value = store.get('edfont', '14');
-  $('set-scaling').value = display.scaling; $('set-effect').value = display.effect;
+  $('set-scaling').value = display.scaling; $('set-effect').value = display.effect; $('set-touch').value = touchMode;
   fillProjectSettings();
   if (!$('settings').open) $('settings').showModal();
 }
@@ -2046,6 +2115,7 @@ function applyEditorFont(px) {
 }
 applyEditorFont(store.get('edfont', '14'));
 $('set-font').addEventListener('change', () => { store.set('edfont', $('set-font').value); applyEditorFont($('set-font').value); });
+$('set-touch').addEventListener('change', () => { touchMode = $('set-touch').value === 'direct' ? 'direct' : 'trackpad'; store.set('touchmouse', touchMode); });
 for (const [id, key] of [['set-scaling', 'scaling'], ['set-effect', 'effect']]) {
   $(id).addEventListener('change', () => { store.set(key, $(id).value); display.setOptions({ [key]: $(id).value }); });
 }
@@ -2236,5 +2306,5 @@ window.__pocketasm = {
   machine, editor, midi, openHelp, runFresh, stepInto, stepOver, openFile, explorer,
   get result() { return result; }, get project() { return project; }, get activePath() { return activePath; },
   get settled() { return started && !opening; },
-  canvas: display.frame, screen: canvas, display, get screenWindow() { return screenWin && !screenWin.closed ? screenWin : null; },
+  canvas: display.frame, screen: canvas, display, get touchMode() { return touchMode; }, get screenWindow() { return screenWin && !screenWin.closed ? screenWin : null; },
 };
