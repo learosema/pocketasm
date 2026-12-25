@@ -65,6 +65,60 @@ void CPU::reset() {
   for (auto &x : mm) x = 0;
 }
 
+void CPU::raise(int vec, int err, const char *msg) const {
+  if (exc) return; // the first one counts
+  irqWindow = 1;    // (the machine's run loop leaves its fast path and delivers it: see Machine::run)
+  exc = uint8_t(vec + 1); excHasErr = err >= 0; excErr = err >= 0 ? uint32_t(err) : 0;
+  Str(excMsg, sizeof excMsg).add(msg);
+}
+
+bool CPU::limitOk(int seg, uint32_t off, uint32_t n, bool write) const {
+  if (exc) return false; // the instruction already faulted: nothing more happens
+  if (!((cached >> seg) & 1)) return true; // still the real-mode segment (base * 16, 64 KB)
+  const uint32_t t = segType[seg], o = off & offMask[seg], last = o + n - 1;
+  const char *why = nullptr;
+  if (!t) why = "a null selector";
+  else if (write && ((t & 8) || !(t & 2))) why = (t & 8) ? "a write to a code segment" : "a write to a read-only segment";
+  else if (!write && (t & 8) && !(t & 2)) why = "a read from an execute-only segment";
+  else if ((t & 0xc) == 4) { // expand-down data: from limit + 1 to the top (FFFFh, or FFFFFFFFh when B is set)
+    const uint32_t top = offMask[seg] == 0xffffffffu ? 0xffffffffu : 0xffff;
+    if (o <= limit[seg] || last > top || last < o) why = "beyond the segment's limit (expand-down)";
+  } else if (last > limit[seg] || last < o) why = "beyond the segment's limit";
+  if (!why) return true;
+  char m[96];
+  Str(m, sizeof m).add(seg == SS ? "Stack fault: " : "General protection: ").add(why);
+  raise(seg == SS ? 12 : 13, 0, m);
+  return false;
+}
+
+/** step(): the instruction raised an exception: back to its start, and through the IDT (or the interrupt table). */
+void CPU::deliverException() {
+  int vec = exc - 1;
+  int err = excHasErr ? int(excErr) : -1;
+  char msg[96]; Str(msg, sizeof msg).add(excMsg);
+  exc = 0;
+  ip = ipStart;
+  if (spIc == icount) r[4] = spStart; // the instruction changed SP: back to where it was
+  if (!pe()) {
+    // real mode: the program's handler if it hooked the vector (e.g. INT 6 to detect the CPU), else stop with the message
+    const uint32_t off = mem[vec * 4] | (mem[vec * 4 + 1] << 8), seg = mem[vec * 4 + 2] | (mem[vec * 4 + 3] << 8);
+    if (!(seg == BIOS_SEG && off == BIOS_BASE + uint32_t(vec))) { intr(vec); return; }
+    fault(msg);
+    return;
+  }
+  pmIntr(vec, err);
+  if (!exc) return;
+  // a fault while delivering it: a double fault (error code 0); one more: a triple fault (a real CPU resets)
+  exc = 0; ip = ipStart;
+  if (spIc == icount) r[4] = spStart;
+  if (vec == 8) { char m[128]; Str(m, sizeof m).add("Triple fault (a fault while delivering the double fault): ").add(msg); fault(m); return; }
+  pmIntr(8, 0);
+  if (exc) { exc = 0; char m[128]; Str(m, sizeof m).add("Triple fault (no usable double fault handler): ").add(msg); fault(m); }
+}
+
+void CPU::ud(const char *msg) { raise(6, -1, msg); }
+void CPU::tooLong() { raise(13, 0, "General protection: an instruction longer than 15 bytes"); }
+
 void CPU::fault(const char *msg) {
   Str e(error, sizeof error);
   e.add(msg).add(" at ").hex(s[CS], 4).add(":").hex(ip, csD ? 8 : 4);
@@ -85,6 +139,7 @@ uint32_t CPU::rw(int seg, uint32_t off) const {
       return a < 0xfffff ? mem[a] | (mem[a + 1] << 8) : mem[a] | (mem[0] << 8);
     }
   }
+  if (__builtin_expect(pmCheck, 0) && !limitOk(seg, off, 2, false)) return 0;
   const uint32_t om = offMask[seg], o = off & om;
   if (__builtin_expect(vgaPlanar, 0)) return rb(seg, o) | (rb(seg, o + 1) << 8);
   if (o < om) {
@@ -99,6 +154,7 @@ void CPU::ww(int seg, uint32_t off, uint32_t v) {
     const uint32_t o = off & 0xffff, a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
     if (o < 0xffff && a < 0xfffff) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
   }
+  if (__builtin_expect(pmCheck, 0) && !limitOk(seg, off, 2, true)) return;
   const uint32_t om = offMask[seg], o = off & om;
   if (__builtin_expect(vgaPlanar, 0)) { wb(seg, o, v); wb(seg, o + 1, v >> 8); return; }
   if (o < om) {
@@ -118,14 +174,15 @@ void CPU::updateModes() {
   bool wide = false;
   for (int i = 0; i < 6; i++) wide |= offMask[i] != 0xffff;
   realFast = !cached && !wide && addrMask == 0xfffff;
+  pmCheck = pe() ? 1 : 0;
   csLin = segBase(CS);
 }
 
 /** The 8-byte descriptor of a GDT selector (faults for the LDT, beyond the limit). */
 uint64_t CPU::descriptor(uint32_t sel) {
-  if (sel & 4) { fault("LDT selectors are not supported"); return 0; }
+  if (sel & 4) { raise(13, int(sel & 0xfffc), "General protection: an LDT selector (there is no LDT)"); return 0; }
   const uint32_t idx = sel & ~7u;
-  if (idx + 7 > gdtLimit) { fault("General protection: selector beyond the GDT limit"); return 0; }
+  if (idx + 7 > gdtLimit) { raise(13, int(sel & 0xfffc), "General protection: selector beyond the GDT limit"); return 0; }
   const uint32_t a = (gdtBase + idx) & (MEM_TOTAL - 1);
   uint64_t d = 0;
   for (int i = 7; i >= 0; i--) d = (d << 8) | mem[(a + i) & (MEM_TOTAL - 1)];
@@ -147,23 +204,28 @@ void CPU::loadSeg(int seg, uint32_t sel) {
     return;
   }
   if ((sel & ~3u) == 0) {
-    if (seg == CS || seg == SS) { fault("General protection: a null selector in CS or SS"); return; }
+    if (seg == CS || seg == SS) { raise(13, 0, "General protection: a null selector in CS or SS"); return; }
     s[seg] = uint16_t(sel); base[seg] = 0; limit[seg] = 0; offMask[seg] = 0xffffffffu; cached |= uint8_t(1 << seg);
+    segType[seg] = 0; // using it faults
     updateModes();
     return;
   }
   const uint64_t d = descriptor(sel);
-  if (hasError) return;
-  const uint32_t access = uint32_t(d >> 40) & 0xff, flags = uint32_t(d >> 52) & 0xf;
-  if (!(access & 0x80)) { fault("Segment not present"); return; }
-  if (!(access & 0x10)) { fault("General protection: a system descriptor in a segment register"); return; }
-  if (seg == CS && !(access & 8)) { fault("General protection: CS needs a code segment"); return; }
+  if (exc) return;
+  const uint32_t access = uint32_t(d >> 40) & 0xff, flags = uint32_t(d >> 52) & 0xf, err = sel & 0xfffc;
+  if (!(access & 0x10)) { raise(13, int(err), "General protection: a system descriptor in a segment register"); return; }
+  if (seg == CS && !(access & 8)) { raise(13, int(err), "General protection: CS needs a code segment"); return; }
+  if (seg == SS && ((access & 8) || !(access & 2))) { raise(13, int(err), "General protection: SS needs a writable data segment"); return; }
+  if (seg != CS && seg != SS && (access & 0xa) == 8) { raise(13, int(err), "General protection: an execute-only code segment in a data segment register"); return; }
+  if (!(access & 0x80)) { raise(seg == SS ? 12 : 11, int(err), seg == SS ? "Stack fault: segment not present" : "Segment not present"); return; }
   uint32_t lim = uint32_t(d & 0xffff) | (uint32_t(d >> 32) & 0xf0000);
   if (flags & 8) lim = (lim << 12) | 0xfff; // granularity: 4 KB pages
   s[seg] = uint16_t(sel);
   base[seg] = uint32_t((d >> 16) & 0xffffff) | (uint32_t(d >> 56) << 24);
   limit[seg] = lim;
-  offMask[seg] = lim > 0xffff ? 0xffffffffu : 0xffff;
+  segType[seg] = uint8_t(access & 0x1f);
+  // offsets wrap at 64 KB in 16-bit segments (big ones: 32-bit offsets; expand-down: by the B bit)
+  offMask[seg] = lim > 0xffff || ((access & 0x1c) == 0x14 && (flags & 4)) ? 0xffffffffu : 0xffff;
   cached |= uint8_t(1 << seg);
   // the accessed bit
   const uint32_t a = (gdtBase + (sel & ~7u) + 5) & (MEM_TOTAL - 1);
@@ -391,22 +453,26 @@ void CPU::iret(int sz) {
  * An interrupt in protected mode: the IDT's gate (interrupt gate: IF cleared; trap gate: kept); a 32-bit gate pushes
  * 32-bit EFLAGS, CS, EIP. Ring 0 only: no stack switch, no task gates.
  */
-void CPU::pmIntr(int n) {
-  const uint32_t at = uint32_t(n) * 8;
-  if (at + 7 > idtLimit) { fault("General protection: interrupt beyond the IDT limit"); return; }
+void CPU::pmIntr(int n, int err) {
+  const uint32_t at = uint32_t(n) * 8, gerr = at + 2; // error code: the IDT entry (IDT bit)
+  if (at + 7 > idtLimit) { raise(13, int(gerr), "General protection: interrupt beyond the IDT limit"); return; }
   const uint32_t a = (idtBase + at) & (MEM_TOTAL - 1);
   auto byte = [&](uint32_t i) { return uint32_t(mem[(a + i) & (MEM_TOTAL - 1)]); };
   const uint32_t off = byte(0) | (byte(1) << 8) | (byte(6) << 16) | (byte(7) << 24), sel = byte(2) | (byte(3) << 8), type = byte(5);
-  if (!(type & 0x80)) { fault("Interrupt gate not present"); return; }
   const uint32_t kind = type & 0x1f;
-  if (kind != 0x0e && kind != 0x0f && kind != 0x06 && kind != 0x07) { fault("Task gates and other IDT entries are not supported"); return; }
+  if (kind == 0x05) { fault("Task gates are not supported yet"); return; }
+  if (kind != 0x0e && kind != 0x0f && kind != 0x06 && kind != 0x07) { raise(13, int(gerr), "General protection: not an interrupt or trap gate in the IDT"); return; }
+  if (!(type & 0x80)) { raise(11, int(gerr), "Interrupt gate not present"); return; }
   const int sz = (kind & 8) ? 4 : 2;
   push(sz == 4 ? fl & 0x00fcffffu : fl & 0xffff, sz);
   push(s[CS], sz);
   push(ip, sz);
+  if (err >= 0) push(uint32_t(err), sz);
+  if (exc) return; // (a stack fault: SP goes back with the instruction)
+  farJump(sel, sz == 4 ? off : off & 0xffff); // (a bad selector changes nothing: it faults before loading)
+  if (exc) return;
   if (!(kind & 1)) fl &= ~IF; // an interrupt gate
   fl &= ~TF;
-  farJump(sel, sz == 4 ? off : off & 0xffff);
 }
 
 /* ------------------------------------------------------------ one instruction */
@@ -451,7 +517,7 @@ void CPU::exec() {
       case P_LOCK: break; // ignored
       default: segOv = k - P_SEG; break;
     }
-    if (n > 14) { fault("Too many instruction prefixes"); return; }
+    if (__builtin_expect(n > 14, 0)) { tooLong(); return; }
   }
 
   // ALU block 00..3F
@@ -576,19 +642,19 @@ void CPU::exec() {
     case 0x8a: case 0x8b: { int sz = (op & 1) ? osz : 1; modrm(); setReg(regf, sz, readRM(sz)); return; }
     case 0x8c: {
       modrm();
-      if (regf > 5) { fault("Invalid segment register"); return; }
+      if (regf > 5) { ud("Invalid segment register"); return; }
       if (mod == 3) setReg(rmf, osz, s[regf]); else ww(eaSeg, eaOff, s[regf]);
       return;
     }
     case 0x8d: {
       modrm();
-      if (mod == 3) { fault("Invalid operand for lea"); return; }
+      if (mod == 3) { ud("Invalid operand for lea"); return; }
       setReg(regf, osz, eaOff);
       return;
     }
     case 0x8e: {
       modrm();
-      if (regf > 5 || regf == 1) { fault("Invalid segment register load"); return; }
+      if (regf > 5 || regf == 1) { ud("Invalid segment register load"); return; }
       loadSeg(regf, readRM(2));
       return;
     }
@@ -631,7 +697,7 @@ void CPU::exec() {
     case 0xc3: ip = pop(osz) & ipMask; return;
     case 0xc4: case 0xc5: {
       modrm();
-      if (mod == 3) { fault("Invalid operand for les/lds"); return; }
+      if (mod == 3) { ud("Invalid operand for les/lds"); return; }
       uint32_t off = rdm(eaSeg, eaOff, osz);
       uint32_t seg = rw(eaSeg, eaOff + osz);
       setReg(regf, osz, off);
@@ -708,7 +774,7 @@ void CPU::exec() {
     case 0xfd: fl |= DF; return;
     case 0xfe: {
       modrm();
-      if (regf > 1) { char m[32]; Str(m, sizeof m).add("Invalid opcode FE /").num(regf); fault(m); return; }
+      if (regf > 1) { char m[32]; Str(m, sizeof m).add("Invalid opcode FE /").num(regf); ud(m); return; }
       writeRM(1, incdec(readRM(1), 1, regf == 1));
       return;
     }
@@ -717,7 +783,7 @@ void CPU::exec() {
       if (op >= 0xd8 && op <= 0xdf) { fpu(op, osz); return; }
       char m[48];
       Str(m, sizeof m).add("Invalid or unsupported opcode ").hex(op, 2);
-      fault(m);
+      ud(m);
     }
   }
 }
@@ -802,7 +868,7 @@ void CPU::groupFF(int osz) {
     case 0: case 1: writeRM(osz, incdec(readRM(osz), osz, regf == 1)); return;
     case 2: { uint32_t t = readRM(osz) & ipMask; push(ip, osz); ip = t; return; }
     case 3: case 5: {
-      if (mod == 3) { fault("Invalid far indirect operand"); return; }
+      if (mod == 3) { ud("Invalid far indirect operand"); return; }
       uint32_t off = rdm(eaSeg, eaOff, osz) & 0xffff;
       uint32_t seg = rw(eaSeg, eaOff + osz);
       if (regf == 3) { push(s[CS], osz); push(ip, osz); }
@@ -810,7 +876,7 @@ void CPU::groupFF(int osz) {
     }
     case 4: ip = readRM(osz) & ipMask; return;
     case 6: { uint32_t v = readRM(osz); push(v, osz); return; }
-    default: fault("Invalid opcode FF /7");
+    default: ud("Invalid opcode FF /7");
   }
 }
 
@@ -876,7 +942,7 @@ void CPU::exec0f01() {
   const int osz = csD ? 4 : 2; // (the operand size only matters for the base: 24 bits with 16-bit operands)
   switch (regf) {
     case 0: case 1: case 2: case 3:
-      if (mod == 3) { fault("Invalid operand"); return; }
+      if (mod == 3) { ud("Invalid operand"); return; }
       if (regf < 2) {
         ww(eaSeg, eaOff, regf ? idtLimit : gdtLimit);
         wd(eaSeg, eaOff + 2, regf ? idtBase : gdtBase);
@@ -888,7 +954,7 @@ void CPU::exec0f01() {
     case 4: writeRM(2, cr[0] & 0xffff); return;
     case 6: { const uint32_t v = readRM(2) & 0xf; cr[0] = (cr[0] & ~0xeu) | (v & 0xe) | (cr[0] & 1) | (v & 1) | 0x10; updateModes(); return; } // (lmsw can't clear PE)
     case 7: return;
-    default: fault("Invalid opcode 0F 01"); return;
+    default: ud("Invalid opcode 0F 01"); return;
   }
 }
 
@@ -933,7 +999,7 @@ void CPU::exec0f(int osz) {
     }
     case 0xb2: case 0xb4: case 0xb5: {
       modrm();
-      if (mod == 3) { fault("Invalid operand"); return; }
+      if (mod == 3) { ud("Invalid operand"); return; }
       uint32_t off = rdm(eaSeg, eaOff, osz);
       uint32_t seg = rw(eaSeg, eaOff + osz);
       setReg(regf, osz, off);
@@ -945,7 +1011,7 @@ void CPU::exec0f(int osz) {
       int kind;
       uint32_t bit;
       const int nbits = osz * 8;
-      if (op == 0xba) { kind = regf - 4; if (kind < 0) { fault("Invalid opcode 0F BA"); return; } bit = fetch8() & (nbits - 1); }
+      if (op == 0xba) { kind = regf - 4; if (kind < 0) { ud("Invalid opcode 0F BA"); return; } bit = fetch8() & (nbits - 1); }
       else { kind = op == 0xa3 ? 0 : op == 0xab ? 1 : op == 0xb3 ? 2 : 3; bit = getReg(regf, osz); }
       uint32_t v;
       if (mod == 3) { bit &= nbits - 1; v = getReg(rmf, osz); }
@@ -1008,7 +1074,7 @@ void CPU::exec0f(int osz) {
     case 0x20: case 0x22: case 0x21: case 0x23: { // mov r32, crN / drN and back
       modrm();
       const bool dbg = op & 1;
-      if (!dbg && (regf == 1 || regf > 4)) { fault("Invalid control register"); return; }
+      if (!dbg && (regf == 1 || regf > 4)) { ud("Invalid control register"); return; }
       if (op & 2) {
         const uint32_t v = r[rmf];
         if (dbg) dr[regf] = v;
@@ -1044,7 +1110,7 @@ void CPU::exec0f(int osz) {
     }
     case 0xc7: { // cmpxchg8b m64
       modrm();
-      if (mod == 3 || regf != 1) { fault("Invalid opcode 0F C7"); return; }
+      if (mod == 3 || regf != 1) { ud("Invalid opcode 0F C7"); return; }
       const uint64_t m = rq(eaSeg, eaOff), cmp = (uint64_t(r[2]) << 32) | r[0];
       if (m == cmp) { wq(eaSeg, eaOff, (uint64_t(r[1]) << 32) | r[3]); fl |= ZF; }
       else { r[0] = uint32_t(m); r[2] = uint32_t(m >> 32); fl &= ~ZF; }
@@ -1054,7 +1120,7 @@ void CPU::exec0f(int osz) {
       if (osz == 2 && mmx(op)) return;
       char m[48];
       Str(m, sizeof m).add("Invalid or unsupported opcode 0F ").hex(op, 2);
-      fault(m);
+      ud(m);
     }
   }
 }

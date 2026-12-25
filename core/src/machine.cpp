@@ -256,7 +256,9 @@ bool Machine::events() {
       if (irq == 1 && scanLen) lastScan = scanPop();
       const int vec = pic.acknowledge(irq);
       cpu.halted = 0;
+      cpu.ipStart = cpu.ip; cpu.spStart = cpu.r[4]; cpu.spIc = cpu.icount; // (between instructions: a fault while delivering goes back here)
       cpu.intr(vec);
+      if (cpu.exc) cpu.deliverException();
       delivered = true;
     }
     if (!delivered) delivered = mouseDeliver(); // a mouse event for the program's handler
@@ -923,6 +925,7 @@ int Machine::run(double budget) {
       // or until something happened (hlt, waiting for input, fault, int3, exit, interrupts may have become deliverable)
       while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.step();
     }
+    if (__builtin_expect(c.exc, 0)) c.deliverException(); // an exception: back to the instruction's start, into its handler
     if (exited) return R_EXIT;
     if (c.breakHit) { c.breakHit = 0; if (stopOnInt3) return R_BREAKPOINT; }
     if (c.waiting) {

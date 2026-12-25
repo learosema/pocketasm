@@ -68,7 +68,7 @@ bool CPU::mmx(uint32_t op) {
     const uint32_t cnt = fetch8();
     uint64_t &t = mm[rmf];
     const int bits = op == 0x71 ? 16 : op == 0x72 ? 32 : 64;
-    if (mod != 3 || (regf != 2 && regf != 4 && regf != 6) || (bits == 64 && regf == 4)) { fault("Invalid MMX shift"); return true; }
+    if (mod != 3 || (regf != 2 && regf != 4 && regf != 6) || (bits == 64 && regf == 4)) { ud("Invalid MMX shift"); return true; }
     t = mmxShift(t, cnt, bits, regf == 2 ? 0 : regf == 4 ? 1 : 2);
     mmWrote(rmf);
     return true;
