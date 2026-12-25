@@ -1,0 +1,85 @@
+--- core/src/cpu.cpp
++++ core/src/cpu.cpp
+@@ -156,7 +156,7 @@
+ void CPU::ww(int seg, uint32_t off, uint32_t v) {
+   if (__builtin_expect(realFast && !vgaPlanar, 1)) {
+     const uint32_t o = off & 0xffff, a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
+-    if (o < 0xffff && a < 0xfffff) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
++    if (o < 0xffff && a < 0xfffff) { if (gCodeMap[a >> 8] | gCodeMap[(a + 1) >> 8]) gSmc++; mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
+   }
+   if (__builtin_expect(pmCheck, 0) && !limitOk(seg, off, 2, true)) return;
+   const uint32_t om = offMask[seg], o = off & om;
+@@ -461,6 +461,23 @@
+ 
+ /* ------------------------------------------------------------ one instruction */
+ 
++
++// ---- JIT spike instrumentation (scratch build only)
++uint8_t gCodeMap[1 << 16]; uint32_t gSmc, gFetchEnd;
++uint32_t gOps[512];
++struct Blk { uint32_t addr, entries; double instr; };
++static Blk gBlk[1 << 16]; static uint32_t gExpect = 0xffffffffu; static int gCur = -1; static uint32_t gBlkN = 0, gBlkLost = 0;
++static int blkFind(uint32_t a) {
++  uint32_t h = (a * 2654435761u) >> 16;
++  for (int k = 0; k < 64; k++) { Blk &b = gBlk[(h + k) & 0xffff]; if (b.entries == 0 && b.instr == 0) { b.addr = a; gBlkN++; return int((h + k) & 0xffff); } if (b.addr == a) return int((h + k) & 0xffff); }
++  gBlkLost++; return -1;
++}
++extern "C" __attribute__((export_name("st_blocks"))) Blk *st_blocks() { return gBlk; }
++extern "C" __attribute__((export_name("st_ops"))) uint32_t *st_ops() { return gOps; }
++extern "C" __attribute__((export_name("st_smc"))) uint32_t st_smc() { return gSmc; }
++extern "C" __attribute__((export_name("st_lost"))) uint32_t st_lost() { return gBlkLost; }
++extern "C" __attribute__((export_name("st_reset"))) void st_reset() { for (auto &b : gBlk) b = {0, 0, 0}; for (auto &o : gOps) o = 0; gSmc = 0; gBlkN = 0; gBlkLost = 0; gCur = -1; gExpect = 0xffffffffu; }
++
+ void CPU::step() {
+   waiting = 0;
+   if (shadow) { shadow = 0; irqWindow = 1; }
+@@ -479,7 +496,14 @@
+     }
+     return;
+   }
++  {
++    const uint32_t lin = (csLin + ip) & addrMask;
++    gCodeMap[(lin >> 8) & 0xffff] = 1;
++    if (lin != gExpect) { gCur = blkFind(lin); if (gCur >= 0) gBlk[gCur].entries++; }
++    if (gCur >= 0) gBlk[gCur].instr++;
++  }
+   exec();
++  gExpect = ip == gFetchEnd ? (csLin + ip) & addrMask : 0xffffffffu; // (a jump taken: the next instruction starts a block)
+ }
+ 
+ void CPU::exec() {
+@@ -503,6 +527,7 @@
+     }
+     if (__builtin_expect(n > 14, 0)) { tooLong(); return; }
+   }
++  if (op != 0x0f) gOps[op]++; else gOps[256 + mem[(csLin + ip) & addrMask]]++;
+ 
+   // ALU block 00..3F
+   if (op < 0x40 && (op & 7) < 6) {
+--- core/src/cpu.h
++++ core/src/cpu.h
+@@ -3,6 +3,7 @@
+ #include <cstdint>
+ 
+ namespace pa {
++extern uint8_t gCodeMap[1 << 16]; extern uint32_t gSmc, gFetchEnd;
+ 
+ enum : uint32_t { CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, TF = 256, IF = 512, DF = 1024, OF = 2048, IOPL_MASK = 0x3000, NT = 0x4000, VM = 0x20000 };
+ enum : int { ES = 0, CS = 1, SS = 2, DS = 3, FS = 4, GS = 5 };
+@@ -129,6 +130,7 @@
+       a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), true, cpl == 3); if (exc) return; }
+     }
++    if (gCodeMap[(a >> 8) & 0xffff]) gSmc++;
+     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }
+     mem[a] = uint8_t(v);
+   }
+@@ -152,7 +154,7 @@
+   uint32_t rdm(int seg, uint32_t off, int sz) const { return sz == 1 ? rb(seg, off) : sz == 2 ? rw(seg, off) : rd(seg, off); }
+   void wrm(int seg, uint32_t off, int sz, uint32_t v) { if (sz == 1) wb(seg, off, v); else if (sz == 2) ww(seg, off, v); else wd(seg, off, v); }
+ 
+-  uint32_t fetch8() { uint32_t v = mem[(csLin + ip) & addrMask]; ip = (ip + 1) & ipMask; return v; }
++  uint32_t fetch8() { uint32_t v = mem[(csLin + ip) & addrMask]; ip = (ip + 1) & ipMask; gFetchEnd = ip; return v; }
+   uint32_t fetch16() { uint32_t lo = fetch8(); return lo | (fetch8() << 8); }
+   uint32_t fetch32() { uint32_t lo = fetch16(); return lo | (fetch16() << 16); }
+   uint32_t fetchImm(int sz) { return sz == 1 ? fetch8() : sz == 2 ? fetch16() : fetch32(); }
