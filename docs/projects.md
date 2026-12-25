@@ -103,7 +103,7 @@ when you edit it.
 | `run.args` | the command line for the program |
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |
 | `run.cwd` | the folder the program starts in (its current directory); without it, the program's own folder |
-| `autoexec` | programs (`.COM`/`.EXE` of the project, each with its command line) that run before yours, like an `AUTOEXEC.BAT`: TSRs such as sound or mouse drivers stay in memory ([TSRs](bios-dos.md#memory-and-programs)). Each must end or stay resident by itself |
+| `autoexec` | programs (`.COM`/`.EXE` of the project, or source files such as `drivers/tsr.asm`, each with its command line) that run before yours, like an `AUTOEXEC.BAT`: TSRs such as sound or mouse drivers stay in memory ([TSRs](bios-dos.md#memory-and-programs)). Each must end or stay resident by itself. A source file is assembled first; while it stays resident, its code works in the debugger like yours: breakpoints in its file, the current line, step over (its installation, before your program starts, runs without stopping) |
 | `memory` | memory above 1 MB in KB: `xms` (default 11200) and `ems` (default 4096), together at most 15296; 0 = no XMS or EMS driver ([XMS and EMS](bios-dos.md#xms-and-ems)) |
 | `output` | a file name: **Run** also writes the assembled program into the project (e.g. `GAME.COM`, to run it from DOS later or keep it in git) |
 | `files` | settings per file: `"format": "mz"` makes a NASM file an `.exe` ([EXE files](assembler.md#exe-files-mz)); FASM says `format MZ` in the source |

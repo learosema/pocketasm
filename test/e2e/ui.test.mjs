@@ -1051,6 +1051,32 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await app(page, (p) => { p.project.setConfig({ autoexec: null }); p.project.remove('drivers'); });
     });
 
+    it('an autoexec program written in source: breakpoints and the current line in its resident code', async () => {
+      const TSR = 'org 100h\n  mov ax, 2560h\n  mov dx, handler\n  int 21h\n  mov dx, (resident_end + 15) / 16\n  mov ax, 3100h\n  int 21h\n'
+        + 'handler:\n  mov ax, 0E21h\n  int 10h\n  iret\nresident_end:\n';
+      await app(page, `(p) => { p.project.write('drivers/tsr.asm', ${JSON.stringify(TSR)}); p.project.setConfig({ autoexec: ['drivers/tsr.asm'] }); p.openFile('main.asm'); }`);
+      await setSource(page, 'org 100h\n  int 60h\n  ret\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok && window.__pocketasm.result.bytes.length === 3);
+      // a breakpoint in the TSR's handler (line 9: mov ax, 0E21h)
+      await app(page, (p) => p.openFile('drivers/tsr.asm'));
+      await app(page, (p) => p.editor.toggleBreakpoint(9));
+      await app(page, (p) => p.openFile('main.asm'));
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.activePath === 'drivers/tsr.asm' && !window.__pocketasm.machine.coreRunning, null, { timeout: 5000 });
+      await waitForStop(page, 9);
+      // stepping goes on in its source
+      await page.keyboard.press('F8');
+      await waitForStop(page, 10);
+      await app(page, (p) => { p.editor.toggleBreakpoint(9); });
+      await page.click('#btn-pause'); // continue
+      await page.waitForFunction(() => window.__pocketasm.machine.exited, null, { timeout: 5000 });
+      // an error in it stops the run
+      await app(page, (p) => { p.openFile('main.asm'); p.project.write('drivers/tsr.asm', 'org 100h\n  mov ax, nope\n'); });
+      await run(page);
+      await page.waitForFunction(() => /autoexec \(pasm\.json\): tsr\.asm, line 2/.test(document.querySelector('#status').textContent), null, { timeout: 3000 }).catch(async (e) => { throw new Error('status: ' + await page.textContent('#status')); });
+      await app(page, (p) => { p.project.setConfig({ autoexec: null }); p.project.remove('drivers'); p.openFile('main.asm'); });
+    });
+
     it('gives programs XMS and EMS memory; pasm.json "memory" sizes it (0 = no driver)', async () => {
       await app(page, (p) => p.openFile('main.asm'));
       // '+' when INT 67h answers with AH = 0, '-' when there's no driver; then the XMS answer to 4300h ('X' or '-')

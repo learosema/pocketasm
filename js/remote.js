@@ -112,7 +112,9 @@ export class RemoteMachine {
   async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {} } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory });
+    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory });
+    /** Where the autoexec programs ended up: [{ psp, resident }]. */
+    this.autoexecInfo = res?.autoexec || [];
   }
 
   /** The whole machine (see Machine.saveState, plus the files the program wrote). A running program goes on. */
