@@ -7,7 +7,7 @@ breakpoints of all files: click one to go there, **×** removes it.
 ## Breakpoints
 
 Tap a line number in the editor (or press **F2** on the cursor line) to set or remove a breakpoint. The program stops
-before that line's instruction. An `int3` instruction in the code stops it too. Breakpoints are remembered with the
+before that line's instruction. An `int3` instruction in the code stops it too (unless the program installed its own INT 3 handler: then `int3` calls that, as some programs use it). Breakpoints are remembered with the
 program.
 
 ## Running and stepping

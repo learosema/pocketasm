@@ -540,3 +540,34 @@ describe('the debugger edits the machine (round 7)', () => {
     assert.equal(m.cpu.r[0] & 0xffff, 0xabcd, 'mov ax, [es:0] read the poked bytes through the new ES');
   });
 });
+
+describe('the trap flag (round 8)', () => {
+  it('raises INT 1 after every instruction while TF is set (single-step tracing, as anti-debug code uses it)', () => {
+    const { m, r, res } = run(`org 100h
+  xor ax, ax
+  mov es, ax
+  mov word [es:1 * 4], trap
+  mov [es:1 * 4 + 2], cs
+  pushf
+  pop ax
+  or ax, 100h
+  push ax
+  popf                 ; TF on: traps start after the next instruction
+  nop
+  nop
+  nop
+  pushf
+  pop ax
+  and ax, 0FEFFh
+  push ax
+  popf                 ; TF off (the trap after this popf is the last one)
+  nop
+  ret
+trap: inc word [count]
+  iret
+count dw 0`);
+    assert.equal(res, 'exit', m.cpu.error);
+    const a = (m.loadSeg << 4) + r.symbols.get('count').v;
+    assert.equal(m.mem[a] | (m.mem[a + 1] << 8), 8, 'nop nop nop pushf pop and push popf');
+  });
+});

@@ -194,6 +194,12 @@ private:
   struct Exec { uint32_t r[8]; uint16_t s[6]; uint32_t ip, fl, psp; uint8_t frame[6]; };
   Exec execStack[MAX_EXEC];
   int execDepth = 0;
+  uint16_t dosScan = 0; // 100h + a scan code: the second half of an extended key for INT 21h 01h/06h/07h/08h
+  uint32_t dosKey(uint32_t key);
+  // PSPs made with INT 21h/55h (not EXEC): ending one returns to its terminate address (PSP:0Ah) on the parent's stack
+  struct Kid { uint16_t psp, parent, ss, sp; };
+  Kid kids[8] = {};
+  uint8_t kidCount = 0;
   uint32_t rd16(uint32_t a) const;
   template <typename F> bool eachBlock(F f);
   bool mergeFree();

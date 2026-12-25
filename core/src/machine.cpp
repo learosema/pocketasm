@@ -719,9 +719,10 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
     case 0x01: case 0x07: case 0x08: { // character input (from stdin: redirected or the keyboard)
       uint32_t k;
       if (stdinRedirected) { uint8_t c; k = stdinGet(c) ? c : 0x1a; }
+      else if (dosScan) { k = dosScan & 0xff; dosScan = 0; } // the second half of an extended key
       else {
         if (!keyLen) { cpu.waiting = 1; return false; }
-        k = keyPop() & 0xff;
+        k = dosKey(keyPop());
       }
       cpu.setReg(0, 1, k);
       if (ah == 1) dosChar(k);
@@ -732,7 +733,8 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
       uint32_t dl = r[2] & 0xff;
       if (dl == 0xff) {
         uint8_t c;
-        if (stdinRedirected ? stdinGet(c) : keyLen > 0) { cpu.setReg(0, 1, stdinRedirected ? c : keyPop() & 0xff); cpu.setStackedFlags(ZF, 0); }
+        if (!stdinRedirected && dosScan) { cpu.setReg(0, 1, dosScan & 0xff); dosScan = 0; cpu.setStackedFlags(ZF, 0); }
+        else if (stdinRedirected ? stdinGet(c) : keyLen > 0) { cpu.setReg(0, 1, stdinRedirected ? c : dosKey(keyPop())); cpu.setStackedFlags(ZF, 0); }
         else { cpu.setReg(0, 1, 0); cpu.setStackedFlags(ZF, ZF); }
       } else dosChar(dl);
       break;
@@ -802,6 +804,14 @@ bool Machine::bufferedInput() {
 }
 
 /** INT 21h/3Fh (read) and 40h (write) on a character device: the console, or AUX/PRN (nothing there). */
+/** A key for the DOS character functions: an extended key (arrows, F1 …: character 00h or E0h) reads as 00h, its scan
+ * code comes with the next call (dosScan). */
+uint32_t Machine::dosKey(uint32_t key) {
+  const uint32_t ch = key & 0xff;
+  if (ch == 0 || ch == 0xe0) { dosScan = 0x100 | ((key >> 8) & 0xff); return 0; }
+  return ch;
+}
+
 bool Machine::deviceIo(uint32_t ah, int dev) {
   const uint32_t cnt = cpu.r[1] & 0xffff, buf = cpu.r[2] & 0xffff;
   if (ah == 0x40) {
@@ -921,7 +931,8 @@ int Machine::run(double budget) {
       if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
     first = false;
-    if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
+    if (__builtin_expect(c.fl & TF, 0)) c.traceStep(); // the trap flag: one instruction at a time, INT 1 after each
+    else if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
       c.stepPaged();
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
     } else {
