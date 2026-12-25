@@ -89,6 +89,23 @@ function parseNum(w) {
   return err(`invalid number '${w}'`);
 }
 
+/**
+ * A plain integer literal (optionally negative) as a BigInt, exactly; null if `text` is anything else. For dq, whose
+ * 64-bit values don't fit into a JS number (the evaluator's) above 2^53.
+ */
+function bigLiteral(text) {
+  const t = text.replace(/_/g, '').trim();
+  const neg = t.startsWith('-'), w = neg || t.startsWith('+') ? t.slice(1).trim() : t;
+  let m, v = null;
+  if ((m = /^0x([0-9a-f]+)$/i.exec(w)) || (m = /^\$([0-9a-f]+)$/i.exec(w)) || (m = /^([0-9][0-9a-f]*)h$/i.exec(w))) v = BigInt('0x' + m[1]);
+  else if ((m = /^([01]+)b$/i.exec(w)) || (m = /^0[by]([01]+)$/i.exec(w))) v = BigInt('0b' + m[1]);
+  else if ((m = /^([0-7]+)[oq]$/i.exec(w)) || (m = /^0o([0-7]+)$/i.exec(w))) v = BigInt('0o' + m[1]);
+  else if ((m = /^0d([0-9]+)$/i.exec(w)) || (m = /^([0-9]+)d?$/i.exec(w))) v = BigInt(m[1]);
+  if (v === null) return null;
+  return neg ? -v : v;
+}
+const leBig = (v, size) => { const u = BigInt.asUintN(size * 8, v); return Array.from({ length: size }, (_, i) => Number((u >> BigInt(8 * i)) & 0xffn)); };
+
 /* ------------------------------------------------------------------ expression evaluator */
 
 function lex(s) {
@@ -953,6 +970,14 @@ class Assembler {
           if (offv.reloc) err('the offset of a far pointer cannot be a segment value');
           if (segv.reloc) { if (segv.reloc !== 1) err('invalid segment value'); this.addReloc(base + out.length + 2); }
           out.push(...le(offv.v, 2), ...le(segv.v, 2));
+          continue;
+        }
+      }
+      if (size === 8) { // 64-bit literals exactly
+        const big = bigLiteral(it);
+        if (big !== null) {
+          if (big >= 1n << 64n || big < -(1n << 63n)) err(`value out of range for dq`);
+          out.push(...leBig(big, 8));
           continue;
         }
       }
