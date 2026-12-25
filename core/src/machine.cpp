@@ -753,7 +753,9 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
     default: {
       const int32_t res = host_dos(int32_t(ah));
       if (res >= 0x100) return deviceIo(ah, res - 0x100);
-      if (res == 0) { cpu.setStackedFlags(CF, CF); cpu.setReg(0, 2, 1); } // unsupported function
+      // unsupported: CF and AX = 1; the long file name functions (71xxh) answer AX = 7100h like DOS without LFN support
+      // (programs test for that and fall back to the short-name functions)
+      if (res == 0) { cpu.setStackedFlags(CF, CF); cpu.setReg(0, 2, ah == 0x71 ? 0x7100 : 1); }
       break;
     }
   }

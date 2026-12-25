@@ -305,7 +305,7 @@ export class Machine {
   get pm() {
     const v = new Uint32Array(this.x.memory.buffer, this.x.pa_pm_state(), 36);
     const segs = Array.from({ length: 6 }, (_, i) => ({ base: v[8 + 3 * i], limit: v[9 + 3 * i], big: v[10 + 3 * i] !== 0xffff }));
-    const active = !!(v[0] & 1) || v[5] !== 0 || segs.some((s) => s.big);
+    const active = !!(v[0] & 1) || v[5] !== 0 || segs.some((s) => s.big) || !!v[6] || !!v[7]; // (also 32-bit real mode)
     return { active, cr0: v[0], gdt: { base: v[1], limit: v[2] }, idt: { base: v[3], limit: v[4] },
       csD: !!v[6], ssB: !!v[7], segs, cpl: v[26], tr: v[27], ldtr: v[28], cr2: v[29], cr3: v[30],
       trBase: v[31], trLimit: v[32], ldt: { base: v[33], limit: v[34] }, iopl: (v[35] >> 12) & 3,
