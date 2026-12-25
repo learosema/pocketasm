@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skipUnless, FASM, ok, hex } from './helpers.mjs';
 import { makeTool, compareLines, compareJumps, formatDiffs } from './differential.mjs';
+import { lines as nasmLines } from './instr_lines.mjs';
+import { SIMD_BY_MN } from '../js/simd.js';
 
 const r8 = ['al','cl','dl','bl','ah','ch','dh','bh'];
 const r16 = ['ax','cx','dx','bx','sp','bp','si','di'];
@@ -86,7 +88,19 @@ const fasm32 = makeTool({
   header: ['use32', 'target = 0x234', 'org 0x100'], mineHeader: ['use32', 'target = 0x234', 'org 0x100'],
 });
 
+// MMX, SSE, SSE2: the lines of the nasm test (generated from js/simd.js); fasm calls a 16-byte operand dqword
+const simdLines = [...nasmLines].filter((l) => SIMD_BY_MN.has(l.split(' ')[0]));
+const toFasm = (l) => l.replace(/\boword\b/g, 'dqword');
+const fasmSimd = makeTool({ name: 'fasm', cmd: FASM, args: (f, o) => [f, o], header: ['use16', 'org 0x100'], mineHeader: ['org 0x100'], toRef: toFasm });
+const fasmSimd32 = makeTool({ name: 'fasm32', cmd: FASM, args: (f, o) => [f, o], header: ['use32', 'org 0x100'], mineHeader: ['use32', 'org 0x100'], toRef: toFasm });
+
 describe('assembler vs fasm (instruction variants)', { skip: skipUnless(FASM) }, () => {
+  for (const [tool, what] of [[fasmSimd, ''], [fasmSimd32, ' in 32-bit code']]) it(`encodes ${simdLines.length} MMX/SSE/SSE2 instructions like fasm${what}`, () => {
+    const r = compareLines(tool, simdLines.map((l) => l));
+    assert.ok(r.total > simdLines.length * 0.9, `only ${r.total} of ${simdLines.length} lines compared, ${r.rejected} rejected by fasm`);
+    assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'fasm'));
+  });
+
   it(`encodes ${arr.length} instructions like fasm`, () => {
     const r = compareLines(fasm, arr);
     assert.ok(r.total > arr.length * 0.9, `only ${r.total} of ${arr.length} lines compared, ${r.rejected} rejected by fasm`);

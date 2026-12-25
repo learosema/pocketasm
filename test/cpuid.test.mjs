@@ -7,7 +7,7 @@ const at = (m, r, name) => (m.loadSeg << 4) + r.symbols.get(name).v;
 const dword = (m, r, name, i = 0) => { const a = at(m, r, name) + 4 * i; return (m.mem[a] | (m.mem[a + 1] << 8) | (m.mem[a + 2] << 16) | (m.mem[a + 3] << 24)) >>> 0; };
 
 describe('CPUID', () => {
-  it('is detected by toggling EFLAGS.ID, and reports a Pentium MMX with FPU, TSC, CX8, CMOV and MMX', () => {
+  it('is detected by toggling EFLAGS.ID, and reports a Pentium M with FPU, TSC, CX8, CMOV, CLFSH, MMX, FXSR, SSE and SSE2', () => {
     const { m, r, res } = run(`org 100h
   pushfd
   pop eax
@@ -40,9 +40,9 @@ vendor db 12 dup (0)`);
     assert.equal(dword(m, r, 'maxleaf'), 1);
     const v = String.fromCharCode(...m.mem.slice(at(m, r, 'vendor'), at(m, r, 'vendor') + 12));
     assert.equal(v, 'PocketASMx86');
-    assert.equal((dword(m, r, 'sig') >> 8) & 15, 5, 'family 5 (Pentium)');
+    assert.equal((dword(m, r, 'sig') >> 8) & 15, 6, 'family 6 (Pentium M)');
     const f = dword(m, r, 'features');
-    for (const [bit, name] of [[0, 'FPU'], [4, 'TSC'], [8, 'CX8'], [15, 'CMOV'], [23, 'MMX']]) assert.ok(f & (1 << bit), name);
+    for (const [bit, name] of [[0, 'FPU'], [4, 'TSC'], [8, 'CX8'], [15, 'CMOV'], [19, 'CLFSH'], [23, 'MMX'], [24, 'FXSR'], [25, 'SSE'], [26, 'SSE2']]) assert.ok(f & (1 << bit), name);
   });
 
   it('MMX code marks the FPU registers in use; EMMS frees them for FPU code', () => {

@@ -57,13 +57,14 @@ describe('disassembler', () => {
 
 // only style differs: sizes, distances, a plus sign on immediates, `dword` inside 32-bit addresses
 const norm = (t) => t.toLowerCase()
-  .replace(/\b(byte|word|dword|short|near) /g, '')
+  .replace(/\b(byte|word|dword|qword|oword|short|near) /g, '')
   .replace(/(^|[ ,])\+0x/g, '$10x')
   .replace(/\s+/g, ' ').trim();
 
 // Known differences (ndisasm decodes these differently, by design or as undocumented aliases)
 const KNOWN = [
   /^wait \S/, // ndisasm takes wait (9Bh) as a prefix of the next instruction; it is an instruction of its own
+  /\bxmm(8|9|1[0-5])\b/, // ndisasm 2.16 shows some SSE memory operands as xmm8-15 (registers 16/32-bit code doesn't have)
 ];
 
 describe('disassembler vs ndisasm', { skip: skipUnless('ndisasm', ['-v']) }, () => {

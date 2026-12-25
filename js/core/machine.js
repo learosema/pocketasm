@@ -285,6 +285,12 @@ export class Machine {
     return { used: !!v[11], st: Array.from(v.subarray(0, 8)), empty: Array.from({ length: 8 }, (_, i) => ((tw >> (((top + i) & 7) * 2)) & 3) === 3), sw, cw: v[9], tw };
   }
 
+  /** SSE: { used (an SSE instruction ran since the reset), xmm: [8 × [4 dwords, the lowest first]], mxcsr, cr4 }. */
+  get sse() {
+    const v = new Uint32Array(this.x.memory.buffer, this.x.pa_sse_state(), 35);
+    return { used: !!v[33], xmm: Array.from({ length: 8 }, (_, i) => Array.from(v.subarray(4 * i, 4 * i + 4))), mxcsr: v[32], cr4: v[34] };
+  }
+
   /**
    * Protected mode for the debugger: { active (PE, or a segment with a protected-mode base or limit), cr0, gdt, idt
    * ({ base, limit }), csD, ssB, segs: [{ base, limit, big }] (ES CS SS DS FS GS) }.

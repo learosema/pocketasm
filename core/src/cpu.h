@@ -1,4 +1,4 @@
-// cpu.h - 16-bit real mode x86 interpreter (8086/186 + common 386 instructions)
+// cpu.h - x86 interpreter: real and protected mode, 8086 .. Pentium 4 (x87, MMX, SSE, SSE2)
 #pragma once
 #include <cstdint>
 
@@ -73,7 +73,7 @@ public:
   __attribute__((noinline)) void deliverException();
 
   /* protected mode (ring 0, flat or based segments, no paging, no tasks; protection faults go through the IDT) */
-  mutable uint32_t cr[5] = {0x10, 0, 0, 0, 0}; // CR0 (ET: a 387), CR2 (a page fault sets it), CR3, CR4 (stored)
+  mutable uint32_t cr[5] = {0x10, 0, 0, 0, 0x600}; // CR0 (ET: a 387), CR2 (a page fault sets it), CR3, CR4 (OSFXSR and OSXMMEXCPT: SSE enabled)
   uint32_t dr[8] = {};
   uint32_t gdtBase = 0, gdtLimit = 0xffff, idtBase = 0, idtLimit = 0x3ff;
   // segment caches: in real mode a segment's base is its value * 16 (derived, so the BIOS/DOS code and the tests
@@ -205,7 +205,17 @@ private:
   void mmSync(int p);
   void mmWrote(int p);
   void mmxTouch();
-  uint64_t mmxShift(uint64_t v, uint64_t cnt, int bits, int kind);
+  bool simdUsable();
+  // SSE/SSE2 (sse.cpp)
+  bool sse(uint32_t op, int pfx);
+  bool sseUsable();
+  bool aligned16();
+  bool xmmRM(uint64_t *v, int n, bool align);
+  void xmmStore(const uint64_t *v, int n, bool align);
+  bool sseFlags(uint32_t f);
+  void sseAE();
+  void fxsave();
+  void fxrstor();
   void cpuid();
   void exec0f01();
   /** Divide error: a fault (286+): the return address is the dividing instruction itself. */
@@ -263,6 +273,10 @@ public:
   uint8_t pgOn = 0;          // paging (CR0.PG in protected mode)
   uint32_t lastCr0 = 0;
   mutable TlbE tlb[TLB_N] = {};
+  // SSE/SSE2 (sse.cpp): xmm0..xmm7 (xmm[n][0] is the low quadword) and MXCSR
+  uint64_t xmm[8][2] = {};
+  uint32_t mxcsr = 0x1f80;
+  uint8_t sseUsed = 0; // an SSE instruction ran since the reset (the debugger shows the xmm registers then)
 };
 
 } // namespace pa

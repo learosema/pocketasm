@@ -737,6 +737,32 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('debugger: an SSE section appears once the program used SSE (xmm0-xmm7 as floats, hex or doubles; MXCSR); changed registers are marked', async () => {
+    const page = await openApp(browser, server.url, { width: 1280, height: 800 });
+    await setSource(page, 'org 100h\n  nop\n  movups xmm0, [v]\n  divss xmm0, [t]\n  ret\nv dd 1.0, 2.0, 3.0, 4.0\nt dd 0.0\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await page.click('[data-view="debug"]');
+    const step = async (ip) => { await page.evaluate(() => window.__pocketasm.stepInto()); await page.waitForFunction((x) => window.__pocketasm.machine.cpu.ip === x, ip); };
+    await step(0x101);
+    assert.ok(await page.locator('#sse').isHidden(), 'no SSE section before the program uses it');
+    await step(0x106);
+    await page.waitForFunction(() => !document.querySelector('#sse').hidden);
+    assert.equal(await page.textContent('#sse .xr:first-child'), 'xmm01234', 'lane 0 first, as floats');
+    await step(0x10c);
+    await page.waitForFunction(() => /^xmm0inf/.test(document.querySelector('#sse .xr').textContent));
+    assert.match(await page.textContent('#sse'), /ZE1/, 'divide by zero flag');
+    assert.match(await page.textContent('#sse'), /round: nearest/);
+    assert.match(await page.textContent('#sse'), /all masked/);
+    assert.equal(await page.locator('#sse .xr.chg').count(), 1, 'xmm0 changed');
+    await page.click('#sse-h button[data-fmt=hex]');
+    assert.equal(await page.textContent('#sse .xr:first-child'), 'xmm07F800000400000004040000040800000');
+    await page.click('#sse-h button[data-fmt=pd]');
+    assert.equal(await page.locator('#sse .xr:first-child .lanes span').count(), 2, 'two doubles');
+    assert.equal(await page.getAttribute('#sse-h button[data-fmt=pd]', 'aria-pressed'), 'true');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('debugger in protected mode: a breakpoint in 32-bit code stops on its line; the Protected mode section shows CR0 and the descriptors', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     await setSource(page, ['org 100h', '        cli', '        lgdt [gdtr]', '        mov eax, cr0', '        or al, 1', '        mov cr0, eax',

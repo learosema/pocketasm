@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { disassembleToSource } from '../js/disasm-source.js';
 import { assemble } from '../js/asm.js';
 import { EXAMPLES } from '../js/examples.js';
+import { lines } from './instr_lines.mjs';
+import { SIMD_BY_MN } from '../js/simd.js';
 import { BUILTIN_SNIPPETS as SNIPPETS } from '../js/snippets.js';
 import { ok, snippetProgram } from './helpers.mjs';
 
@@ -91,5 +93,16 @@ count dw 7
       roundTrip(r.bytes); n++;
     }
     assert.ok(n > 20, `${n} snippets`);
+  });
+
+  it('round-trips every MMX/SSE/SSE2 form of the differential tests (as instructions, not db)', () => {
+    const simd = [...lines].filter((l) => SIMD_BY_MN.has(l.split(' ')[0]) && !/target/.test(l));
+    const r = assemble('org 100h\n' + simd.join('\n') + '\nret\n', { syntax: 'nasm' });
+    assert.equal(r.errors.length, 0);
+    const out = disassembleToSource(r.bytes, { org: 0x100 });
+    const text = typeof out === 'string' ? out : out.source ?? out.text;
+    const back = assemble(text, { syntax: 'nasm' });
+    assert.deepEqual([...back.bytes], [...r.bytes]);
+    assert.equal((text.match(/^\s*db /gm) || []).length, 0);
   });
 });

@@ -6,6 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MNEMONICS } from '../js/asm.js';
+import { CMP_PREDICATES } from '../js/simd.js';
 
 // [group, [[names..., description], ...]]; names not listed here end up under "Other"
 const GROUPS = [
@@ -89,8 +90,8 @@ const GROUPS = [
     [['feni', 'fneni', 'fdisi', 'fndisi', 'fsetpm'], '8087/287 instructions (do nothing on a 387)'],
   ]],
   ['MMX', [
-    [['movd', 'movq'], 'move 32 / 64 bits between MMX registers (mm0…mm7), memory and 32-bit registers'],
-    [['paddb', 'paddw', 'paddd', 'psubb', 'psubw', 'psubd'], 'add / subtract packed bytes, words, doublewords (wrapping)'],
+    [['movd', 'movq'], 'move 32 / 64 bits between MMX registers (mm0…mm7), xmm registers, memory and 32-bit registers'],
+    [['paddb', 'paddw', 'paddd', 'psubb', 'psubw', 'psubd'], 'add / subtract packed bytes, words, doublewords (wrapping); every packed integer instruction also works on xmm registers (SSE2)'],
     [['paddsb', 'paddsw', 'psubsb', 'psubsw', 'paddusb', 'paddusw', 'psubusb', 'psubusw'], 'the same with signed / unsigned saturation'],
     [['pmullw', 'pmulhw', 'pmaddwd'], 'multiply words: low / high halves, multiply and add pairs'],
     [['pcmpeqb', 'pcmpeqw', 'pcmpeqd', 'pcmpgtb', 'pcmpgtw', 'pcmpgtd'], 'compare: all ones where equal / greater (signed)'],
@@ -99,6 +100,38 @@ const GROUPS = [
     [['packsswb', 'packssdw', 'packuswb'], 'narrow two registers\' lanes into one, with saturation'],
     [['punpcklbw', 'punpcklwd', 'punpckldq', 'punpckhbw', 'punpckhwd', 'punpckhdq'], 'interleave the low / high halves of two registers'],
     [['emms'], 'end MMX code: free the FPU registers (before FPU code)'],
+    [['pavgb', 'pavgw', 'pminub', 'pmaxub', 'pminsw', 'pmaxsw', 'pmulhuw', 'psadbw'], 'average, minimum / maximum, unsigned multiply high, sum of absolute differences (SSE)'],
+    [['pshufw', 'pinsrw', 'pextrw', 'pmovmskb'], 'shuffle words by an immediate, insert / extract a word, the bytes\' sign bits into a register (SSE)'],
+    [['movntq', 'maskmovq'], 'store (bytes selected by a mask) bypassing the cache (SSE)'],
+    [['paddq', 'psubq', 'pmuludq'], 'add / subtract quadwords, multiply unsigned doublewords to a quadword (SSE2)'],
+  ]],
+  ['SSE (single precision)', [
+    [['movaps', 'movups', 'movss'], 'move 128 bits (`movaps`: memory aligned to 16 bytes) or one float between xmm0…xmm7 and memory'],
+    [['movlps', 'movhps', 'movhlps', 'movlhps'], 'move the low / high 64 bits'],
+    [['addps', 'subps', 'mulps', 'divps', 'addss', 'subss', 'mulss', 'divss'], 'arithmetic on four floats (ps) or the lowest one (ss)'],
+    [['sqrtps', 'sqrtss', 'rcpps', 'rcpss', 'rsqrtps', 'rsqrtss'], 'square root, reciprocal, reciprocal square root (`rcp`/`rsqrt`: exact here; a real CPU gives 12 bits)'],
+    [['minps', 'maxps', 'minss', 'maxss'], 'minimum / maximum (a NaN or two zeros: the second operand)'],
+    [['andps', 'andnps', 'orps', 'xorps'], 'bitwise logic on 128 bits'],
+    [['cmpps', 'cmpss'], 'compare with a predicate 0-7 (eq, lt, le, unord, neq, nlt, nle, ord): all ones where true; also as `cmpeqps`, `cmpltss` …'],
+    [['comiss', 'ucomiss'], 'compare the lowest floats into ZF, PF, CF (`comiss` signals on a quiet NaN too)'],
+    [['shufps', 'unpcklps', 'unpckhps'], 'pick lanes by an immediate, interleave the low / high halves'],
+    [['movmskps'], 'the four sign bits into a 32-bit register'],
+    [['cvtsi2ss', 'cvtss2si', 'cvttss2si', 'cvtpi2ps', 'cvtps2pi', 'cvttps2pi'], 'convert between floats and integers (32-bit register, MMX register); `cvtt`: truncate'],
+    [['ldmxcsr', 'stmxcsr'], 'load / store MXCSR: exception flags and masks, rounding, DAZ, FTZ'],
+    [['fxsave', 'fxrstor'], 'the FPU, MMX and SSE state (512 bytes aligned to 16)'],
+    [['movntps', 'prefetchnta', 'prefetcht0', 'prefetcht1', 'prefetcht2', 'sfence'], 'cache hints and ordering (store, do nothing here)'],
+  ]],
+  ['SSE2 (double precision, integers in xmm)', [
+    [['movapd', 'movupd', 'movsd', 'movlpd', 'movhpd'], 'move two doubles / one double (`movsd` with operands; without: the string instruction)'],
+    [['addpd', 'subpd', 'mulpd', 'divpd', 'sqrtpd', 'minpd', 'maxpd', 'addsd', 'subsd', 'mulsd', 'divsd', 'sqrtsd', 'minsd', 'maxsd'], 'arithmetic on two doubles (pd) or the lowest one (sd)'],
+    [['andpd', 'andnpd', 'orpd', 'xorpd', 'shufpd', 'unpcklpd', 'unpckhpd', 'movmskpd'], 'logic, lanes and sign bits as for single precision'],
+    [['cmppd', 'cmpsd', 'comisd', 'ucomisd'], 'compares as for single precision (also `cmpeqpd`, `cmpltsd` …)'],
+    [['ps', 'pd', 'ss', 'sd'].flatMap((k) => CMP_PREDICATES.map((c) => 'cmp' + c + k)), 'the compares with the predicate in the name (NASM\'s and FASM\'s names): `cmpltps xmm0, xmm1` = `cmpps xmm0, xmm1, 1`'],
+    [['cvtsi2sd', 'cvtsd2si', 'cvttsd2si', 'cvtpi2pd', 'cvtpd2pi', 'cvttpd2pi', 'cvtdq2pd', 'cvtpd2dq', 'cvttpd2dq', 'cvtdq2ps', 'cvtps2dq', 'cvttps2dq'], 'convert between doubles / floats and integers'],
+    [['cvtps2pd', 'cvtpd2ps', 'cvtss2sd', 'cvtsd2ss'], 'convert between floats and doubles'],
+    [['movdqa', 'movdqu', 'movq2dq', 'movdq2q'], 'move 128 bits of integers; between xmm and MMX registers'],
+    [['pshufd', 'pshufhw', 'pshuflw', 'punpcklqdq', 'punpckhqdq', 'pslldq', 'psrldq'], 'shuffle doublewords / the high or low words, interleave quadwords, shift the whole register by bytes'],
+    [['movntdq', 'movntpd', 'movnti', 'maskmovdqu', 'clflush', 'lfence', 'mfence'], 'stores bypassing the cache, cache flush, ordering (do nothing special here)'],
   ]],
   ['System (protected mode)', [
     [['lgdt', 'lidt', 'sgdt', 'sidt'], 'load / store the GDT and IDT registers (limit word, base dword)'],
@@ -112,11 +145,12 @@ const GROUPS = [
   ]],
   ['Other', [
     [['nop'], 'no operation'],
+    [['pause'], 'a hint in spin loops (does nothing)'],
     [['hlt'], 'halt until the next interrupt'],
     [['wait', 'fwait'], 'wait for the FPU (does nothing: it is always done)'],
     [['lock'], 'lock prefix (accepted, no effect)'],
     [['rdtsc'], 'edx:eax = instruction counter (Pentium)'],
-    [['cpuid'], 'CPU identification: vendor "PocketASMx86", a Pentium MMX (family 5) with FPU, TSC, CX8, CMOV, MMX'],
+    [['cpuid'], 'CPU identification: vendor "PocketASMx86", a Pentium M (family 6) with FPU, TSC, CX8, CMOV, CLFSH, MMX, FXSR, SSE, SSE2'],
     [['xadd', 'cmpxchg'], 'exchange and add / compare with the accumulator and exchange (486)'],
     [['cmpxchg8b'], 'compare edx:eax with a qword and exchange with ecx:ebx (Pentium)'],
     [['ud2'], 'invalid opcode (the CPU stops with an error)'],
@@ -140,7 +174,7 @@ let md = `# Instructions
 
 The assembler and the CPU support the 8086/80186 instruction set, the 386 registers and these additions:
 ${[...MNEMONICS].length} mnemonics in all. Operand sizes: 8 and 16 bit, 32 bit with the \`eax\`… registers (the assembler adds the
-\`66h\`/\`67h\` prefixes), the x87 FPU (387, with the Pentium Pro's \`fcomi\`/\`fcmov\`) and MMX. \`mov\` also moves to and from \`cr0\` \`cr2\` \`cr3\` \`cr4\` and \`dr0\`…\`dr7\`. Protected mode: see [the machine](machine.md#protected-mode).
+\`66h\`/\`67h\` prefixes), the x87 FPU (387, with the Pentium Pro's \`fcomi\`/\`fcmov\`), MMX, SSE and SSE2 (\`xmm0\`…\`xmm7\`; 16-byte memory operands are \`oword\`, or \`dqword\` like FASM). \`mov\` also moves to and from \`cr0\` \`cr2\` \`cr3\` \`cr4\` and \`dr0\`…\`dr7\`. Protected mode: see [the machine](machine.md#protected-mode).
 
 `;
 for (const [group, rows] of GROUPS) {

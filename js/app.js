@@ -1007,6 +1007,44 @@ function renderFpu() {
     + `<div class="fsw">${flag('IE', 0)}${flag('ZE', 2)}${flag('OE', 3)}${flag('UE', 4)}${flag('PE', 5)}${flag('SF', 6)}<span class="val">sw ${hex(sw, 4)}</span></div>`
     + `<div class="fsw"><span class="val">round: ${round}</span><span class="val">cw ${hex(f.cw, 4)}</span></div>`;
 }
+/** The SSE section of the debugger: shown once the program has used SSE. Lanes as hex, floats (ps) or doubles (pd). */
+let prevSse = null, sseFmt = 'ps';
+try { sseFmt = localStorage.getItem('pocketasm.sseFmt') || 'ps'; } catch { /* (no storage: the default) */ }
+const sseNum = (v, digits) => (Number.isNaN(v) ? 'nan' : v === Infinity ? 'inf' : v === -Infinity ? '-inf' : Object.is(v, -0) ? '-0' : String(Number(v.toPrecision(digits))));
+function sseLanes(q, fmt) {
+  const dv = new DataView(new ArrayBuffer(16));
+  q.forEach((d, i) => dv.setUint32(4 * i, d, true));
+  if (fmt === 'hex') return q.map((d) => hex(d >>> 0, 8));
+  if (fmt === 'pd') return [0, 8].map((o) => sseNum(dv.getFloat64(o, true), 15));
+  return [0, 4, 8, 12].map((o) => sseNum(dv.getFloat32(o, true), 7));
+}
+function renderSse() {
+  const x = machine.sse, show = !!(x?.used && loaded);
+  $('sse').hidden = $('sse-h').hidden = !show;
+  if (!show) { prevSse = null; return; }
+  for (const b of $('sse-h').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.fmt === sseFmt));
+  const rows = x.xmm.map((q, i) => {
+    const key = q.join(','), chg = prevSse && prevSse[i] !== key;
+    const title = `xmm${i}, lane 0 first: ${sseLanes(q, 'hex').join(' ')} · ${sseLanes(q, 'ps').join(', ')} · ${sseLanes(q, 'pd').join(', ')}`;
+    return `<div class="xr${chg ? ' chg' : ''}" title="${esc(title)}"><b>xmm${i}</b><span class="lanes${sseFmt === 'pd' ? ' l2' : ''}">${sseLanes(q, sseFmt).map((t) => `<span>${esc(t)}</span>`).join('')}</span></div>`;
+  });
+  prevSse = x.xmm.map((q) => q.join(','));
+  const mx = x.mxcsr, bit = (b) => (mx >> b) & 1;
+  const flag = (n, b) => `<span class="${bit(b) ? 'on' : ''}">${n}${bit(b)}</span>`;
+  const masked = ['IM', 'DM', 'ZM', 'OM', 'UM', 'PM'].filter((n, k) => !bit(7 + k));
+  $('sse').innerHTML = rows.join('')
+    + `<div class="fsw">${flag('IE', 0)}${flag('DE', 1)}${flag('ZE', 2)}${flag('OE', 3)}${flag('UE', 4)}${flag('PE', 5)}<span class="val">mxcsr ${hex(mx, 8)}</span></div>`
+    + `<div class="fsw"><span class="val">round: ${['nearest', 'down', 'up', 'zero'][(mx >> 13) & 3]}</span>${flag('DAZ ', 6)}${flag('FTZ ', 15)}<span class="val">${masked.length ? 'unmasked: ' + masked.map((n) => n[0] + 'E').join(' ') : 'all masked'}</span></div>`;
+}
+$('sse-h').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-fmt]');
+  if (!b) return;
+  sseFmt = b.dataset.fmt;
+  try { localStorage.setItem('pocketasm.sseFmt', sseFmt); } catch { /* (not remembered) */ }
+  prevSse = null;
+  renderSse();
+});
+
 /** A double as the FPU's 80-bit format, in hex (sign+exponent, then the 64-bit mantissa). */
 function f80Hex(v) {
   const d = new DataView(new ArrayBuffer(8)); d.setFloat64(0, v);
@@ -1830,6 +1868,7 @@ function updateDebug(force = false, reveal = false) {
   prevRegs = cur;
   renderPm();
   renderFpu();
+  renderSse();
 
   if (!stmt && loaded && !running && !machine.exited) renderDisasmSrcPane(); else renderSourcePane(file, line);
 

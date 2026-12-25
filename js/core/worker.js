@@ -94,7 +94,7 @@ function snapshot() {
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
-      mouse: m.mouse, fpu: m.fpu, pm: m.pm,
+      mouse: m.mouse, fpu: m.fpu, sse: m.sse, pm: m.pm,
     },
   }, [buf]);
   lastSnap = performance.now();

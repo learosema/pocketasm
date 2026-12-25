@@ -1,5 +1,6 @@
-// The instruction lines of the NASM differential tests (assembler vs nasm, disassembler vs ndisasm): ~13,800 variants
-// of the 16-bit instruction set. `target` is a label (target equ 0x234).
+// The instruction lines of the NASM differential tests (assembler vs nasm, disassembler vs ndisasm): ~19,800 variants
+// of the instruction set (run in 16- and 32-bit code). `target` is a label (target equ 0x234).
+import { SIMD } from '../js/simd.js';
 const r8 = ['al','cl','dl','bl','ah','ch','dh','bh'];
 const r16 = ['ax','cx','dx','bx','sp','bp','si','di'];
 const r32 = ['eax','ecx','edx','ebx','esp','ebp','esi','edi'];
@@ -111,3 +112,35 @@ for (const m of ['[bx]', '[si+4]', '[1234h]', '[eax]', 'cx']) { add(`lar ax, ${m
 add('smsw eax'); add('clts'); add('invd'); add('wbinvd');
 for (const c of ['cr0', 'cr2', 'cr3', 'cr4', 'dr0', 'dr3', 'dr6', 'dr7']) for (const r of ['eax', 'ebx', 'edi']) { add(`mov ${r}, ${c}`); add(`mov ${c}, ${r}`); }
 add('jmp dword 8:12345678h'); add('jmp word 8:1234h'); add('call dword 10h:1000h');
+// MMX, SSE, SSE2 (round 7): every form of every entry of the table in js/simd.js
+{
+  const simdMems = ['[bx]', '[bp+si+5]', '[di+300]', '[1234h]', '[es:di]', '[eax]', '[ebx+ecx*4+10]', '[esp+8]', '[gs:ecx]'];
+  const SZ = { 2: 'word ', 4: 'dword ', 8: 'qword ', 16: 'oword ' };
+  const pick = (l, e, k) => {
+    switch (l) {
+      case 'V': return ['xmm1', 'xmm6'];
+      case 'U': return ['xmm2', 'xmm7'];
+      case 'P': return ['mm1', 'mm6'];
+      case 'N': return ['mm2', 'mm7'];
+      case 'G': return ['eax', 'edi'];
+      case 'I': return e.op === 0xc2 ? ['0', '5', '7', '8'] : ['0', '3', '1bh', '255'];
+      case 'W': return ['xmm3', ...simdMems];
+      case 'Q': return ['mm3', ...simdMems];
+      case 'E': return [e.msz === 2 ? 'dx' : 'ecx', 'esi', ...simdMems];
+      case 'M': return simdMems;
+    }
+    return [];
+  };
+  for (const e of SIMD) {
+    if (e.f === 'Z') { add(e.mn); continue; }
+    const ls = e.f.split(',');
+    const lists = ls.map((l, k) => pick(l, e, k));
+    // each choice of the r/m operand with the first of the others, and the second of each other operand once
+    const rmAt = ls.findIndex((l) => 'WQEMUN'.includes(l));
+    for (const x of lists[rmAt]) add(`${e.mn} ${ls.map((l, k) => (k === rmAt ? x : lists[k][0])).join(', ')}`);
+    for (let k = 0; k < ls.length; k++) for (const y of lists[k].slice(1, k === rmAt ? 2 : 4)) add(`${e.mn} ${ls.map((l, j) => (j === k ? y : j === rmAt ? lists[j][0] : lists[j][0])).join(', ')}`);
+    // an explicit size on the memory operand
+    if (e.msz && rmAt >= 0 && ls[rmAt] !== 'U' && ls[rmAt] !== 'N') add(`${e.mn} ${ls.map((l, k) => (k === rmAt ? SZ[e.msz] + '[bx+di]' : lists[k][0])).join(', ')}`);
+  }
+}
+add('movsd'); add('cmpsd'); add('rep movsd'); add('pause');
