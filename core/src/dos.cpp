@@ -156,7 +156,7 @@ void Machine::freeOwnedBy(uint32_t psp) {
  * fromGuest: called from INT 21h/4Bh, so the CPU is in the INT 21h stub: the parent is saved and continues when the
  * program ends. Otherwise the program becomes the main program (loadSeg/loadBase). Returns 0 or a DOS error code.
  */
-uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest) {
+uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest, bool loadOnly) {
   if (fromGuest && execDepth >= MAX_EXEC) return 4;
   auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
   uint32_t image = len, hdr = 0, minPara = 0, maxPara = 0xffff, nrel = 0, relAt = 0;
@@ -244,6 +244,16 @@ uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_
     // INT 22h: where the parent continues (as DOS sets it)
     wr16(p + 0x0a, rd16(f)); wr16(p + 0x0c, rd16(f + 2));
   }
+  if (fromGuest && loadOnly) {
+    // INT 21h/4B01h (load, don't run: for debuggers): the parent goes on; the loaded program's PSP is the current one,
+    // its registers go into the parameter block (SS:SP with the initial AX on the stack). When it ends (after the
+    // debugger jumped into it), the parent continues after this INT 21h, as with 4B00h.
+    sp = (sp - 2) & 0xffff;
+    wr16((ss << 4) + sp, 0);
+    loadedRegs[0] = ss; loadedRegs[1] = sp; loadedRegs[2] = cs; loadedRegs[3] = ip;
+    curPsp = psp;
+    return 0;
+  }
   for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(psp);
   cpu.s[CS] = uint16_t(cs); cpu.s[SS] = uint16_t(ss);
   if (fromGuest) {
@@ -317,7 +327,7 @@ void Machine::endProgram(uint32_t code, bool resident, uint32_t keep, const char
   const uint32_t f = (uint32_t(cpu.s[SS]) << 4) + cpu.sp();
   for (int i = 0; i < 6; i++) mem[(f + i) & 0xfffff] = e.frame[i];
   cpu.setStackedFlags(CF, 0); // EXEC succeeded
-  host_dos(EV_CHILD_END);
+  host_dos(EV_CHILD_END | (resident ? 1 : 0)); // (a resident program keeps its files open)
 }
 
 /* ------------------------------------------------------------ INT 21h */

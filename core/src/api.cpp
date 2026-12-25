@@ -29,6 +29,9 @@ static uint8_t tailBuf[128];
 EXPORT(pa_tail_buf) uint8_t *pa_tail_buf() { return tailBuf; }
 EXPORT(pa_exec_top) int pa_exec_top(uint32_t len, int exe) { return len <= sizeof loadBuf ? int(M.startProgram(loadBuf, len, exe != 0, 0, nullptr, false)) : 8; }
 EXPORT(pa_exec) int pa_exec(uint32_t len, int exe, uint32_t envSeg) { return len <= sizeof loadBuf ? int(M.startProgram(loadBuf, len, exe != 0, envSeg, tailBuf, true)) : 8; }
+/** INT 21h/4B01h: load without running; then pa_loaded_regs() has SS, SP, CS, IP. */
+EXPORT(pa_exec_load) int pa_exec_load(uint32_t len, int exe, uint32_t envSeg) { return len <= sizeof loadBuf ? int(M.startProgram(loadBuf, len, exe != 0, envSeg, tailBuf, true, true)) : 8; }
+EXPORT(pa_loaded_regs) uint32_t *pa_loaded_regs() { return M.loadedRegs; }
 EXPORT(pa_load_overlay) int pa_load_overlay(uint32_t len, int exe, uint32_t seg, uint32_t reloc) { return len <= sizeof loadBuf ? int(M.loadOverlay(loadBuf, len, exe != 0, seg, reloc)) : 8; }
 EXPORT(pa_get_psp) uint32_t pa_get_psp() { return M.curPsp; }
 /** XMS and EMS sizes in KB (0 = no driver), from the next reset/load on. */

@@ -69,6 +69,7 @@ export class DosFs {
     this.handles = [dev('CON'), dev('CON'), dev('CON'), dev('AUX'), dev('PRN')];
     this.dta = { seg: pspSeg, off: 0x80 };
     this.dtaStack = []; // the parents' DTAs while a program started with EXEC runs
+    this.handleStack = []; // the parents' handle tables meanwhile (each program has its own, like the PSP's job file table)
     this.searches = new Map();
     this.searchId = 0;
     this.drive = 'C';
@@ -78,13 +79,14 @@ export class DosFs {
   /** The program's DOS state (handles, DTA, searches, current directories) as plain data, for a saved state. */
   saveState() {
     const entries = [], index = new Map();
-    const handles = Array.from({ length: MAX_HANDLES }, (_, h) => {
-      const e = this.handles[h];
+    const table = (t) => Array.from({ length: MAX_HANDLES }, (_, h) => {
+      const e = t[h];
       if (!e) return -1;
       if (!index.has(e)) { index.set(e, entries.length); const { drive, ...rest } = e; entries.push(rest); }
       return index.get(e);
     });
-    return { handles, entries, dta: { ...this.dta }, dtaStack: this.dtaStack.map((d) => ({ ...d })), searches: [...this.searches],
+    const handles = table(this.handles), handleStack = this.handleStack.map(table);
+    return { handles, handleStack, entries, dta: { ...this.dta }, dtaStack: this.dtaStack.map((d) => ({ ...d })), searches: [...this.searches],
       searchId: this.searchId, drive: this.drive, cwd: { ...this.cwd }, emsDevice: this.emsDevice };
   }
 
@@ -92,6 +94,7 @@ export class DosFs {
   loadState(s) {
     const entries = s.entries.map((e) => (e.dev ? { ...e } : this.drives[e.letter] ? { ...e, drive: this.drives[e.letter] } : null));
     this.handles = s.handles.map((i) => (i < 0 ? null : entries[i]));
+    this.handleStack = (s.handleStack || []).map((t) => t.map((i) => (i < 0 ? null : entries[i])));
     this.dta = { ...s.dta };
     this.dtaStack = s.dtaStack.map((d) => ({ ...d }));
     this.searches = new Map(s.searches);
@@ -208,7 +211,7 @@ export class DosFs {
         drive.dirs.delete(path); this.changed(letter, path); return ok();
       }
       case 0x3c: case 0x5b: return this.create(str(DS, dx), cx, ah === 0x5b, ok, fail);
-      case 0x3d: return this.open(str(DS, dx), al & 7, ok, fail);
+      case 0x3d: return this.open(str(DS, dx), al & 7, ok, fail, !!(al & 0x80));
       case 0x6c: { // extended open/create
         const name = str(DS, reg16(6)), action = dx;
         const p = this.resolve(name);
@@ -216,7 +219,7 @@ export class DosFs {
         if (p.device || exists) {
           if ((action & 0x0f) === 0) return fail(ERR.EXISTS);
           if ((action & 0x0f) === 2 && !p.device) { const res = this.create(name, cx, false, ok, fail); set16(1, 3); return res; }
-          const res = this.open(name, bx & 7, ok, fail); set16(1, 1); return res;
+          const res = this.open(name, bx & 7, ok, fail, !!(bx & 0x80)); set16(1, 1); return res;
         }
         if ((action & 0xf0) === 0) return fail(ERR.NOT_FOUND);
         const res = this.create(name, cx, false, ok, fail); set16(1, 2); return res;
@@ -358,8 +361,8 @@ export class DosFs {
         }
         return fail(ERR.FUNCTION);
       }
-      case 0x4b: { // EXEC: AL=00h load and run a program (it returns here when it ends), AL=03h load an overlay
-        if (al !== 0 && al !== 3) return fail(ERR.FUNCTION);
+      case 0x4b: { // EXEC: AL=00h load and run a program (it returns here when it ends), 01h load it (debuggers), 03h load an overlay
+        if (al > 1 && al !== 3) return fail(ERR.FUNCTION);
         const p = this.resolve(str(DS, dx));
         if (p.error) return fail(p.error);
         const f = !p.device && p.drive.files.get(p.path);
@@ -374,16 +377,32 @@ export class DosFs {
         tail[0] = n;
         for (let i = 0; i < n; i++) tail[1 + i] = rd(tailSeg, tailOff + 1 + i);
         tail[1 + n] = 13;
-        const e = m.x.pa_exec(f.data.length, exe ? 1 : 0, word(ES, bx));
+        const e = al === 1 ? m.x.pa_exec_load(f.data.length, exe ? 1 : 0, word(ES, bx)) : m.x.pa_exec(f.data.length, exe ? 1 : 0, word(ES, bx));
         if (e) return fail(e);
-        // the program runs now (the registers are its own): its path, its DTA
+        // the program runs now (4B00h: the registers are its own; 4B01h: its PSP is the current one): its path, its
+        // DTA, its own handle table (the parent's files, except those opened as private: bit 7 of the open mode)
         const psp = m.x.pa_get_psp();
         m.setProgramPath(`${p.letter}:\\${p.path}`, psp);
         this.dtaStack.push(this.dta);
         this.dta = { seg: psp, off: 0x80 };
+        this.handleStack.push(this.handles);
+        this.handles = this.handles.map((h) => (h && !h.priv ? (h.refs++, h) : null));
+        if (al === 1) {
+          // the parameter block gets the program's SS:SP (0Eh) and CS:IP (12h)
+          const v = new Uint32Array(m.x.memory.buffer, m.x.pa_loaded_regs(), 4);
+          const w16 = (o, x) => { wr(ES, bx + o, x & 0xff); wr(ES, bx + o + 1, (x >> 8) & 0xff); };
+          w16(0x0e, v[1]); w16(0x10, v[0]); w16(0x12, v[3]); w16(0x14, v[2]);
+          return ok();
+        }
         return 1;
       }
-      case CHILD_END: this.dta = this.dtaStack.pop() ?? this.dta; return 1; // (from the core) back in the parent
+      case CHILD_END: case CHILD_END | 1: { // (from the core) back in the parent; | 1: the program stayed resident
+        this.dta = this.dtaStack.pop() ?? this.dta;
+        const child = this.handles;
+        this.handles = this.handleStack.pop() ?? this.handles;
+        if (ah === CHILD_END) for (const h of child) if (h) h.refs--; // its files close (the parent's copies stay open)
+        return 1;
+      }
       default: return 0;
     }
   }
@@ -405,17 +424,20 @@ export class DosFs {
     return ok(h);
   }
 
-  open(name, mode, ok, fail) {
+  /** Opens a file (or device). priv: bit 7 of the open mode, a program started with EXEC doesn't get this handle. */
+  open(name, mode, ok, fail, priv = false) {
     if (mode > 2) return fail(0x0c); // invalid access mode
     const p = this.resolve(name);
-    if (p.device) { const h = this.allocHandle({ dev: p.device, refs: 1 }); return h < 0 ? fail(ERR.TOO_MANY) : ok(h); }
+    if (p.device) { const h = this.allocHandle({ dev: p.device, refs: 1, ...(priv ? { priv } : {}) }); return h < 0 ? fail(ERR.TOO_MANY) : ok(h); }
     if (p.error) return fail(p.error);
     const { drive, path, letter } = p;
     if (drive.dirs.has(path)) return fail(ERR.DENIED);
     const f = drive.files.get(path);
     if (!f) return fail(drive.dirs.has(drive.parent(path)) ? ERR.NOT_FOUND : ERR.PATH);
     if (mode !== 0 && (f.attr & ATTR.READONLY)) return fail(ERR.DENIED);
-    const h = this.allocHandle(this.openFile(letter, drive, path, mode));
+    const e = this.openFile(letter, drive, path, mode);
+    if (priv) e.priv = true;
+    const h = this.allocHandle(e);
     return h < 0 ? fail(ERR.TOO_MANY) : ok(h);
   }
 
