@@ -65,6 +65,25 @@ code instead (and **Step** goes into it as usual). Click a line for a breakpoint
 The disassembly uses NASM syntax, the way `ndisasm` writes it (`mov ax,[bx+si+0x5]`, jumps with their target address).
 Bytes that aren't an instruction show as `db`.
 
+### Source for an executable
+
+An executable and a source file with the same name in the same folder belong together (*HELLO.COM* and *HELLO.ASM*,
+also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they relate:
+
+- **No source:** **Create HELLO.ASM from it** disassembles the file into source that assembles back to exactly the same
+  bytes (checked before it's written). Code PocketASM can follow from the entry point becomes instructions, with labels
+  for jump targets (`loc_0123`) and for data the code points at (`dat_0456`); everything else stays `db` (data, or code
+  reached in ways it can't see, like jump tables). An instruction that assembles to other bytes than the file has (the
+  same instruction can often be encoded in two ways) is written as `db` with the instruction in a comment. In a FASM
+  project the file is called *HELLO.nasm*, as the disassembly is NASM syntax. `.EXE` files can't be turned into source yet.
+- **Builds exactly this file:** the source and the executable match; **Open HELLO.ASM** opens it.
+- **Doesn't build it:** how many bytes differ and where the first one is. **Build HELLO.COM from the source** writes the
+  assembled source over the executable; **Run HELLO.COM as it is** runs the file (it becomes the main file);
+  **Disassemble again** replaces the source with a new disassembly (after asking); **Show the differences** lists the
+  addresses, the file's and the source's bytes and the source line that made them.
+
+The same bar appears above the source's editor while it doesn't build its executable.
+
 ## Speed and Slow-mo
 
 The speed list changes how fast the emulated CPU runs; *Slow-mo* runs the whole machine 20 times slower (including the

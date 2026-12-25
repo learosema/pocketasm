@@ -861,6 +861,42 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('an executable and its source: create the source from it (same bytes), see that it matches; a changed source differs, with options', async () => {
+    const page = await openApp(browser, server.url);
+    const bytes = [...assemble("org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  ret\nmsg db 'Hi!$'\n", { syntax: 'nasm' }).bytes];
+    await app(page, `(p) => { p.project.write('HELLO.COM', new Uint8Array(${JSON.stringify(bytes)})); p.explorer.render(); p.openFile('HELLO.COM'); }`);
+    await page.waitForSelector('#pairbar:not([hidden])');
+    assert.match(await page.textContent('#pairbar'), /No source for HELLO\.COM/);
+    await page.click('#pairbar [data-pair=create]');
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'HELLO.ASM');
+    assert.match(await page.textContent('#status'), /assembles to exactly HELLO\.COM/);
+    assert.match(await app(page, (p) => p.editor.value), /mov {5}dx, dat_\w+/);
+    assert.ok(await page.locator('#pairbar').isHidden(), 'no bar above a matching source');
+    // back to the executable: it matches
+    await app(page, (p) => p.openFile('HELLO.COM'));
+    await page.waitForFunction(() => /builds exactly this file/.test(document.getElementById('pairbar').textContent));
+    // change the source: the bar above it says it differs, and lists the differences
+    await app(page, (p) => p.openFile('HELLO.ASM'));
+    await setSource(page, (await app(page, (p) => p.editor.value)).replace('Hi!', 'Ho!'));
+    await page.waitForFunction(() => /doesn’t build HELLO\.COM: 1 byte differs/.test(document.getElementById('pairbar').textContent));
+    await page.click('#pairbar [data-pair=diffs]');
+    assert.equal(await page.locator('#pairbar .pairdiffs tbody tr').count(), 1);
+    assert.match(await page.textContent('#pairbar .pairdiffs'), /0109h\s*69\s*6F/i);
+    // build the executable from the source: now they match
+    await page.click('#pairbar [data-pair=build]');
+    await page.waitForFunction(() => document.getElementById('pairbar').hidden);
+    assert.equal(await app(page, (p) => p.project.read('HELLO.COM')[9]), 0x6f, 'HELLO.COM rebuilt');
+    // disassemble again: asks first, then replaces the source
+    await setSource(page, (await app(page, (p) => p.editor.value)).replace('Ho!', 'Hu!'));
+    await page.waitForSelector('#pairbar:not([hidden])');
+    await page.click('#pairbar [data-pair=replace]');
+    await page.click('#pairbar [data-pair=replace-yes]');
+    await page.waitForFunction(() => /'Ho!\$'/.test(window.__pocketasm.editor.value));
+    assert.ok(await page.locator('#pairbar').isHidden());
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   describe('phone without the File System Access API', () => {
     let page, dir;
     before(async () => {

@@ -243,7 +243,7 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 #disasmview .ad, #disasmview .hx { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
 #disasmview .hint { padding: 8px 12px; color: var(--dim); white-space: normal; }
 /* a disassembly tab (round 6): every screen size; the note line on top says what is shown */
-#codemain[data-pane=disasm] > :not(#disasmview):not(.bar) { display: none !important; }
+#codemain[data-pane=disasm] > :not(#disasmview):not(.bar):not(#pairbar) { display: none !important; }
 #codemain[data-pane=disasm] > #disasmview { display: flex; }
 #disasmview .dnote { position: sticky; top: -4px; z-index: 1; flex: none; display: flex; align-items: center; gap: 8px; margin: -4px 0 4px;
   padding: 6px 12px; background: var(--bg3); border-bottom: 1px solid var(--line); color: var(--dim); font: 12.5px/1.4 system-ui, sans-serif; white-space: normal; }
@@ -442,3 +442,15 @@ dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, ca
 .states-list .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .states-list .note { grid-column: 2; color: var(--err, #c33); font-size: 13px; }
 .states-list .thumb.empty { background: transparent; border: 1px dashed var(--bg3); }
+
+/* the bar above an executable (or its source): does the source build it? */
+.pairbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 10px; font-size: 13px; border-bottom: 1px solid var(--bg3); background: var(--bg2); }
+.pairbar.ok { border-left: 3px solid var(--ok); }
+.pairbar.warn { border-left: 3px solid var(--warn); }
+.pairbar button { font-size: 13px; }
+.pairdiffs { flex-basis: 100%; max-height: 220px; overflow: auto; }
+.pairdiffs table { border-collapse: collapse; font-family: var(--mono, monospace); font-size: 12px; }
+.pairdiffs th, .pairdiffs td { padding: 2px 10px 2px 0; text-align: left; }
+.pairbar .msg { flex: 1 1 24em; min-width: 0; }
+.pairbar .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.pairbar button.link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; min-height: 0; font: inherit; }
