@@ -34,13 +34,13 @@ double CPU::fget(int i) {
   if (fempty(i)) { fsw = uint16_t((fsw | IE | SF_) & ~C1); return indefinite(); }
   return fst[fphys(i)];
 }
-void CPU::fput(int i, double v) { const int p = fphys(i); fst[p] = v; fsetTag(p, tagOf(v)); }
+void CPU::fput(int i, double v) { const int p = fphys(i); fst[p] = v; mmRaw[p] = 0; fsetTag(p, tagOf(v)); }
 /** Pushes v; if ST(7) wasn't empty, a stack overflow (IE, SF, C1 = 1) pushes the indefinite value instead. */
 void CPU::fpush(double v) {
   const int t = (ftop() - 1) & 7;
   if (((ftw >> (t * 2)) & 3) != 3) { fsw |= IE | SF_ | C1; v = indefinite(); }
   fsetTop(t);
-  fst[t] = v; fsetTag(t, tagOf(v));
+  fst[t] = v; mmRaw[t] = 0; fsetTag(t, tagOf(v));
 }
 void CPU::fpop() { fsetTag(ftop(), 3); fsetTop(ftop() + 1); }
 
@@ -218,8 +218,14 @@ void CPU::fpu(uint32_t op, int osz) {
           case 0: { const double v = double(int32_t(rd(eaSeg, eaOff))); fpush(v); return; }
           case 1: { const double v = fget(0); const uint16_t c = fcw; fcw |= 0xc00; fistore(4, v); fcw = c; fpop(); return; } // fisttp
           case 2: case 3: fistore(4, fget(0)); if (n == 3) fpop(); return;
-          case 5: { const double v = rdReal(10); fpush(v); return; }
-          case 7: wrReal(10, fget(0)); fpop(); return;
+          case 5: { // fld tword: kept exactly as well
+            const uint64_t m = rq(eaSeg, eaOff); const uint16_t se = uint16_t(rw(eaSeg, eaOff + 8));
+            const bool full = ((ftw >> (((ftop() - 1) & 7) * 2)) & 3) != 3; // a stack overflow pushes the indefinite value
+            fpush(rdReal(10));
+            if (!full) { const int p = fphys(0); mm[p] = m; mmE[p] = se; mmRaw[p] = 1; }
+            return;
+          }
+          case 7: { const int p = fphys(0); if (mmRaw[p] && !fempty(0)) { wq(eaSeg, eaOff, mm[p]); ww(eaSeg, eaOff + 8, mmE[p]); } else wrReal(10, fget(0)); fpop(); return; }
         }
         break;
       case 0xdd:
@@ -232,7 +238,8 @@ void CPU::fpu(uint32_t op, int osz) {
             for (int i = 0; i < 8; i++) {
               const uint32_t a = at + 10 * i;
               const int p = fphys(i);
-              fst[p] = f80ToDouble(rq(eaSeg, a), uint16_t(rw(eaSeg, a + 8)));
+              mm[p] = rq(eaSeg, a); mmE[p] = uint16_t(rw(eaSeg, a + 8)); mmRaw[p] = 1; // exactly (an MMX value too)
+              fst[p] = f80ToDouble(mm[p], mmE[p]);
               if (((ftw >> (p * 2)) & 3) != 3) fsetTag(p, tagOf(fst[p]));
             }
             return;
@@ -242,7 +249,8 @@ void CPU::fpu(uint32_t op, int osz) {
             const uint32_t off0 = eaOff;
             for (int i = 0; i < 8; i++) {
               uint64_t m; uint16_t se;
-              doubleToF80(fst[fphys(i)], m, se);
+              const int p = fphys(i);
+              if (mmRaw[p]) { m = mm[p]; se = mmE[p]; } else doubleToF80(fst[p], m, se);
               eaOff = at + 10 * i;
               wq(eaSeg, eaOff, m); ww(eaSeg, eaOff + 8, se);
             }

@@ -34,7 +34,12 @@ public:
   uint32_t fip = 0, fdp = 0;
   uint32_t ipStart = 0; // the current instruction's IP (its first prefix)
   uint8_t fpuUsed = 0;
-  uint64_t mm[8] = {};  // MMX registers (mmx.cpp)  // an FPU instruction ran since the reset (the debugger shows the FPU then)
+  // MMX registers (mmx.cpp) share the FPU's: mm[p] with mmE[p] is physical register p as 80 bits (mantissa, sign +
+  // exponent) while mmRaw[p] is set; then fst[p] is that value as a double. An MMX write sets the exponent to FFFFh (the
+  // FPU sees NaN or infinity); an FPU write clears mmRaw (an MMX read takes the double's 80-bit mantissa then).
+  uint64_t mm[8] = {};
+  uint16_t mmE[8] = {};
+  uint8_t mmRaw[8] = {};  // an FPU instruction ran since the reset (the debugger shows the FPU then)
   void fpuReset();
 
   uint8_t *mem = nullptr;
@@ -163,6 +168,8 @@ private:
   void fprem(double x, double y, bool nearest);
   bool mmx(uint32_t op);
   uint64_t mmxRM();
+  void mmSync(int p);
+  void mmWrote(int p);
   void mmxTouch();
   uint64_t mmxShift(uint64_t v, uint64_t cnt, int bits, int kind);
   void cpuid();

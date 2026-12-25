@@ -124,8 +124,10 @@ also `tbyte`); a label defined with `dd`, `dq` or `dt` gives the size: `fld [pi]
 `3.`) work in `dd` (single), `dq` (double) and `dt` (80-bit extended), converted exactly like NASM and FASM do (FASM
 rounds ties away from zero, NASM to even). NASM's `fadd to st1` is the same as `fadd st1, st0`.
 
-MMX instructions take `mm0`…`mm7` and 64-bit memory (`movd` 32 bits). On a real CPU the MMX registers share the FPU's:
-end MMX code with `emms` before FPU code (here MMX code marks the FPU registers in use, and `emms` frees them).
+MMX instructions take `mm0`…`mm7` and 64-bit memory (`movd` 32 bits). The MMX registers are the FPU's, as on a real CPU:
+`mmN` is the mantissa of the FPU's physical register N, an MMX instruction marks all FPU registers in use (TOP = 0) and
+what it writes looks like NaN or infinity to the FPU (exponent FFFFh). So end MMX code with `emms` before FPU code.
+`fsave`/`frstor` keep MMX registers exactly (multitasking code saves them that way).
 
 ```nasm
         fld     qword [radius]
