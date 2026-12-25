@@ -658,6 +658,63 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('debugger: protected mode shows CPL, the task register and the GDT/IDT decoded (open lists stay open)', async () => {
+    const page = await openApp(browser, server.url, { width: 1280, height: 900 });
+    await setSource(page, `org 100h
+        cli
+        lgdt [gdtr]
+        lidt [idtr]
+        mov eax, cr0
+        or al, 1
+        mov cr0, eax
+        jmp dword 08h:10000h + pm32
+bits 32
+pm32:   mov ax, 10h
+        mov ds, ax
+        mov ss, ax
+        mov esp, 90000h
+        mov ax, 18h
+        ltr ax
+.l:     jmp .l
+align 8
+tss:    times 26 dd 0
+gdt:    dq 0
+        dw 0FFFFh, 0, 9A00h, 0CFh
+        dw 0FFFFh, 0, 9200h, 0CFh
+        dw 67h, (10000h + tss) & 0FFFFh, 8901h, 0
+gdt_end:
+gdtr:   dw gdt_end - gdt - 1
+        dd 10000h + gdt
+idt:    times 13 dq 0
+        dw 1234h, 08h, 8E00h, 1
+idt_end:
+idtr:   dw idt_end - idt - 1
+        dd 10000h + idt`);
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await page.click('[data-view="debug"]');
+    const [popup] = await Promise.all([page.context().waitForEvent('page'), page.click('#btn-pause')]);
+    await page.waitForFunction(() => window.__pocketasm.machine.pm?.tr === 0x18);
+    await page.click('#btn-pause'); // pause
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    await page.waitForSelector('#pm details.pmtab[data-tab=gdt]');
+    assert.match(await page.textContent('#pm'), /cpl 0/);
+    assert.match(await page.textContent('#pm'), /tr {2}0018/);
+    await page.click('#pm details.pmtab[data-tab=gdt] summary');
+    await page.click('#pm details.pmtab[data-tab=idt] summary');
+    const gdt = await page.textContent('#pm details.pmtab[data-tab=gdt]');
+    assert.match(gdt, /GDT · 4 entries/);
+    assert.match(gdt, /0008 code32 readable base 00000000 limit FFFFFFFF dpl 0/);
+    assert.match(gdt, /0018 386 TSS \(busy\)/);
+    assert.match(await page.textContent('#pm details.pmtab[data-tab=idt]'), /0Dh 386 interrupt gate → 0008:00011234/);
+    // still open after the debugger updates (a step)
+    await page.evaluate(() => window.__pocketasm.stepInto());
+    await page.waitForTimeout(200);
+    assert.ok(await page.evaluate(() => document.querySelector('#pm details.pmtab[data-tab=gdt]').open));
+    await popup.close();
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('debugger: an FPU section appears once the program used the FPU (ST0-ST7, status, rounding); changed values are marked', async () => {
     const page = await openApp(browser, server.url, { width: 1280, height: 800 });
     await setSource(page, 'org 100h\n  nop\n  fld qword [r]\n  fld1\n  ret\nr dq 2.5\n');

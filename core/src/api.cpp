@@ -54,14 +54,30 @@ EXPORT(pa_fpu_state) double *pa_fpu_state() {
 }
 // protected mode for the debugger: cr0, gdt base/limit, idt base/limit, cached mask, csD, ssB, then per segment
 // register base, limit, offset mask (6 × 3)
-static uint32_t pmState[26];
+static uint32_t pmState[36];
 EXPORT(pa_pm_state) uint32_t *pa_pm_state() {
   const CPU &c = M.cpu;
   pmState[0] = c.cr[0]; pmState[1] = c.gdtBase; pmState[2] = c.gdtLimit; pmState[3] = c.idtBase; pmState[4] = c.idtLimit;
   pmState[5] = c.cached; pmState[6] = c.csD; pmState[7] = c.ssB;
   for (int i = 0; i < 6; i++) { pmState[8 + 3 * i] = c.segBase(i); pmState[9 + 3 * i] = c.limit[i]; pmState[10 + 3 * i] = c.offMask[i]; }
+  pmState[26] = c.cpl; pmState[27] = c.tr; pmState[28] = c.ldtr; pmState[29] = c.cr[2]; pmState[30] = c.cr[3];
+  pmState[31] = c.trBase; pmState[32] = c.trLimit; pmState[33] = c.ldtBase; pmState[34] = c.ldtLimit; pmState[35] = c.fl;
   return pmState;
 }
+/** The debugger: up to `max` 8-byte entries of the GDT (0), the IDT (1) or the LDT (2), read through paging (unmapped: zeros). */
+static uint8_t pmTable[256 * 8];
+EXPORT(pa_pm_table) uint32_t pa_pm_table(int kind, uint32_t max) {
+  const CPU &c = M.cpu;
+  const uint32_t base = kind == 0 ? c.gdtBase : kind == 1 ? c.idtBase : c.ldtBase;
+  const uint32_t limit = kind == 0 ? c.gdtLimit : kind == 1 ? c.idtLimit : (c.ldtr & ~3u) ? c.ldtLimit : 0;
+  if (kind == 2 && !(c.ldtr & ~3u)) return 0;
+  uint32_t n = (limit + 1) / 8;
+  if (n > max) n = max;
+  if (n > 256) n = 256;
+  for (uint32_t i = 0; i < n * 8; i++) { const int64_t p = c.peekLin(base + i); pmTable[i] = p < 0 ? 0 : c.mem[p]; }
+  return n;
+}
+EXPORT(pa_pm_table_buf) uint8_t *pa_pm_table_buf() { return pmTable; }
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }

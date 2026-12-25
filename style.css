@@ -454,3 +454,7 @@ dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, ca
 .pairbar .msg { flex: 1 1 24em; min-width: 0; }
 .pairbar .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .pairbar button.link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; min-height: 0; font: inherit; }
+#pm .pmtab { margin-top: 6px; }
+#pm .pmtab summary { cursor: pointer; color: var(--dim); }
+#pm .pmd { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 5ch; text-indent: -5ch; font-size: 12px; }
+#pm .pmd.np { color: var(--dim); }

@@ -33,8 +33,11 @@ land in the BIOS. A step on `hlt` waits for the next interrupt.
 - **Registers:** `eax` … `edi`, `eip` and the segment registers in hex; values that changed since the last stop are
   highlighted.
 - **Flags:** O D I T S Z A P C (1 = set) and the whole FLAGS register.
-- **Protected mode** (while it's on, or in unreal mode): `cr0` with PE and TS, the GDT's and IDT's base and limit,
-  and each segment register's selector, base and limit (`32` for a 32-bit code or stack segment). In 32-bit code the
+- **Protected mode** (while it's on, or in unreal mode): `cr0` with PE, PG, TS and WP, CPL and IOPL, `cr3` and `cr2`
+  (with paging), the GDT's and IDT's base and limit, the task register and the LDT (selector, base, limit), and each
+  segment register's selector, base and limit (`32` for a 32-bit code or stack segment). **GDT**, **LDT** and **IDT**
+  open into their entries, each decoded: segments (code/data, 16/32-bit, base, limit, DPL), TSS and LDT descriptors,
+  call, interrupt, trap and task gates (their target); not present ones are dimmed. In 32-bit code the
   source line, breakpoints and the Disassembly follow EIP (the linear address is the code segment's base + EIP).
 - **FPU** (once the program has used it): `st0` … `st7` (empty registers say so; changed values are highlighted;
   hover one to see its 80-bit form), the status word's TOP, C3–C0 and exception flags (IE ZE OE UE PE SF), and the

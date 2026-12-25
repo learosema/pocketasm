@@ -50,6 +50,7 @@ public:
 
   void reset();
   void step();
+  int64_t peekLin(uint32_t lin) const; // the debugger: linear -> physical, no side effects (-1: not mapped)
   void stepPaged(); // step() with paging on (the run loop picks it: fetch8 stays as fast as without paging)
   void exec();
   void intr(int n);

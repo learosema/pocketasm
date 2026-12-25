@@ -534,6 +534,17 @@ uint32_t CPU::sysAddr(uint32_t lin, bool write) const {
   return pageWalk(lin, write, false);
 }
 
+/** The debugger's view of a linear address: physical, or -1 if not mapped (no accessed bits, no TLB, no faults). */
+int64_t CPU::peekLin(uint32_t lin) const {
+  if (!pgOn) return lin & (MEM_TOTAL - 1);
+  auto rd32 = [&](uint32_t a) { a &= MEM_TOTAL - 1; return uint32_t(mem[a]) | (uint32_t(mem[a + 1]) << 8) | (uint32_t(mem[a + 2]) << 16) | (uint32_t(mem[a + 3]) << 24); };
+  const uint32_t pde = rd32((cr[3] & 0xfffff000u) + ((lin >> 22) << 2));
+  if (!(pde & 1)) return -1;
+  const uint32_t pte = rd32((pde & 0xfffff000u) + (((lin >> 12) & 0x3ff) << 2));
+  if (!(pte & 1)) return -1;
+  return ((pte & 0xfffff000u) | (lin & 0xfff)) & (MEM_TOTAL - 1);
+}
+
 void CPU::tlbFlush() { for (auto &e : tlb) e.flags = 0; }
 
 /**
