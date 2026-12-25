@@ -140,7 +140,12 @@ The CPU can switch to **protected mode** like a 386, for learning how operating 
   The old task's registers go into its TSS, the new one's come from its TSS (with CR3 and the LDT); `call` and
   interrupts nest (the back link, NT), and the busy bits follow. CR0.TS is set: the next FPU instruction raises #NM
   (7), so a system can switch the FPU's state when it's needed (`clts`).
-- Not (yet): paging, V86 mode.
+- **Paging** (CR0.PG, CR3): 4 KB pages through a page directory and page tables, with present, read/write and
+  user/supervisor bits (ring 3 is user; CR0.WP makes read-only pages count for ring 0 too); the accessed and dirty bits
+  are set. A page fault (#PF, 14) has CR2 = the address and an error code (bit 0: the page was present, 1: a write, 2:
+  user). Translations are cached until CR3 is written, `invlpg`, or PG/WP change. The GDT, IDT, LDT and TSS are reached
+  through paging too. No 4 MB pages. The debugger's memory view shows physical memory.
+- Not (yet): V86 mode.
 
 ```nasm
         cli

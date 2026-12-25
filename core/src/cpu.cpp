@@ -142,7 +142,7 @@ uint32_t CPU::rw(int seg, uint32_t off) const {
   }
   if (__builtin_expect(pmCheck, 0) && !limitOk(seg, off, 2, false)) return 0;
   const uint32_t om = offMask[seg], o = off & om;
-  if (__builtin_expect(vgaPlanar, 0)) return rb(seg, o) | (rb(seg, o + 1) << 8);
+  if (__builtin_expect(vgaPlanar | pgOn, 0)) return rb(seg, o) | (rb(seg, (o + 1) & om) << 8);
   if (o < om) {
     const uint32_t a = (segBase(seg) + o) & addrMask;
     if (a < addrMask) return mem[a] | (mem[a + 1] << 8);
@@ -157,7 +157,11 @@ void CPU::ww(int seg, uint32_t off, uint32_t v) {
   }
   if (__builtin_expect(pmCheck, 0) && !limitOk(seg, off, 2, true)) return;
   const uint32_t om = offMask[seg], o = off & om;
-  if (__builtin_expect(vgaPlanar, 0)) { wb(seg, o, v); wb(seg, o + 1, v >> 8); return; }
+  if (__builtin_expect(vgaPlanar | pgOn, 0)) {
+    // byte by byte (each through paging); a fault on the second byte mustn't leave the first one written
+    if (pgOn && ((segBase(seg) + o) & 0xfff) == 0xfff) { pageWalk(segBase(seg) + ((o + 1) & om), true, cpl == 3); if (exc) return; }
+    wb(seg, o, v); wb(seg, (o + 1) & om, v >> 8); return;
+  }
   if (o < om) {
     const uint32_t a = (segBase(seg) + o) & addrMask;
     if (a < addrMask) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
@@ -176,6 +180,10 @@ void CPU::updateModes() {
   for (int i = 0; i < 6; i++) wide |= offMask[i] != 0xffff;
   realFast = !cached && !wide && addrMask == 0xfffff;
   pmCheck = pe() ? 1 : 0;
+  const uint8_t pg = pe() && (cr[0] & 0x80000000u) ? 1 : 0;
+  if (pg != pgOn) irqWindow = 1; // (the run loop picks step() or stepPaged() again)
+  if (pg != pgOn || ((cr[0] ^ lastCr0) & 0x10000)) tlbFlush(); // paging or WP changed
+  pgOn = pg; lastCr0 = cr[0];
   csLin = segBase(CS);
 }
 
@@ -223,7 +231,9 @@ void CPU::loadSeg(int seg, uint32_t sel) {
   offMask[seg] = lim > 0xffff || ((access & 0x1c) == 0x14 && (flags & 4)) ? 0xffffffffu : 0xffff;
   cached |= uint8_t(1 << seg);
   // the accessed bit
-  const uint32_t a = (gdtBase + (sel & ~7u) + 5) & (MEM_TOTAL - 1);
+  uint32_t a;
+  if (!descAddr(sel, a)) return;
+  a = sysAddr(a + 5, true);
   mem[a] |= 1;
   if (seg == CS) csD = (flags & 4) ? 1 : 0;
   else if (seg == SS) ssB = (flags & 4) ? 1 : 0;
@@ -960,7 +970,7 @@ void CPU::exec0f01() {
       return;
     case 4: writeRM(2, cr[0] & 0xffff); return;
     case 6: { if (pmCheck && !ring0("lmsw")) return; const uint32_t v = readRM(2) & 0xf; cr[0] = (cr[0] & ~0xeu) | (v & 0xe) | (cr[0] & 1) | (v & 1) | 0x10; updateModes(); return; } // (lmsw can't clear PE)
-    case 7: return;
+    case 7: if (mod == 3) { ud("Invalid operand for invlpg"); return; } if (pmCheck && !ring0("invlpg")) return; tlbFlush(); return; // invlpg (the whole TLB: simpler, same effect)
     default: ud("Invalid opcode 0F 01"); return;
   }
 }
@@ -1087,7 +1097,7 @@ void CPU::exec0f(int osz) {
         const uint32_t v = r[rmf];
         if (dbg) dr[regf] = v;
         else if (regf == 0) { cr[0] = v | 0x10; if (!(v & 1)) cpl = 0; updateModes(); }
-        else cr[regf] = v;
+        else { cr[regf] = v; if (regf == 3) tlbFlush(); }
       } else r[rmf] = dbg ? dr[regf] : cr[regf];
       return;
     }

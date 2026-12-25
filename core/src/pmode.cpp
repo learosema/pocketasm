@@ -44,7 +44,7 @@ uint64_t CPU::descriptor(uint32_t sel) {
   uint32_t a;
   if (!descAddr(sel, a)) return 0;
   uint64_t d = 0;
-  for (int i = 7; i >= 0; i--) d = (d << 8) | mem[(a + i) & (MEM_TOTAL - 1)];
+  for (int i = 7; i >= 0; i--) d = (d << 8) | mem[sysAddr(a + i, false)];
   return d;
 }
 
@@ -54,7 +54,7 @@ bool CPU::tssStack(uint32_t dpl, uint32_t &ss, uint32_t &esp) {
   const bool big = trType & 8; // a 386 TSS (else a 286 one: 16-bit SP)
   const uint32_t at = big ? 4 + dpl * 8 : 2 + dpl * 4;
   if (at + (big ? 5 : 3) > trLimit) { raise(10, int(tr & 0xfffc), "Invalid TSS: too small for the stack switch"); return false; }
-  auto b = [&](uint32_t i) { return uint32_t(mem[(trBase + at + i) & (MEM_TOTAL - 1)]); };
+  auto b = [&](uint32_t i) { return uint32_t(mem[sysAddr(trBase + at + i, false)]); };
   if (big) { esp = b(0) | (b(1) << 8) | (b(2) << 16) | (b(3) << 24); ss = b(4) | (b(5) << 8); }
   else { esp = b(0) | (b(1) << 8); ss = b(2) | (b(3) << 8); }
   return true;
@@ -208,7 +208,7 @@ bool CPU::outerSS(uint32_t ss, uint32_t level) {
 /** IRET in protected mode: to the same ring, or to an outer one (with its SS:ESP). IOPL changes in ring 0 only, IF when CPL <= IOPL. */
 void CPU::pmIret(int sz) {
   if (fl & NT) { // back to the task that called this one (the back link of the current TSS)
-    const uint32_t back = uint32_t(mem[trBase & (MEM_TOTAL - 1)]) | (uint32_t(mem[(trBase + 1) & (MEM_TOTAL - 1)]) << 8);
+    const uint32_t back = uint32_t(mem[sysAddr(trBase, false)]) | (uint32_t(mem[sysAddr(trBase + 1, false)]) << 8);
     if (back & 4) { raise(10, int(back & 0xfffc), "Invalid TSS: the back link points into the LDT"); return; }
     const uint64_t d = descriptor(back);
     if (exc) return;
@@ -259,8 +259,8 @@ void CPU::pmIntr(int n, int err) {
   softInt = 0;
   const uint32_t at = uint32_t(n) * 8, gerr = at + 2 + (soft ? 0 : 1); // error code: the IDT entry (IDT bit; EXT for hardware/exceptions)
   if (at + 7 > idtLimit) { raise(13, int(gerr), "General protection: interrupt beyond the IDT limit"); return; }
-  const uint32_t a = (idtBase + at) & (MEM_TOTAL - 1);
-  auto byte = [&](uint32_t i) { return uint32_t(mem[(a + i) & (MEM_TOTAL - 1)]); };
+  const uint32_t a = idtBase + at;
+  auto byte = [&](uint32_t i) { return uint32_t(mem[sysAddr(a + i, false)]); };
   const uint32_t off = byte(0) | (byte(1) << 8) | (byte(6) << 16) | (byte(7) << 24), sel = byte(2) | (byte(3) << 8), type = byte(5);
   const uint32_t kind = type & 0x1f;
   if (kind == 0x05) { // a task gate: the handler is a task of its own
@@ -318,7 +318,7 @@ void CPU::loadTr(uint32_t sel) {
   const uint32_t type = dAccess(d) & 0x1f;
   if (type != 0x01 && type != 0x09) { raise(13, int(sel & 0xfffc), "General protection: ltr needs an available TSS descriptor"); return; }
   if (!dPresent(d)) { raise(11, int(sel & 0xfffc), "Segment not present"); return; }
-  mem[(a + 5) & (MEM_TOTAL - 1)] |= 2; // busy
+  mem[sysAddr(a + 5, true)] |= 2; // busy
   tr = uint16_t(sel); trBase = dBase(d); trLimit = dLimit(d); trType = uint8_t(type | 2);
 }
 
@@ -374,11 +374,11 @@ bool CPU::verify(uint32_t sel, bool write) {
 bool CPU::ioAllowed(uint32_t port, int size) {
   if (!pe() || cpl <= ((fl >> 12) & 3)) return true;
   if ((tr & ~3u) && (trType & 8) && trLimit >= 0x67) {
-    const uint32_t mapOff = mem[(trBase + 0x66) & (MEM_TOTAL - 1)] | (mem[(trBase + 0x67) & (MEM_TOTAL - 1)] << 8);
+    const uint32_t mapOff = mem[sysAddr(trBase + 0x66, false)] | (mem[sysAddr(trBase + 0x67, false)] << 8);
     bool ok = true;
     for (int i = 0; i < size; i++) {
       const uint32_t p = port + uint32_t(i), at = mapOff + p / 8;
-      if (at > trLimit || (mem[(trBase + at) & (MEM_TOTAL - 1)] >> (p & 7)) & 1) { ok = false; break; }
+      if (at > trLimit || (mem[sysAddr(trBase + at, false)] >> (p & 7)) & 1) { ok = false; break; }
     }
     if (ok) return true;
   }
@@ -409,15 +409,15 @@ void CPU::taskSwitch(uint32_t sel, uint64_t d, int reason, int err) {
   if (!dPresent(d)) { raise(11, int(terr), "Segment not present (TSS)"); return; }
   if (!(tr & ~3u)) { raise(10, 0, "Invalid TSS: no current task (ltr first)"); return; }
   const uint32_t nb = dBase(d), ob = trBase;
-  auto w8 = [&](uint32_t a, uint32_t v) { mem[a & (MEM_TOTAL - 1)] = uint8_t(v); };
+  auto w8 = [&](uint32_t a, uint32_t v) { mem[sysAddr(a, true)] = uint8_t(v); };
   auto w16 = [&](uint32_t a, uint32_t v) { w8(a, v); w8(a + 1, v >> 8); };
   auto w32 = [&](uint32_t a, uint32_t v) { w16(a, v); w16(a + 2, v >> 16); };
-  auto r16 = [&](uint32_t a) { return uint32_t(mem[a & (MEM_TOTAL - 1)]) | (uint32_t(mem[(a + 1) & (MEM_TOTAL - 1)]) << 8); };
+  auto r16 = [&](uint32_t a) { return uint32_t(mem[sysAddr(a, false)]) | (uint32_t(mem[sysAddr(a + 1, false)]) << 8); };
   auto r32 = [&](uint32_t a) { return r16(a) | (r16(a + 2) << 16); };
   auto setBusy = [&](uint32_t s, bool busy) {
     uint32_t a;
     if (!descAddr(s, a)) return;
-    uint8_t &t = mem[(a + 5) & (MEM_TOTAL - 1)];
+    uint8_t &t = mem[sysAddr(a + 5, true)];
     t = busy ? uint8_t(t | 2) : uint8_t(t & ~2);
   };
   // the old task's state
@@ -484,6 +484,82 @@ void CPU::iopl(const char *what) {
   char m[96];
   Str(m, sizeof m).add("General protection: ").add(what).add(" above IOPL");
   raise(13, 0, m);
+}
+
+/* ------------------------------------------------------------ paging */
+
+/**
+ * Paging (CR0.PG): a linear address -> physical through the page directory (CR3) and a page table, 4 KB pages. User
+ * accesses (CPL 3) need U/S in both entries, user writes R/W in both; supervisor writes need R/W only with CR0.WP. The
+ * accessed bits are set, and the dirty bit on a write. Not present or not allowed: #PF with CR2 = the address and an
+ * error code (bit 0: present, 1: a write, 2: user). A small TLB (256 entries) keeps translations until CR3 changes,
+ * invlpg, or PG/WP change. Returns the physical address (on a fault: an address whose access does no harm, with exc set).
+ */
+uint32_t CPU::pageWalk(uint32_t lin, bool write, bool user) const {
+  TlbE &e = tlb[(lin >> 12) & (TLB_N - 1)];
+  const uint32_t page = lin >> 12;
+  if (e.tag == page && (e.flags & TLB_VALID)) {
+    const bool ok = user ? (write ? (e.flags & TLB_UW) : (e.flags & TLB_U)) : (!write || (e.flags & TLB_SW));
+    if (ok && (!write || (e.flags & TLB_DIRTY))) return e.phys | (lin & 0xfff);
+  }
+  auto rd32 = [&](uint32_t a) { a &= MEM_TOTAL - 1; return uint32_t(mem[a]) | (uint32_t(mem[a + 1]) << 8) | (uint32_t(mem[a + 2]) << 16) | (uint32_t(mem[a + 3]) << 24); };
+  auto wr32 = [&](uint32_t a, uint32_t v) { a &= MEM_TOTAL - 1; mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); mem[a + 2] = uint8_t(v >> 16); mem[a + 3] = uint8_t(v >> 24); };
+  const uint32_t err = (write ? 2u : 0u) | (user ? 4u : 0u);
+  const uint32_t pdeAt = (cr[3] & 0xfffff000u) + ((lin >> 22) << 2);
+  const uint32_t pde = rd32(pdeAt);
+  auto pf = [&](uint32_t code, const char *why) {
+    cr[2] = lin;
+    char m[96]; Str(m, sizeof m).add("Page fault: ").add(why);
+    raise(14, int(code), m);
+    return uint32_t(MEM_TOTAL - 4); // (reads give the top of RAM, writes are skipped by the callers)
+  };
+  if (!(pde & 1)) return pf(err, "the page table is not present");
+  const uint32_t pteAt = (pde & 0xfffff000u) + (((lin >> 12) & 0x3ff) << 2);
+  const uint32_t pte = rd32(pteAt);
+  if (!(pte & 1)) return pf(err, "the page is not present");
+  const bool uOk = (pde & 4) && (pte & 4), rwOk = (pde & 2) && (pte & 2), wp = cr[0] & 0x10000;
+  if (user && !uOk) return pf(err | 1, "a user access to a supervisor page");
+  if (write && (user || wp) && !rwOk) return pf(err | 1, "a write to a read-only page");
+  if (!(pde & 0x20)) wr32(pdeAt, pde | 0x20);
+  const uint32_t npte = pte | 0x20 | (write ? 0x40 : 0);
+  if (npte != pte) wr32(pteAt, npte);
+  e.tag = page; e.phys = pte & 0xfffff000u;
+  e.flags = uint8_t(TLB_VALID | (uOk ? TLB_U : 0) | (uOk && rwOk ? TLB_UW : 0) | (!wp || rwOk ? TLB_SW : 0) | ((npte & 0x40) ? TLB_DIRTY : 0));
+  return (e.phys | (lin & 0xfff)) & (MEM_TOTAL - 1);
+}
+
+/** A system structure's byte (GDT, IDT, LDT, TSS: linear addresses): through paging as a supervisor access. */
+uint32_t CPU::sysAddr(uint32_t lin, bool write) const {
+  if (!pgOn) return lin & (MEM_TOTAL - 1);
+  return pageWalk(lin, write, false);
+}
+
+void CPU::tlbFlush() { for (auto &e : tlb) e.flags = 0; }
+
+/**
+ * One instruction with paging on. fetch8() reads mem[csLin + ip], so csLin is pointed at the instruction's physical
+ * page for this instruction (one translation per instruction, not per byte). An instruction that runs into the next
+ * page works the same when that page follows physically; otherwise the 16 bytes after the physical page briefly hold
+ * the next page's first bytes (put back afterwards, unless the instruction wrote there itself).
+ */
+void CPU::stepPaged() {
+  waiting = 0;
+  if (shadow) { shadow = 0; irqWindow = 1; }
+  const uint32_t lin = segBase(CS) + ip, off = lin & 0xfff;
+  const bool user = cpl == 3;
+  ipStart = ip;
+  const uint32_t pA = pageWalk(lin, false, user) & ~0xfffu;
+  if (exc) return; // (the run loop delivers the page fault)
+  if (off <= 0xff0) { csLin = pA + off - ip; exec(); return; }
+  const uint32_t pB = pageWalk((lin | 0xfff) + 1, false, user) & ~0xfffu;
+  if (exc) return;
+  if (pB == pA + 0x1000) { csLin = pA + off - ip; exec(); return; }
+  const uint32_t at = pA + 0x1000, mask = MEM_TOTAL - 1;
+  uint8_t orig[16], put[16];
+  for (uint32_t i = 0; i < 16; i++) { orig[i] = mem[(at + i) & mask]; put[i] = mem[(pB + i) & mask]; mem[(at + i) & mask] = put[i]; }
+  csLin = pA + off - ip;
+  exec();
+  for (uint32_t i = 0; i < 16; i++) if (mem[(at + i) & mask] == put[i]) mem[(at + i) & mask] = orig[i];
 }
 
 } // namespace pa

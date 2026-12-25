@@ -50,6 +50,7 @@ public:
 
   void reset();
   void step();
+  void stepPaged(); // step() with paging on (the run loop picks it: fetch8 stays as fast as without paging)
   void exec();
   void intr(int n);
   void intrTo(uint16_t seg, uint16_t off); // like an interrupt, to seg:off (host-raised events)
@@ -71,7 +72,7 @@ public:
   __attribute__((noinline)) void deliverException();
 
   /* protected mode (ring 0, flat or based segments, no paging, no tasks; protection faults go through the IDT) */
-  uint32_t cr[5] = {0x10, 0, 0, 0, 0}; // CR0 (ET: a 387), CR2, CR3, CR4 (stored)
+  mutable uint32_t cr[5] = {0x10, 0, 0, 0, 0}; // CR0 (ET: a 387), CR2 (a page fault sets it), CR3, CR4 (stored)
   uint32_t dr[8] = {};
   uint32_t gdtBase = 0, gdtLimit = 0xffff, idtBase = 0, idtLimit = 0x3ff;
   // segment caches: in real mode a segment's base is its value * 16 (derived, so the BIOS/DOS code and the tests
@@ -114,6 +115,7 @@ public:
     else {
       if (pmCheck && !limitOk(seg, off, 1, false)) return 0;
       a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+      if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), false, cpl == 3); if (exc) return 0; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) return vgaRead(a);
     return mem[a];
@@ -124,6 +126,7 @@ public:
     else {
       if (pmCheck && !limitOk(seg, off, 1, true)) return;
       a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+      if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), true, cpl == 3); if (exc) return; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }
     mem[a] = uint8_t(v);
@@ -226,7 +229,13 @@ private:
   enum { TS_JMP, TS_CALL, TS_INT, TS_IRET };
   void taskSwitch(uint32_t sel, uint64_t d, int reason, int err);
   void taskViaGate(uint32_t tsel, int reason, int err);
-  void tlbFlush() {} // (paging: the next step)
+  // paging (pmode.cpp)
+  static constexpr int TLB_N = 256;
+  enum : uint8_t { TLB_VALID = 1, TLB_U = 2, TLB_UW = 4, TLB_SW = 8, TLB_DIRTY = 16 };
+  struct TlbE { uint32_t tag, phys; uint8_t flags; };
+  uint32_t pageWalk(uint32_t lin, bool write, bool user) const;
+  uint32_t sysAddr(uint32_t lin, bool write) const;
+  void tlbFlush();
   __attribute__((noinline)) void ioOp(uint32_t op, int osz, int rep);
   __attribute__((noinline)) void iopl(const char *what); // #GP(0): cli/sti above IOPL
   uint64_t descriptor(uint32_t sel);
@@ -250,6 +259,9 @@ public:
   uint16_t tr = 0, ldtr = 0;
   uint8_t trType = 0;        // the TSS descriptor's type (0Bh: busy 386 TSS, 03h: busy 286 TSS)
   uint32_t trBase = 0, trLimit = 0, ldtBase = 0, ldtLimit = 0;
+  uint8_t pgOn = 0;          // paging (CR0.PG in protected mode)
+  uint32_t lastCr0 = 0;
+  mutable TlbE tlb[TLB_N] = {};
 };
 
 } // namespace pa

@@ -919,11 +919,16 @@ int Machine::run(double budget) {
       if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
     first = false;
-    c.step();
-    if (!untilOn && !bpCount) {
-      // fast path: nothing to check per instruction until the next hardware event, the budget's end,
-      // or until something happened (hlt, waiting for input, fault, int3, exit, interrupts may have become deliverable)
-      while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.step();
+    if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
+      c.stepPaged();
+      if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
+    } else {
+      c.step();
+      if (!untilOn && !bpCount) {
+        // fast path: nothing to check per instruction until the next hardware event, the budget's end,
+        // or until something happened (hlt, waiting for input, fault, int3, exit, interrupts may have become deliverable)
+        while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.step();
+      }
     }
     if (__builtin_expect(c.exc, 0)) c.deliverException(); // an exception: back to the instruction's start, into its handler
     if (exited) return R_EXIT;
