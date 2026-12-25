@@ -34,6 +34,17 @@ The emulated screen shows text mode at the start, VGA mode 13h after `mov ax, 13
 - **Phone:** **▶ Run** opens a screen of its own, with the debugger below it; the back arrow (or the phone's back
   button) pauses the program and returns to the code.
 
+**⚙ Settings → Screen scaling** (this device):
+
+- **Sharp** (the default): every pixel of the picture gets the same size at any window size; only its edge is blended
+  over one screen pixel, so nothing looks uneven or blurry.
+- **Whole factors only**: pixel-perfect, with a black border; the picture is as close to 4:3 as whole factors allow.
+- **Smooth**: plain smooth scaling.
+
+**⚙ Settings → Screen effect** adds **Scanlines** (the dark gaps between the lines of a CRT; they show when a picture
+line is at least about 3 screen pixels high) or **CRT** (scanlines, a slightly curved tube, an aperture grille and a little
+glow).
+
 Text that a
 program writes with DOS functions also appears in the console box under the screen, which keeps more lines than the
 screen and can be copied.

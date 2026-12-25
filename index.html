@@ -263,6 +263,18 @@
       <div class="form">
         <label for="set-font">Editor font</label>
         <select id="set-font"><option value="13">Small</option><option value="14">Medium</option><option value="16">Large</option><option value="18">Extra large</option></select>
+        <label for="set-scaling">Screen scaling</label>
+        <select id="set-scaling" title="How the picture is scaled to the window">
+          <option value="sharp">Sharp (even pixels)</option>
+          <option value="integer">Whole factors only (pixel-perfect)</option>
+          <option value="smooth">Smooth</option>
+        </select>
+        <label for="set-effect">Screen effect</label>
+        <select id="set-effect" title="Make the picture look like a CRT monitor">
+          <option value="none">None</option>
+          <option value="scanlines">Scanlines</option>
+          <option value="crt">CRT</option>
+        </select>
         <label for="midiout">MIDI out</label>
         <select id="midiout" title="Where the MIDI output (MPU-401 at 330h) goes. Opening the list asks for access to MIDI devices.">
           <option value="synth">Built-in synth (OPL2)</option>

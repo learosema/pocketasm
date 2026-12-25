@@ -214,7 +214,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.equal(a[2], '...#.....');
         assert.equal(a[7], '#######..');
         // shown below 2x (720 canvas pixels in a ~600 px wide box): scaled smoothly, so no pixel columns get dropped
-        assert.ok(await page.evaluate(() => { const c = window.__pocketasm.canvas; return c.clientWidth < 1440 && c.classList.contains('smooth'); }));
+        assert.ok(await page.evaluate(() => window.__pocketasm.display.webgl), 'drawn with WebGL');
       });
 
       it('shows a glyph the program redefines with INT 10h AX=1100h', async () => {
@@ -236,8 +236,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
       it('shows the console in full, draws the pause sign, and hides the quick keys without a touch screen', async () => {
         await setSource(page, "org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n.l: jmp .l\nmsg db 'line 1', 13, 10, 'line 2$'\n");
         await run(page);
-        await page.waitForFunction(() => /line 2/.test(window.__pocketasm.canvas.ownerDocument.getElementById('console').textContent));
-        const c = await page.evaluate(() => { const e = window.__pocketasm.canvas.ownerDocument.getElementById('console'); return [e.scrollHeight, e.clientHeight]; });
+        await page.waitForFunction(() => /line 2/.test(window.__pocketasm.screen.ownerDocument.getElementById('console').textContent));
+        const c = await page.evaluate(() => { const e = window.__pocketasm.screen.ownerDocument.getElementById('console'); return [e.scrollHeight, e.clientHeight]; });
         assert.ok(c[1] >= c[0] - 1, `console squashed: ${c}`);
         assert.ok(await page.locator('#btn-pause svg').count(), 'the pause sign is an SVG (the U+23F8 character is missing from many fonts)');
         assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#quick')).display), 'none');
@@ -489,7 +489,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.ok(parseFloat(await popup.evaluate(() => getComputedStyle(document.getElementById('screen')).outlineOffset)) >= 0,
         'the focus ring is drawn outside the canvas, not over the picture');
       await popup.click('[data-scale="2"]');
-      assert.equal(await popup.evaluate(() => document.getElementById('screen').getBoundingClientRect().width), 2 * await popup.evaluate(() => document.getElementById('screen').width));
+      assert.equal(await popup.evaluate(() => document.getElementById('screen').getBoundingClientRect().width), 2 * await page.evaluate(() => window.__pocketasm.canvas.width));
       await popup.close();
       await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning && !window.__pocketasm.screenWindow);
       assert.match(await page.textContent('#sb-status'), /Paused/);
@@ -689,6 +689,60 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.waitForFunction(() => window.__pocketasm.machine.cpu.r[3] === 0x1234);
     await popup.close();
     await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('WebGL screen: every pixel gets the same width at 2.7x (sharp scaling); whole factors and the effects draw too', async () => {
+    const page = await openApp(browser, server.url);
+    // a white column every 8 pixels in mode 13h
+    await setSource(page, 'org 100h\n  mov ax, 13h\n  int 10h\n  push 0A000h\n  pop es\n  xor di, di\n  mov cx, 32000\n.l: mov ax, di\n  and ax, 7\n  cmp ax, 4\n  mov al, 0\n  jne .s\n  mov al, 15\n.s: stosb\n  loop .l\n  mov cx, 32000\n.m: stosb\n  loop .m\n  xor ax, ax\n  int 16h\n');
+    const [popup] = await Promise.all([page.context().waitForEvent('page'), page.click('#btn-pause')]);
+    await page.waitForFunction(() => window.__pocketasm.machine.cpu.waiting && window.__pocketasm.canvas.width === 320);
+    await popup.setViewportSize({ width: 1000, height: 900 });
+    const sums = async () => {
+      await popup.evaluate(() => { const c = document.getElementById('screen'); c.style.width = '864px'; c.style.maxWidth = 'none'; c.style.flex = 'none'; });
+      await popup.waitForFunction(() => document.getElementById('screen').width === 864);
+      await popup.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const png = await popup.locator('#screen').screenshot();
+      return popup.evaluate(async (b64) => {
+        const im = new Image(); im.src = 'data:image/png;base64,' + b64; await im.decode();
+        const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height;
+        const g = cv.getContext('2d'); g.drawImage(im, 0, 0);
+        const row = g.getImageData(0, Math.floor(im.height / 4), im.width, 1).data; // the columns fill the top half
+        // brightness summed per 8-pixel period (21.6 device pixels): one white column each
+        const out = [], runs = [];
+        for (let p = 0; p < 39; p++) { let t = 0; for (let x = Math.round(p * 21.6); x < Math.round((p + 1) * 21.6); x++) t += row[x * 4]; out.push(+(t / 255).toFixed(2)); }
+        // and the lengths of the white runs (for whole factors: no blended edges)
+        for (let x = 0, n = 0; x <= im.width; x++) { if (x < im.width && row[x * 4] > 0) n++; else if (n) { runs.push(n); n = 0; } }
+        return { out, runs };
+      }, png.toString('base64'));
+    };
+    assert.ok(await page.evaluate(() => window.__pocketasm.display.webgl), 'WebGL2 available');
+    const { out: s } = await sums();
+    for (const v of s) assert.ok(Math.abs(v - 2.7) < 0.35, `each white column ~2.7 device pixels of white: ${s.join(' ')}`);
+    // whole factors: 2x (640 wide) centred in the 864 px canvas, a black border
+    await page.evaluate(() => window.__pocketasm.display.setOptions({ scaling: 'integer' }));
+    const { runs } = await sums();
+    assert.ok(runs.length === 40 && runs.every((n) => n === 2), `2 device pixels per column: ${runs.join(' ')}`);
+    // scanlines on 200 lines (648 device pixels high): darker between the picture lines, down a white column
+    await page.evaluate(() => window.__pocketasm.display.setOptions({ effect: 'scanlines' }));
+    await sums();
+    const col = await popup.evaluate(async (b64) => {
+      const im = new Image(); im.src = 'data:image/png;base64,' + b64; await im.decode();
+      const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height;
+      const g = cv.getContext('2d'); g.drawImage(im, 0, 0);
+      const row = g.getImageData(0, 100, im.width, 1).data;
+      let x = 0; while (x < im.width && row[x * 4] < 250) x++; // a white column
+      x++;
+      return [...g.getImageData(x, 20, 1, 260).data].filter((_, i) => i % 4 === 0);
+    }, (await popup.locator('#screen').screenshot()).toString('base64'));
+    assert.ok(Math.min(...col) < 0.75 * Math.max(...col), `scanlines: ${Math.min(...col)}..${Math.max(...col)}`);
+    for (const effect of ['scanlines', 'crt']) {
+      await page.evaluate((e) => window.__pocketasm.display.setOptions({ scaling: 'sharp', effect: e }), effect);
+      assert.ok((await sums()).out.some((v) => v > 0.5), `${effect}: the picture is still there`);
+    }
+    await popup.close();
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });
@@ -1307,7 +1361,7 @@ buf rb 100`);
   ret
 buf rb 50`);
       await page.waitForFunction(() => window.__pocketasm.machine.output === 'piped text hello args');
-      assert.ok(await app(page, (p) => !p.canvas.ownerDocument.getElementById('console').hidden), 'the console shows standard output in text mode too');
+      assert.ok(await app(page, (p) => !p.screen.ownerDocument.getElementById('console').hidden), 'the console shows standard output in text mode too');
       assert.equal(await app(page, (p) => p.project.config.run.args), 'hello args', 'the command line is a project setting (pasm.json)');
       assert.equal(await app(page, (p) => p.project.config.run.stdin), 'IN.TXT');
       await settings(page, async () => { await page.fill('#set-args', ''); await page.selectOption('#set-stdin', ''); });
