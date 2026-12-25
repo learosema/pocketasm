@@ -259,6 +259,8 @@ const COMMANDS = {
   midiIn({ bytes }) { for (const b of bytes) m.midiIn(b); },
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
   /** The debugger's memory view at a linear address (beyond 1 MB, protected mode): sent with every snapshot. null: none. */
+  /** The debugger edits a register, the flags or memory (see Machine.edit). */
+  edit({ change }) { m.edit(change); },
   memWindow({ addr, len }) { memWin = addr == null ? null : { addr: addr >>> 0, len: Math.min(len | 0, 256) }; },
 };
 let memWin = null;

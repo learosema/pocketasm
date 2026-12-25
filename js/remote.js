@@ -212,6 +212,8 @@ export class RemoteMachine {
    * a snapshot with them has arrived (then every snapshot brings them).
    */
   memWindow(addr, len) { return this._call('memWindow', { addr, len }); }
+  /** The debugger changes a register, the flags or memory; resolves once the new state has arrived. */
+  edit(change) { return this._call('edit', { change }); }
   mouseTo(fx, fy) { this._post({ cmd: 'mouse', to: [fx, fy] }); }
   mouseBy(dx, dy) { this._post({ cmd: 'mouse', by: [dx, dy] }); }
   mouseButtons(b) { this._post({ cmd: 'mouse', buttons: b }); }

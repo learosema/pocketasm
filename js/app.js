@@ -1856,15 +1856,19 @@ function updateDebug(force = false, reveal = false) {
   if (!force && !visible) return;
   const cur = [...cpu.r, ...cpu.s, cpu.ip, cpu.fl];
   const parts = [];
+  const editable = canEdit(), segRo = !!machine.pm?.active; // (protected mode: a segment register needs a descriptor)
+  for (const id of ['regs', 'flags', 'mem']) $(id).classList.toggle('editable', editable);
   const add = (name, val, w, i) => {
     const chg = prevRegs && prevRegs[i] !== val ? ' class="chg"' : '';
-    parts.push(`<span${chg}><b>${name}</b> ${hex(val, w)}</span>`);
+    const ro = i >= 8 && i < 14 && segRo ? ' data-ro="1"' : '';
+    parts.push(`<span${chg} data-reg="${i}" data-w="${w}"${ro}><b>${name}</b> <i class="rv">${hex(val, w)}</i></span>`);
   };
   REGN.forEach((n, i) => add(n, cpu.r[i], 8, i));
   add('eip', cpu.ip, 8, 14);
   SEGN.forEach((n, i) => add(n, cpu.s[i], 4, 8 + i));
   $('regs').innerHTML = parts.join('');
-  $('flags').innerHTML = FLAGS.map(([n, m]) => `<span class="${cpu.fl & m ? 'on' : ''}">${n}${cpu.fl & m ? 1 : 0}</span>`).join('') + `<span>fl ${hex(cpu.fl, 4)}</span>`;
+  $('flags').innerHTML = FLAGS.map(([n, m]) => `<span class="${cpu.fl & m ? 'on' : ''}" data-flag="${m}">${n}${cpu.fl & m ? 1 : 0}</span>`).join('') + `<span>fl ${hex(cpu.fl, 4)}</span>`;
+  restoreEditor('reg');
   prevRegs = cur;
   renderPm();
   renderFpu();
@@ -1905,11 +1909,13 @@ function updateDebug(force = false, reveal = false) {
         const k = r * per + c, lin = (at + c) >>> 0;
         if (!ok || k >= win.bytes.length || !win.mapped[k]) { h += '?? '; t += ' '; continue; }
         const b = win.bytes[k], ch = b >= 32 && b < 127 ? esc(String.fromCharCode(b)) : '.';
-        if (isIp(lin)) { h += `<mark>${hex(b, 2)}</mark> `; t += `<mark>${ch}</mark>`; } else { h += hex(b, 2) + ' '; t += ch; }
+        const cell = `<span class="mb" data-lin="${lin}" data-linear="1">${hex(b, 2)}</span>`;
+        if (isIp(lin)) { h += `<mark>${cell}</mark> `; t += `<mark>${ch}</mark>`; } else { h += cell + ' '; t += ch; }
       }
       rows.push(`${hex(at, digits)} ${h}${t}`);
     }
     $('mem').innerHTML = rows.join('\n');
+    restoreEditor('mem');
     return;
   }
   if (machine.memWin && machine.memWindow && memWinAsked !== -1) { memWinAsked = -1; machine.memWindow(null).then(() => { memWinAsked = null; }); }
@@ -1920,12 +1926,94 @@ function updateDebug(force = false, reveal = false) {
       const lin = ((a.seg << 4) + ((off + c) & 0xffff)) & 0xfffff;
       const b = machine.mem[lin];
       const ch = b >= 32 && b < 127 ? esc(String.fromCharCode(b)) : '.';
-      if (isIp(lin)) { h += `<mark>${hex(b, 2)}</mark> `; t += `<mark>${ch}</mark>`; } else { h += hex(b, 2) + ' '; t += ch; }
+      const cell = `<span class="mb" data-lin="${lin}">${hex(b, 2)}</span>`;
+      if (isIp(lin)) { h += `<mark>${cell}</mark> `; t += `<mark>${ch}</mark>`; } else { h += cell + ' '; t += ch; }
     }
     rows.push(`${hex4(off)} ${h}${t}`);
   }
   $('mem').innerHTML = rows.join('\n');
+  restoreEditor('mem');
 }
+
+/*
+ * Editing in the debugger (while paused): a click on a register's value or a memory byte opens a hex field there.
+ * Registers: Enter or leaving the field applies, Esc cancels. Memory: two hex digits write the byte and move on to the
+ * next one, like a hex editor; arrows move, Enter applies, Esc stops. A click on a flag toggles it.
+ */
+const canEdit = () => loaded && !running && !machine.exited && typeof machine.edit === 'function';
+let editing = null; // { kind: 'reg' | 'mem', id (register number or linear address), linear, text }
+function restoreEditor(kind) {
+  if (!editing || editing.kind !== kind) return;
+  if (!canEdit()) { editing = null; return; }
+  const el = kind === 'reg' ? $('regs').querySelector(`[data-reg="${editing.id}"] .rv`) : $('mem').querySelector(`.mb[data-lin="${editing.id}"]`);
+  if (el) mountEditor(el); else editing = null;
+}
+function mountEditor(el) {
+  const reg = editing.kind === 'reg';
+  const digits = reg ? +el.closest('[data-reg]').dataset.w : 2;
+  const inp = document.createElement('input');
+  inp.className = 'ed'; inp.spellcheck = false; inp.autocomplete = 'off'; inp.setAttribute('autocapitalize', 'off'); inp.inputMode = 'text';
+  inp.maxLength = reg ? digits + 2 : 2; inp.style.width = `${reg ? digits + 1 : 2}ch`;
+  inp.value = editing.text ?? el.textContent;
+  inp.setAttribute('aria-label', reg ? `New value of ${el.closest('[data-reg]').querySelector('b').textContent}` : `New value of the byte at ${hex(editing.id, 5)}`);
+  el.dataset.orig = el.textContent.toLowerCase();
+  el.textContent = '';
+  el.append(inp);
+  inp.focus();
+  if (editing.text === undefined) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length); // (redrawn while typing: go on)
+  const me = editing;
+  let done = false;
+  const finish = (apply, move = 0) => {
+    if (done || editing !== me) return;
+    done = true;
+    const t = inp.value.trim().replace(/^0x/i, '').replace(/h$/i, '');
+    const v = parseInt(t, 16);
+    const ok = apply && /^[0-9a-f]+$/i.test(t) && Number.isFinite(v);
+    if (reg) {
+      editing = null;
+      if (ok) machine.edit({ reg: me.id, value: me.id >= 8 && me.id < 14 ? v & 0xffff : v >>> 0 }).then(() => updateDebug(true));
+      else updateDebug(true);
+      return;
+    }
+    const cells = [...$('mem').querySelectorAll('.mb')], at = cells.findIndex((c) => +c.dataset.lin === me.id);
+    const nextCell = move ? cells[at + move] : null;
+    editing = nextCell ? { kind: 'mem', id: +nextCell.dataset.lin, linear: me.linear } : null;
+    // right away (typing goes on into the next byte); the machine's answer redraws it the same
+    el.textContent = ok ? hex(v & 0xff, 2) : el.dataset.orig.toUpperCase();
+    if (nextCell) mountEditor(nextCell);
+    if (ok) machine.edit({ poke: { lin: me.id, bytes: [v & 0xff], linear: me.linear } }).then(() => updateDebug(true));
+    else if (!nextCell) updateDebug(true);
+  };
+  inp.addEventListener('input', () => { if (!reg) { me.text = inp.value; if (/^[0-9a-f]{2}$/i.test(inp.value)) finish(true, 1); } else me.text = inp.value; });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+    else if (!reg && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Tab')) {
+      e.preventDefault();
+      const changed = inp.value.toLowerCase() !== el.dataset.orig;
+      finish(changed, e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1);
+    }
+  });
+  // a register applies when the field is left, a byte waits for two digits; a re-render (the field replaced) is neither
+  inp.addEventListener('blur', () => setTimeout(() => { if (inp.isConnected) finish(reg); }, 0));
+}
+$('regs').addEventListener('click', (e) => {
+  const r = e.target.closest('[data-reg]');
+  if (!r || r.dataset.ro || !canEdit() || e.target.closest('input')) return;
+  editing = { kind: 'reg', id: +r.dataset.reg };
+  mountEditor(r.querySelector('.rv'));
+});
+$('flags').addEventListener('click', (e) => {
+  const f = e.target.closest('[data-flag]');
+  if (!f || !canEdit()) return;
+  machine.edit({ fl: machine.cpu.fl ^ +f.dataset.flag }).then(() => updateDebug(true));
+});
+$('mem').addEventListener('click', (e) => {
+  const b = e.target.closest('.mb');
+  if (!b || !canEdit() || e.target.closest('input')) return;
+  editing = { kind: 'mem', id: +b.dataset.lin, linear: !!b.dataset.linear };
+  mountEditor(b);
+});
 
 // mini source view in the run panel (for phones, where the editor is on another tab)
 const SRC_CONTEXT = 2; // lines above and below the current one

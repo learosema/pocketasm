@@ -42,6 +42,9 @@ land in the BIOS. A step on `hlt` waits for the next interrupt.
 - **FPU** (once the program has used it): `st0` … `st7` (empty registers say so; changed values are highlighted;
   hover one to see its 80-bit form), the status word's TOP, C3–C0 and exception flags (IE ZE OE UE PE SF), and the
   rounding mode from the control word.
+- **Editing** (while the program is paused): click a register's value to type a new one in hex (Enter applies, Esc
+  cancels; segment registers in real mode, where the base follows like `mov es, ax`); click a flag to toggle it; click a
+  byte in the memory view and type two hex digits, which write it and move on to the next byte (arrows move, Esc stops).
 - **Stack:** the words at `SS:SP` and above (`>` marks the top).
 - **Memory:** 128 bytes in hex and ASCII. Type an address: `cs:100`, `ds:0`, `a000:0`, `es:di`, `1234:5678`, or a
   register like `si` (with DS). A number with 5 or more hex digits is a linear address, also beyond the first
