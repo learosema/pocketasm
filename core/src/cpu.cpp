@@ -54,7 +54,8 @@ void CPU::reset() {
   for (auto &x : s) x = 0;
   ip = 0; fl = 2; icount = 0;
   halted = 0; waiting = 0; hasError = 0; error[0] = 0; irqWindow = 0; shadow = 0; breakHit = 0;
-  cr[0] = 0x10; cr[2] = cr[3] = cr[4] = 0;
+  cr[0] = 0x10; cr[2] = cr[3] = 0;
+  cr[4] = 0x600; // OSFXSR + OSXMMEXCPT: SSE is enabled, as an OS would (pure DOS doesn't, but programs tested in a Windows DOS box rely on it)
   for (auto &x : dr) x = 0;
   gdtBase = 0; gdtLimit = 0xffff; idtBase = 0; idtLimit = 0x3ff;
   for (int i = 0; i < 6; i++) { base[i] = 0; limit[i] = 0xffff; offMask[i] = 0xffff; }
@@ -63,6 +64,8 @@ void CPU::reset() {
   fpuReset();
   fpuUsed = 0;
   for (auto &x : mm) x = 0;
+  for (auto &x : xmm) x[0] = x[1] = 0;
+  mxcsr = 0x1f80; sseUsed = 0;
 }
 
 void CPU::raise(int vec, int err, const char *msg) const {
@@ -976,14 +979,14 @@ void CPU::exec0f01() {
 }
 
 /**
- * CPUID: a Pentium MMX (family 5, model 4) with what this CPU has: FPU, TSC (rdtsc), CX8 (cmpxchg8b), CMOV, MMX.
- * The vendor is "PocketASMx86".
+ * CPUID: a Pentium M (family 6, model 13) with what this CPU has: FPU, TSC (rdtsc), CX8 (cmpxchg8b), CMOV, CLFSH (64-byte
+ * lines), MMX, FXSR, SSE, SSE2. The vendor is "PocketASMx86".
  */
 void CPU::cpuid() {
   const uint32_t leaf = r[0];
   auto str = [](const char *s) { return uint32_t(uint8_t(s[0])) | (uint32_t(uint8_t(s[1])) << 8) | (uint32_t(uint8_t(s[2])) << 16) | (uint32_t(uint8_t(s[3])) << 24); };
   if (leaf == 0) { r[0] = 1; r[3] = str("Pock"); r[2] = str("etAS"); r[1] = str("Mx86"); }
-  else if (leaf == 1) { r[0] = 0x0543; r[3] = 0; r[1] = 0; r[2] = (1u << 0) | (1u << 4) | (1u << 8) | (1u << 15) | (1u << 23); }
+  else if (leaf == 1) { r[0] = 0x06d8; r[3] = 8u << 8; r[1] = 0; r[2] = (1u << 0) | (1u << 4) | (1u << 8) | (1u << 15) | (1u << 19) | (1u << 23) | (1u << 24) | (1u << 25) | (1u << 26); }
   else if (leaf == 0x80000000u) { r[0] = 0x80000000u; r[3] = r[1] = r[2] = 0; }
   else { r[0] = r[3] = r[1] = r[2] = 0; }
 }
@@ -1151,7 +1154,16 @@ void CPU::exec0f(int osz) {
       return;
     }
     default: {
-      if (osz == 2 && mmx(op)) return;
+      // MMX, SSE, SSE2: the mandatory prefix is the last F3h/F2h, else 66h (the prefixes are read again from the
+      // instruction's start, like fetch8 reads them: passing them along would cost every instruction a little)
+      int rep = 0;
+      for (uint32_t k = ipStart;; k = (k + 1) & ipMask) {
+        const uint8_t b = mem[(csLin + k) & addrMask];
+        if (b == 0x0f) break;
+        if (b == 0xf3) rep = 0xf3; else if (b == 0xf2) rep = 0xf2;
+      }
+      const int pfx = rep ? rep : osz != (csD ? 4 : 2) ? 0x66 : 0;
+      if (sse(op, pfx)) return;
       char m[48];
       Str(m, sizeof m).add("Invalid or unsupported opcode 0F ").hex(op, 2);
       ud(m);

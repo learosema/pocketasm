@@ -35,6 +35,7 @@ export class RemoteMachine {
     this.fontRam = new Uint8Array(0x10000); this.fontVersion = 0; this.textRows = 25; this.charHeight = 16; this.charMapSel = 0;
     this.mouse = null;
     this.fpu = null;
+    this.sse = null;
     this.pm = null;
     this.cursorShape = 0x0d0e; this.frame = { width: 320, height: 200, pixels: new Uint8Array(64000) };
     this.video = { graphics: false, cell: 9, blink: true, mono: false, cols: 80, start: 0, base: 0xb8000, underline: 31, mode: 3, attrDac: [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63] };
@@ -81,6 +82,7 @@ export class RemoteMachine {
       if (s.video) this.video = s.video;
       this.mouse = s.mouse;
       this.fpu = s.fpu;
+      this.sse = s.sse;
       this.pm = s.pm;
       if (s.font) this.fontRam = s.font;
       if (s.out) { this.output += s.out; if (this.output.length > 65536) this.output = this.output.slice(-32768); }

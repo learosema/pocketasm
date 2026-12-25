@@ -139,6 +139,37 @@ radius  dq 2.5
 area    dw 0
 ```
 
+## SSE and SSE2
+
+SSE and SSE2 instructions take `xmm0`…`xmm7` and 128-bit memory (`oword`, FASM: `dqword`; the scalar ones `ss`/`sd`
+take a `dword`/`qword`). A label's own size doesn't count here, so `movaps xmm0, [vec]` works with `vec dd 1.0, 2.0, 3.0,
+4.0`. `movaps`, `movdqa` and every packed instruction with a memory operand need it aligned to 16 bytes (`align 16`),
+otherwise the CPU stops with a general protection fault; `movups`/`movdqu` take any address. `movsd` and `cmpsd` with
+operands are the SSE2 instructions, without operands the string instructions. The compares also go by NASM's names with
+the predicate in them: `cmpltps xmm0, xmm1` is `cmpps xmm0, xmm1, 1`.
+
+SSE is enabled from the start (CR4.OSFXSR and OSXMMEXCPT are set, as an operating system would do; pure DOS doesn't,
+but many programs were only tested in a Windows DOS box). The arithmetic is exact like a real CPU's: rounding by
+MXCSR, its six exception flags, denormals, DAZ and FTZ, and the NaN rules. An exception unmasked in MXCSR stops the
+program with a message (or goes to an INT 13h handler the program installed: vector 19). `rcpps` and `rsqrtps` give the
+exact result, where a real CPU gives about 12 bits. The debugger shows the xmm registers and MXCSR once a program has
+used SSE (as floats, doubles or hex).
+
+```nasm
+        movaps  xmm0, [a]
+        mulps   xmm0, [b]       ; four products at once
+        movhlps xmm1, xmm0
+        addps   xmm0, xmm1
+        movaps  xmm1, xmm0
+        shufps  xmm1, xmm1, 1
+        addss   xmm0, xmm1      ; xmm0 = a . b (the dot product: 70)
+        cvtss2si eax, xmm0
+        ret
+align 16
+a       dd 1.0, 2.0, 3.0, 4.0
+b       dd 5.0, 6.0, 7.0, 8.0
+```
+
 ## Macros
 
 NASM:

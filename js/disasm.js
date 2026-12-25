@@ -1,4 +1,5 @@
-// disasm.js - a 16-bit x86 disassembler (8086 .. 386 integer instructions, a few 486/Pentium ones, the x87 FPU), real mode.
+// disasm.js - a 16/32-bit x86 disassembler (8086 .. 386 integer instructions, a few 486/Pentium ones, the x87 FPU, MMX,
+// SSE and SSE2).
 // The text follows ndisasm's syntax (lowercase, 0x hex, absolute jump targets, `byte +0x5` for sign-extended bytes), so
 // it can be compared with ndisasm; memory operands get a size where nothing else says it (`inc word [bx]`).
 //
@@ -14,16 +15,9 @@ const CC = ['o', 'no', 'c', 'nc', 'z', 'nz', 'na', 'a', 's', 'ns', 'pe', 'po', '
 const ALU = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp'];
 const SHIFT = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'sal', 'sar'];
 const MEM16 = ['bx+si', 'bx+di', 'bp+si', 'bp+di', 'si', 'di', 'bp', 'bx'];
-const SEG_PREFIX = { 0x26: 'es', 0x2e: 'cs', 0x36: 'ss', 0x3e: 'ds', 0x64: 'fs', 0x65: 'gs' };
+import { SIMD_BY_OP, CMP_PREDICATES, fitsModrm } from './simd.js';
 
-// MMX `op mm, mm/m64` (0F xx)
-const MMX = {
-  0x60: 'punpcklbw', 0x61: 'punpcklwd', 0x62: 'punpckldq', 0x63: 'packsswb', 0x64: 'pcmpgtb', 0x65: 'pcmpgtw', 0x66: 'pcmpgtd', 0x67: 'packuswb',
-  0x68: 'punpckhbw', 0x69: 'punpckhwd', 0x6a: 'punpckhdq', 0x6b: 'packssdw', 0x74: 'pcmpeqb', 0x75: 'pcmpeqw', 0x76: 'pcmpeqd',
-  0xd1: 'psrlw', 0xd2: 'psrld', 0xd3: 'psrlq', 0xd5: 'pmullw', 0xd8: 'psubusb', 0xd9: 'psubusw', 0xdb: 'pand', 0xdc: 'paddusb', 0xdd: 'paddusw', 0xdf: 'pandn',
-  0xe1: 'psraw', 0xe2: 'psrad', 0xe5: 'pmulhw', 0xe8: 'psubsb', 0xe9: 'psubsw', 0xeb: 'por', 0xec: 'paddsb', 0xed: 'paddsw', 0xef: 'pxor',
-  0xf1: 'psllw', 0xf2: 'pslld', 0xf3: 'psllq', 0xf5: 'pmaddwd', 0xf8: 'psubb', 0xf9: 'psubw', 0xfa: 'psubd', 0xfc: 'paddb', 0xfd: 'paddw', 0xfe: 'paddd',
-};
+const SEG_PREFIX = { 0x26: 'es', 0x2e: 'cs', 0x36: 'ss', 0x3e: 'ds', 0x64: 'fs', 0x65: 'gs' };
 
 const hex = (v) => '0x' + v.toString(16);
 const signed = (v, bits) => (v >= 2 ** (bits - 1) ? v - 2 ** bits : v);
@@ -230,15 +224,7 @@ export function disasm(read, ip = 0, { bits = 16 } = {}) {
     else if (op2 >= 0x90 && op2 < 0xa0) { const m = modrm(); set('set' + CC[op2 & 15], E(m, 8, true)); }
     else if (op2 >= 0xc8 && op2 <= 0xcf) set('bswap', R32[op2 & 7]);
     else if (op2 >= 0x40 && op2 < 0x50) { const m = modrm(); set('cmov' + CC[op2 & 15], G(m, vbits), E(m, vbits)); }
-    else if (!has66 && MMX[op2]) { const m = modrm(); set(MMX[op2], 'mm' + m.reg, m.mem ?? 'mm' + m.rm); }
-    else if (!has66 && op2 >= 0x71 && op2 <= 0x73) {
-      const m = modrm();
-      const name = { 0x71: ['psrlw', 'psraw', 'psllw'], 0x72: ['psrld', 'psrad', 'pslld'], 0x73: ['psrlq', null, 'psllq'] }[op2][(m.reg - 2) / 2];
-      if (m.mem !== null || ![2, 4, 6].includes(m.reg) || !name) return bad();
-      set(name, 'mm' + m.rm, hex(b()));
-    } else if (!has66 && (op2 === 0x6e || op2 === 0x7e)) { const m = modrm(); const rm = m.mem === null ? R32[m.rm] : 'dword ' + m.mem; if (op2 === 0x6e) set('movd', 'mm' + m.reg, rm); else set('movd', rm, 'mm' + m.reg); }
-    else if (!has66 && (op2 === 0x6f || op2 === 0x7f)) { const m = modrm(); const rm = m.mem ?? 'mm' + m.rm; if (op2 === 0x6f) set('movq', 'mm' + m.reg, rm); else set('movq', rm, 'mm' + m.reg); }
-    else if (op2 === 0x77) set('emms');
+    else if (simd(op2)) { /* MMX, SSE, SSE2 (simd.js) */ }
     else if (op2 === 0x00 || op2 === 0x01) { // sldt str lldt ltr verr verw / sgdt sidt lgdt lidt smsw lmsw invlpg
       const m = modrm();
       const name = (op2 ? ['sgdt', 'sidt', 'lgdt', 'lidt', 'smsw', null, 'lmsw', 'invlpg'] : ['sldt', 'str', 'lldt', 'ltr', 'verr', 'verw', null, null])[m.reg];
@@ -270,6 +256,36 @@ export function disasm(read, ip = 0, { bits = 16 } = {}) {
       else return bad();
     }
     return finish();
+  }
+
+  // MMX/SSE/SSE2 (the table in simd.js): the mandatory prefix is F2/F3 if there is one, else 66h, else none
+  function simd(op2) {
+    const tries = [];
+    if (rep) tries.push(rep);
+    if (has66) tries.push(0x66);
+    tries.push(0);
+    const peek = read(i) & 0xff;
+    for (const p of tries) {
+      const e = (SIMD_BY_OP.get(p * 256 + op2) || []).find((x) => (x.f === 'Z' && x.ext === undefined) || fitsModrm(x, peek));
+      if (!e) continue;
+      if (p === rep) rep = null; // (the prefix is part of the opcode: not shown as rep)
+      if (e.f === 'Z') { if (e.ext !== undefined) i++; set(e.mn); return true; }
+      const m = modrm();
+      const out = [];
+      for (const l of e.f.split(',')) {
+        if (l === 'V') out.push('xmm' + m.reg);
+        else if (l === 'P') out.push('mm' + m.reg);
+        else if (l === 'G') out.push(R32[m.reg]);
+        else if (l === 'I') out.push(hex(b()));
+        else if (m.mem !== null) out.push(m.mem);
+        else out.push(l === 'W' || l === 'U' ? 'xmm' + m.rm : l === 'Q' || l === 'N' ? 'mm' + m.rm : (e.msz === 2 ? R16 : R32)[m.rm]);
+      }
+      let mn = e.mn;
+      if (op2 === 0xc2) { const n = parseInt(out[2], 16); if (n < 8) { mn = 'cmp' + CMP_PREDICATES[n] + mn.slice(3); out.pop(); } }
+      set(mn, ...out);
+      return true;
+    }
+    return false;
   }
 
   // x87 (D8-DF): sets the instruction; false for an encoding that isn't one

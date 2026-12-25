@@ -52,6 +52,14 @@ EXPORT(pa_fpu_state) double *pa_fpu_state() {
   fpuState[8] = c.fsw; fpuState[9] = c.fcw; fpuState[10] = c.ftw; fpuState[11] = c.fpuUsed;
   return fpuState;
 }
+// SSE for the debugger: xmm0..xmm7 (4 dwords each, the lowest first), MXCSR, whether an SSE instruction ran, CR4
+static uint32_t sseState[35];
+EXPORT(pa_sse_state) uint32_t *pa_sse_state() {
+  const CPU &c = M.cpu;
+  for (int i = 0; i < 8; i++) for (int k = 0; k < 2; k++) { sseState[4 * i + 2 * k] = uint32_t(c.xmm[i][k]); sseState[4 * i + 2 * k + 1] = uint32_t(c.xmm[i][k] >> 32); }
+  sseState[32] = c.mxcsr; sseState[33] = c.sseUsed; sseState[34] = c.cr[4];
+  return sseState;
+}
 // protected mode for the debugger: cr0, gdt base/limit, idt base/limit, cached mask, csD, ssB, then per segment
 // register base, limit, offset mask (6 × 3)
 static uint32_t pmState[36];
