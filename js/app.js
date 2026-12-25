@@ -2077,8 +2077,8 @@ function renderPairBar() {
   let msg = '', acts = '', cls = '', extra = '';
   if (c.state === 'none') {
     const want = newSourceName(exe);
-    msg = c.isExe ? `No source for <b>${esc(name)}</b> next to it. (Creating one from an .EXE isn’t possible yet.)` : `No source for <b>${esc(name)}</b> next to it.`;
-    if (!c.isExe) acts = btn('create', `Create ${want} from it`, true);
+    msg = `No source for <b>${esc(name)}</b> next to it.`;
+    acts = btn('create', `Create ${want} from it`, true);
   } else if (c.state === 'match') {
     cls = ' ok';
     msg = `<b>${esc(srcName)}</b> builds exactly this file.`; acts = btn('open', `Open ${srcName}`);
@@ -2092,7 +2092,7 @@ function renderPairBar() {
     const first = c.diffs[0];
     msg = `<b>${esc(srcName)}</b> doesn’t build <b>${esc(name)}</b>: ${c.diffs.length.toLocaleString('en')} ${c.diffs.length > 1 ? 'bytes differ' : 'byte differs'}, the first at ${hex4(c.org + first)}h.${sizes}`;
     if (pairConfirm === 'replace') { msg += ` Replace ${esc(srcName)} with a new disassembly of ${esc(name)}?`; acts = btn('replace-yes', 'Replace', true) + btn('replace-no', 'Cancel'); }
-    else acts = btn('build', `Build ${name} from the source`) + btn('runexe', `Run ${name} as it is`) + (c.isExe ? '' : btn('replace', 'Disassemble again')) + btn('diffs', pairShowDiffs ? 'Hide the differences' : 'Show the differences')
+    else acts = btn('build', `Build ${name} from the source`) + btn('runexe', `Run ${name} as it is`) + btn('replace', 'Disassemble again') + btn('diffs', pairShowDiffs ? 'Hide the differences' : 'Show the differences')
       + (pane === 'disasm' ? btn('open', `Open ${srcName}`) : btn('openexe', `Open ${name}`));
     if (pairShowDiffs) extra = diffList(c);
   }

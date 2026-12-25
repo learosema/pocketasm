@@ -194,3 +194,14 @@ describe('dq: 64-bit integers exactly (round 7)', () => {
     assert.match(assemble('dq 18446744073709551616', { syntax: 'nasm' }).errors[0].msg, /out of range/);
   });
 });
+
+describe('dup inside strings', () => {
+  it("doesn't take a string with 'dup' in it for `count dup value` (db ' duplicate')", () => {
+    const { assemble: asm } = { assemble };
+    for (const [src, hex] of [["db ' duplicate'", '206475706c6963617465'], ["db 'a dup b', 2 dup (7)", '612064757020620707'], ['db 3 dup 1', '010101']]) {
+      const r = asm(src, { syntax: 'nasm' });
+      assert.deepEqual(r.errors, [], src);
+      assert.equal(Buffer.from(r.bytes).toString('hex'), hex, src);
+    }
+  });
+});
