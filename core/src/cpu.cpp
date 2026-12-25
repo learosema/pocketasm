@@ -117,6 +117,7 @@ void CPU::deliverException() {
 }
 
 void CPU::ud(const char *msg) { raise(6, -1, msg); }
+void CPU::nm() { raise(7, -1, "Device not available: an FPU instruction with CR0.TS or EM set"); }
 void CPU::tooLong() { raise(13, 0, "General protection: an instruction longer than 15 bytes"); }
 
 void CPU::fault(const char *msg) {
@@ -647,7 +648,7 @@ void CPU::exec() {
       return;
     }
     case 0x9a: { const uint32_t off = fetchImm(osz), seg = fetch16(); if (pe()) { farTransfer(seg, off, true, osz); return; } push(s[CS], osz); push(ip, osz); farJump(seg, off); return; }
-    case 0x9b: return;
+    case 0x9b: if (__builtin_expect((cr[0] & 0xa) == 0xa, 0)) nm(); return; // fwait: #NM with TS and MP
     case 0x9c: push(osz == 2 ? fl & 0xffff : fl & 0x00fcffffu, osz); return;
     case 0x9d: {
       uint32_t f = pop(osz);

@@ -66,6 +66,7 @@ public:
   __attribute__((noinline)) void raise(int vec, int err, const char *msg) const;
   /** #UD (an invalid opcode): one argument, so the many call sites in exec() stay small. */
   __attribute__((noinline)) void ud(const char *msg);
+  __attribute__((noinline)) void nm(); // #NM: the FPU with CR0.TS/EM set
   __attribute__((noinline)) void tooLong(); // #GP(0): more than 15 bytes (in the prefix loop: kept out of it)
   __attribute__((noinline)) void deliverException();
 
@@ -222,6 +223,10 @@ private:
   bool verify(uint32_t sel, bool write);
   bool ioAllowed(uint32_t port, int size);
   bool ring0(const char *what);
+  enum { TS_JMP, TS_CALL, TS_INT, TS_IRET };
+  void taskSwitch(uint32_t sel, uint64_t d, int reason, int err);
+  void taskViaGate(uint32_t tsel, int reason, int err);
+  void tlbFlush() {} // (paging: the next step)
   __attribute__((noinline)) void ioOp(uint32_t op, int osz, int rep);
   __attribute__((noinline)) void iopl(const char *what); // #GP(0): cli/sti above IOPL
   uint64_t descriptor(uint32_t sel);
