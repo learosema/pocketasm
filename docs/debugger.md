@@ -44,8 +44,10 @@ land in the BIOS. A step on `hlt` waits for the next interrupt.
   rounding mode from the control word.
 - **Stack:** the words at `SS:SP` and above (`>` marks the top).
 - **Memory:** 128 bytes in hex and ASCII. Type an address: `cs:100`, `ds:0`, `a000:0`, `es:di`, `1234:5678`, or a
-  register like `si` (with DS). It starts at the program's entry point. The bytes of the current instruction are
-  highlighted.
+  register like `si` (with DS). A number with 5 or more hex digits is a linear address, also beyond the first
+  megabyte: `110000` (the HMA, XMS), `200000`. In protected mode `ds:esi` and the like use the segment's base from its
+  descriptor, and linear addresses go through paging (`??`: a page that isn't present). It starts at the program's
+  entry point. The bytes of the current instruction are highlighted.
 
 ## Programs without source
 

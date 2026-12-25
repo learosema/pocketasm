@@ -95,6 +95,7 @@ function snapshot() {
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
       mouse: m.mouse, fpu: m.fpu, sse: m.sse, pm: m.pm,
+      memWin: memWin ? { addr: memWin.addr, ...m.peekLinear(memWin.addr, memWin.len) } : null,
     },
   }, [buf]);
   lastSnap = performance.now();
@@ -257,7 +258,10 @@ const COMMANDS = {
   midiMode({ mode }) { m.midiMode = mode; },
   midiIn({ bytes }) { for (const b of bytes) m.midiIn(b); },
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
+  /** The debugger's memory view at a linear address (beyond 1 MB, protected mode): sent with every snapshot. null: none. */
+  memWindow({ addr, len }) { memWin = addr == null ? null : { addr: addr >>> 0, len: Math.min(len | 0, 256) }; },
 };
+let memWin = null;
 
 const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply']); // no snapshot needed afterwards
 

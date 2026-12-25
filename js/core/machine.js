@@ -285,6 +285,13 @@ export class Machine {
     return { used: !!v[11], st: Array.from(v.subarray(0, 8)), empty: Array.from({ length: 8 }, (_, i) => ((tw >> (((top + i) & 7) * 2)) & 3) === 3), sw, cw: v[9], tw };
   }
 
+  /** `n` bytes (at most 256) at a linear address, through paging: { bytes, mapped } (the debugger's memory view). */
+  peekLinear(lin, n) {
+    n = this.x.pa_peek(lin >>> 0, n);
+    const v = new Uint8Array(this.x.memory.buffer, this.x.pa_peek_buf(), 512);
+    return { bytes: v.slice(0, n), mapped: v.slice(256, 256 + n) };
+  }
+
   /** SSE: { used (an SSE instruction ran since the reset), xmm: [8 × [4 dwords, the lowest first]], mxcsr, cr4 }. */
   get sse() {
     const v = new Uint32Array(this.x.memory.buffer, this.x.pa_sse_state(), 35);

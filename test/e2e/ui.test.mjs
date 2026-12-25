@@ -763,6 +763,26 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('debugger: the memory view shows linear addresses beyond 1 MB, and protected-mode segments by their base', async () => {
+    const page = await openApp(browser, server.url, { width: 1280, height: 800 });
+    await setSource(page, ['org 100h', '        cli', '        in al, 92h', '        or al, 2', '        out 92h, al', '        lgdt [gdtr]', '        mov eax, cr0', '        or al, 1', '        mov cr0, eax',
+      '        jmp dword 08h:10000h + pm32', 'bits 32', 'pm32:   mov ax, 10h', '        mov ds, ax', '        mov dword [200000h], 0DDCCBBAAh', '        mov esi, 200000h', '        jmp $',
+      'gdt:    dq 0', '        dw 0FFFFh, 0, 9A00h, 0CFh', '        dw 0FFFFh, 0, 9200h, 0CFh', 'gdtr:   dw $ - gdt - 1', '        dd 10000h + gdt', ''].join('\n'));
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await app(page, (p) => p.editor.toggleBreakpoint(16)); // jmp $
+    await run(page);
+    await waitForStop(page, 16);
+    await page.click('[data-view="debug"]');
+    await page.fill('#memaddr', '200000');
+    await page.waitForFunction(() => /^200000 AA BB CC DD/.test(document.querySelector('#mem').textContent));
+    await page.fill('#memaddr', 'ds:esi');
+    await page.waitForFunction(() => /^200000 AA BB CC DD/.test(document.querySelector('#mem').textContent));
+    await page.fill('#memaddr', 'cs:10100'); // (the code segment's base is 0: the program is at 10100h)
+    await page.waitForFunction(() => /^010100 FA E4 92 0C 02/.test(document.querySelector('#mem').textContent));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('debugger in protected mode: a breakpoint in 32-bit code stops on its line; the Protected mode section shows CR0 and the descriptors', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     await setSource(page, ['org 100h', '        cli', '        lgdt [gdtr]', '        mov eax, cr0', '        or al, 1', '        mov cr0, eax',
@@ -1302,6 +1322,53 @@ idtr:   dw idt_end - idt - 1
         await page.waitForFunction(() => !window.__pocketasm.project.config.drives);
       });
       assert.equal((await config()).drives, undefined);
+    });
+
+    it('sets the start folder (run.cwd) from the folders DOS can reach', async () => {
+      await app(page, (p) => { p.project.mkdir('games'); p.project.mkdir('Long folder name'); });
+      await settings(page, async () => {
+        const opts = await page.$$eval('#set-cwd option', (os) => os.map((o) => o.value));
+        assert.ok(opts.includes('games') && !opts.includes('Long folder name'), 'only 8.3 folders: ' + opts.join(','));
+        await page.selectOption('#set-cwd', 'games');
+        await page.waitForFunction(() => window.__pocketasm.project.config.run?.cwd === 'games');
+        await page.selectOption('#set-cwd', '');
+        await page.waitForFunction(() => !window.__pocketasm.project.config.run?.cwd);
+      });
+    });
+
+    it('lists programs that run first (autoexec): add, command line, order, remove', async () => {
+      await app(page, (p) => { p.project.write('TSR.COM', new Uint8Array([0xc3])); p.project.write('drv.asm', 'org 100h\nret\n'); });
+      await settings(page, async () => {
+        await page.click('#set-autoexec-add');
+        await page.waitForFunction(() => document.querySelectorAll('#set-autoexec .row').length === 1);
+        await page.selectOption('#set-autoexec select[aria-label="Program 1"]', 'TSR.COM');
+        await page.fill('#set-autoexec input[aria-label="Command line of program 1"]', '/A220 /I5');
+        await page.waitForFunction(() => JSON.stringify(window.__pocketasm.project.config.autoexec) === '["TSR.COM /A220 /I5"]');
+        await page.click('#set-autoexec-add');
+        await page.waitForFunction(() => document.querySelectorAll('#set-autoexec .row').length === 2);
+        await page.selectOption('#set-autoexec select[aria-label="Program 2"]', 'drv.asm');
+        await page.click('#set-autoexec button[aria-label="Move program 2 up"]');
+        await page.waitForFunction(() => JSON.stringify(window.__pocketasm.project.config.autoexec) === '["drv.asm","TSR.COM /A220 /I5"]');
+        await page.click('#set-autoexec button[aria-label="Remove program 1"]');
+        await page.click('#set-autoexec button[aria-label="Remove program 1"]');
+        await page.waitForFunction(() => window.__pocketasm.project.config.autoexec === undefined);
+      });
+      assert.equal((await config()).autoexec, undefined);
+    });
+
+    it('sets the memory above 1 MB, and refuses more than 15,296 KB together', async () => {
+      await settings(page, async () => {
+        await page.fill('#set-xms', '1024');
+        await page.waitForFunction(() => window.__pocketasm.project.config.memory?.xms === 1024);
+        await page.fill('#set-ems', '15000');
+        await page.waitForFunction(() => document.querySelector('#set-memory-hint').classList.contains('err'));
+        await page.waitForTimeout(700);
+        assert.equal(await app(page, (p) => p.project.config.memory?.ems), undefined, 'not saved');
+        await page.fill('#set-ems', '0');
+        await page.waitForFunction(() => window.__pocketasm.project.config.memory?.ems === 0);
+        await page.fill('#set-xms', ''); await page.fill('#set-ems', '');
+        await page.waitForFunction(() => window.__pocketasm.project.config.memory === undefined);
+      });
     });
 
     it('changes the editor font size (this device)', async () => {

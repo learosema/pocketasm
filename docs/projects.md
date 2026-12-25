@@ -110,7 +110,8 @@ when you edit it.
 | `gamepad` | keys for a game controller's buttons (`up` `down` `left` `right` `a` `b` `x` `y` `l` `r` `select` `start`), as key codes like `"Space"`, `"KeyZ"`, `"ControlLeft"`, `"ArrowUp"`, or `"none"`; only the changes from the [default](getting-started.md) |
 | `drives` | extra drive letters (`D`–`Z`) for folders of the project: `{ "D": "assets" }` makes `assets` drive D: |
 
-**⚙ Settings** shows the same settings under *Project*. Settings of this device (theme, editor font, sound, MIDI
+**⚙ Settings** shows the same settings under *Project* (`autoexec` as *Before the program*: the files in order, each
+with its command line; `run.cwd` as *Start folder*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
 devices, speed) are not part of a project.
 
 ## Folders and trust

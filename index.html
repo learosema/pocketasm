@@ -142,7 +142,7 @@
         <div id="sse" hidden></div>
         <h3 class="dbg-h desk">Memory</h3>
         <div class="memctl">
-          <label>Memory <input id="memaddr" name="mem-address" value="cs:100" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+          <label>Memory <input id="memaddr" name="mem-address" value="cs:100" title="seg:offset (ds:si), an offset in DS, or a linear address with 5 or more hex digits (110000: beyond 1 MB)" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
           <label>Stack</label>
         </div>
         <pre id="mem"></pre>
@@ -259,6 +259,16 @@
         <select id="set-stdin" title="A file the program reads as standard input, like prog &lt; file.txt"></select>
         <label for="set-output">Output file</label>
         <input id="set-output" name="set-output" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="e.g. GAME.COM (Run writes the program into the project)">
+        <label for="set-cwd">Start folder</label>
+        <select id="set-cwd" title="The program's current directory when it starts"></select>
+        <span>Before the program</span>
+        <div id="set-autoexec" class="drives" title="Programs that run first, like an AUTOEXEC.BAT: drivers and TSRs stay in memory"></div>
+        <span>Memory above 1 MB</span>
+        <div id="set-memory" class="memrow">
+          <label>XMS <input id="set-xms" name="set-xms" type="number" min="0" max="15296" step="64" inputmode="numeric" placeholder="11200"> KB</label>
+          <label>EMS <input id="set-ems" name="set-ems" type="number" min="0" max="15296" step="16" inputmode="numeric" placeholder="4096"> KB</label>
+          <span class="hint" id="set-memory-hint">Empty: the default. 0: no XMS or EMS driver. At most 15,296 KB together.</span>
+        </div>
         <span>Drives</span>
         <div id="set-drives" class="drives"></div>
         <span>Game controller</span>
