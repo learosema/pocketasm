@@ -181,7 +181,7 @@ describe('NASM conditional assembly', () => {
   });
 });
 
-describe('dq: 64-bit integers exactly (round 7)', () => {
+describe('dq and 64-bit expressions exactly (round 7)', () => {
   const bytes = (src, syntax = 'nasm') => [...ok(src, { syntax }).bytes].map((b) => b.toString(16).padStart(2, '0')).join(' ');
   it('keeps every bit of constants above 2^53 (hex, decimal, negative), in NASM and FASM syntax', () => {
     assert.equal(bytes('dq 0123456789ABCDEFh'), 'ef cd ab 89 67 45 23 01');
@@ -192,6 +192,17 @@ describe('dq: 64-bit integers exactly (round 7)', () => {
   });
   it('a constant that doesn\'t fit is an error', () => {
     assert.match(assemble('dq 18446744073709551616', { syntax: 'nasm' }).errors[0].msg, /out of range/);
+  });
+  it('computes 64-bit expressions exactly: NASM wraps at 64 bits (>> of a big value is logical), FASM keeps them exact', () => {
+    assert.equal(bytes('dq (1 << 63) - 1'), 'ff ff ff ff ff ff ff 7f');
+    assert.equal(bytes('dq (1 << 63) >> 4'), '00 00 00 00 00 00 00 08');
+    assert.equal(bytes('dq 0x8000000000000000 + 0x8000000000000000'), '00 00 00 00 00 00 00 00', 'wraps');
+    assert.equal(bytes('dq 0xfedcba9876543210 & 0x0000ffff0000ffff'), '10 32 00 00 98 ba 00 00', 'bitwise beyond 32 bits');
+    assert.equal(bytes('big equ 1 << 40\ndq big * 3 + 1'), '01 00 00 00 00 03 00 00', 'a constant keeps its value');
+    assert.equal(bytes('dq (1 shl 63) shr 4', 'fasm'), '00 00 00 00 00 00 00 08');
+    assert.equal(bytes('dq -1 shr 1', 'fasm'), '00 00 00 00 00 00 00 00', "FASM's shr rounds toward zero");
+    assert.match(assemble('dq 1 shl 64', { syntax: 'fasm' }).errors[0].msg, /out of range/, "FASM doesn't wrap");
+    assert.equal(bytes('mov eax, 0x123456789 >> 4\nmov ebx, (0x100000000 | 5) & 0xffffffff'), '66 b8 78 56 34 12 66 bb 05 00 00 00', 'smaller results from big values');
   });
 });
 

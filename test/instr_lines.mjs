@@ -144,3 +144,9 @@ add('jmp dword 8:12345678h'); add('jmp word 8:1234h'); add('call dword 10h:1000h
   }
 }
 add('movsd'); add('cmpsd'); add('rep movsd'); add('pause');
+// 64-bit expressions (round 7): exact beyond 2^53, bitwise beyond 32 bits, wrapping at 64 bits like nasm
+for (const e of ['1 << 60', '(1 << 63) - 1', '1 << 63', '(1 << 63) >> 4', '0xffffffff * 0xffffffff', '0x123456789abcdef0 ^ 0xff', '0xffffffffffffffff',
+  '0x100000000 | 1', '~0', '0x8000000000000000 + 0x8000000000000000', '12345678901234567890', '-9223372036854775808', '0xfedcba9876543210 & 0x0000ffff0000ffff',
+  '(0x123456789 << 20) + 0xabc', '0x7fffffffffffffff * 2'])
+  add(`dq ${e}`);
+add('mov eax, (0x100000000 | 5) & 0xffffffff'); add('mov eax, 0x123456789 >> 4'); add('mov ebx, 0x1234567890 >> 16 & 0xffff');
