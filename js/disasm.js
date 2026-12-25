@@ -261,6 +261,7 @@ export function disasm(read, ip = 0, { bits = 16 } = {}) {
       else if (op2 === 0xaf) { const m = modrm(); set('imul', G(m, vbits), E(m, vbits)); }
       else if (op2 === 0xb6 || op2 === 0xbe) { const m = modrm(); set(op2 === 0xb6 ? 'movzx' : 'movsx', G(m, vbits), E(m, 8, true)); }
       else if (op2 === 0xb7 || op2 === 0xbf) { const m = modrm(); set(op2 === 0xb7 ? 'movzx' : 'movsx', G(m, vbits), E(m, 16, true)); }
+      else if (op2 === 0x02 || op2 === 0x03) { const m = modrm(); set(op2 === 0x02 ? 'lar' : 'lsl', G(m, vbits), E(m, 16)); }
       else if (op2 === 0xbc || op2 === 0xbd) { const m = modrm(); set(op2 === 0xbc ? 'bsf' : 'bsr', G(m, vbits), E(m, vbits)); }
       else if (op2 === 0xb0 || op2 === 0xb1) { const m = modrm(); const bits = op2 & 1 ? vbits : 8; set('cmpxchg', E(m, bits), G(m, bits)); }
       else if (op2 === 0xc0 || op2 === 0xc1) { const m = modrm(); const bits = op2 & 1 ? vbits : 8; set('xadd', E(m, bits), G(m, bits)); }
