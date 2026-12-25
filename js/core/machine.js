@@ -73,6 +73,18 @@ class CPU {
   intr(n) { this.x.pa_cpu_intr(n); }
 }
 
+/**
+ * What DOS loads of a program file: an .exe (MZ or ZM header) up to the end of the load image its header gives; data
+ * appended to it (Second Reality: 1.4 MB of music and pictures after a 27 KB program) stays in the file. Other files as
+ * they are.
+ */
+export function loadImage(bytes) {
+  if (bytes.length < 0x1c || !((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d))) return bytes;
+  const pages = bytes[4] | (bytes[5] << 8), last = bytes[2] | (bytes[3] << 8);
+  const end = pages * 512 - (last ? 512 - last : 0);
+  return end > 0 && end < bytes.length ? bytes.subarray(0, end) : bytes;
+}
+
 export class Machine {
   constructor() {
     let x = null;
@@ -165,6 +177,7 @@ export class Machine {
    */
   load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {} } = {}) {
     this.output = '';
+    if (exe) bytes = loadImage(bytes); // (what DOS loads: data appended to an .exe stays in the file)
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
     this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
     const dosProgram = org === 0x100 || exe;
@@ -179,9 +192,9 @@ export class Machine {
       if (e) throw new Error(e === 8 ? 'Program does not fit into the memory the autoexec programs left' : `Program: ${DOS_ERRORS[e] || 'error ' + e}`);
       this.dos.dta = { seg: this.loadSeg, off: 0x80 };
     } else {
-      this.toLoadBuf(bytes);
-      if (exe) { if (!this.x.pa_load_exe(bytes.length)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
-      else if (!this.x.pa_load(bytes.length, org)) throw new Error('Program does not fit into conventional memory');
+      const n = this.toLoadBuf(bytes);
+      if (exe) { if (!this.x.pa_load_exe(n)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
+      else if (!this.x.pa_load(n, org)) throw new Error('Program does not fit into conventional memory');
       this.dos.reset(this.loadSeg);
     }
     if (cwd) this.dos.chdir(cwd);
@@ -201,8 +214,7 @@ export class Machine {
 
   /** Starts a DOS program from `bytes` (a .COM, or an .exe by its signature) at load time. Returns 0 or a DOS error code. */
   _exec(bytes, exe = isExe(bytes)) {
-    this.toLoadBuf(bytes);
-    return this.x.pa_exec_top(bytes.length, exe ? 1 : 0);
+    return this.x.pa_exec_top(this.toLoadBuf(bytes), exe ? 1 : 0);
   }
 
   /** Runs an autoexec program until it ends or stays resident ({ psp, resident }); throws if it doesn't. */
@@ -237,10 +249,15 @@ export class Machine {
     this.mem[psp + 0x81 + text.length] = 0x0d;
   }
 
-  /** Copies a program into the core's load buffer (for pa_load, pa_exec …). */
+  /**
+   * Copies a program into the core's load buffer (for pa_load, pa_exec …): an .exe up to the end of its load image (data
+   * appended to the file stays there, like DOS does it). Returns the number of bytes copied.
+   */
   toLoadBuf(bytes) {
+    bytes = loadImage(bytes);
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
     new Uint8Array(this.x.memory.buffer, this.x.pa_load_buf(), bytes.length).set(bytes);
+    return bytes.length;
   }
   /** The command line for INT 21h/4Bh (length byte, text, CR). */
   tailBuf() { return new Uint8Array(this.x.memory.buffer, this.x.pa_tail_buf(), 128); }

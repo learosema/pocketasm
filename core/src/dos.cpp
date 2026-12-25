@@ -48,7 +48,7 @@ void Machine::dosInit() {
   wr16(psp + LOL_OFF - 2, SHELL_MCB);
   std::memcpy(mem + (SHELL_ENV << 4), MASTER_ENV, sizeof MASTER_ENV);
   curPsp = SHELL_PSP;
-  execDepth = 0;
+  execDepth = 0; kidCount = 0; dosScan = 0;
   lastReturn = 0;
 }
 
@@ -313,6 +313,18 @@ void Machine::endProgram(uint32_t code, bool resident, uint32_t keep, const char
     wr16((0x22 + i) * 4, rd16(p + 0x0a + 4 * i));
     wr16((0x22 + i) * 4 + 2, rd16(p + 0x0c + 4 * i));
   }
+  for (int k = kidCount - 1; k >= 0; k--) {
+    if (kids[k].psp != psp) continue;
+    // a PSP made with 55h: on to its terminate address, the parent current again, on the parent's stack
+    const Kid kid = kids[k];
+    kids[k] = kids[--kidCount];
+    curPsp = kid.parent;
+    // (INT 21h returns through the BIOS stub's iret: it pops the terminate address from the parent's stack)
+    const uint32_t sp = (kid.sp - 6) & 0xffff, f = (uint32_t(kid.ss) << 4) + sp;
+    wr16(f, rd16(p + 0x0a)); wr16(f + 2, rd16(p + 0x0c)); wr16(f + 4, cpu.fl & 0xffff);
+    cpu.loadSeg(SS, kid.ss); cpu.setReg(4, 2, sp);
+    return;
+  }
   if (execDepth == 0) {
     curPsp = SHELL_PSP;
     exitCode = int32_t(code & 0xff);
@@ -347,6 +359,18 @@ bool Machine::int21Process(uint32_t ah, uint32_t al) {
     }
     case 0x4d: cpu.setReg(0, 2, lastReturn); lastReturn = 0; cpu.setStackedFlags(CF, 0); return true;
     case 0x51: case 0x62: cpu.setReg(3, 2, curPsp); return true;
+    case 0x50: curPsp = r[3] & 0xffff; return true; // set the current PSP
+    case 0x55: { // create a child PSP at DX (a copy of the current one, memory top SI); it becomes the current PSP
+      const uint32_t np = r[2] & 0xffff, to = np << 4, from = curPsp << 4;
+      if (to + 0x100 > MEM_SIZE) return true;
+      std::memmove(mem + to, mem + from, 0x100);
+      wr16(to + 2, r[6] & 0xffff);
+      for (int i = 0; i < 3; i++) { wr16(to + 0x0a + 4 * i, rd16((0x22 + i) * 4)); wr16(to + 0x0c + 4 * i, rd16((0x22 + i) * 4 + 2)); }
+      wr16(to + 0x16, curPsp);
+      if (kidCount < 8) kids[kidCount++] = { uint16_t(np), uint16_t(curPsp), cpu.s[SS], uint16_t(cpu.sp() + 6) }; // (the stack before INT 21h)
+      curPsp = np;
+      return true;
+    }
     case 0x52: cpu.s[ES] = uint16_t(SHELL_PSP); cpu.setReg(3, 2, LOL_OFF); return true;
     case 0x48: {
       uint32_t largest, err;

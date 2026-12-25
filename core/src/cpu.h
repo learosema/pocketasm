@@ -277,6 +277,10 @@ public:
   uint64_t xmm[8][2] = {};
   uint32_t mxcsr = 0x1f80;
   uint8_t sseUsed = 0; // an SSE instruction ran since the reset (the debugger shows the xmm registers then)
+  // the trap flag (TF): after each instruction that started with TF set, INT 1 (the run loop steps with traceStep()
+  // while TF is on: only popf, iret and task switches turn it on, and they leave the fast path anyway)
+  uint8_t tookInt = 0; // the instruction went into an interrupt (INT n, an exception): no trap after it
+  void traceStep();
 };
 
 } // namespace pa

@@ -177,7 +177,7 @@ DOS functions read standard input and write standard output: see [Standard input
 | 02h | write a character | DL = character | |
 | 06h | direct console I/O | DL = FFh: read without waiting; otherwise write DL | read: ZF = 0 and AL = character, or ZF = 1 |
 | 07h | read a character, no echo | | AL = character |
-| 08h | read a character, no echo | | AL = character |
+| 08h | read a character, no echo | | AL = character. An extended key (arrows, F1…) comes as two: 00h, then its scan code with the next call (also 01h, 06h, 07h) |
 | 09h | write a string | DS:DX = text ending with `$` | |
 | 0Ah | buffered input (a line) | DS:DX = buffer: byte 0 = size, gets byte 1 = count, then the characters and a CR | edits with Backspace, ends with Enter |
 | 0Bh | input available? | | AL = FFh yes, 0 no |
@@ -196,8 +196,10 @@ DOS functions read standard input and write standard output: see [Standard input
 | 4Bh | load an overlay | AL = 03h, DS:DX = file name, ES:BX = load segment, relocation factor | |
 | 4Ch | end the program | AL = exit code | |
 | 4Dh | return code of the last program | | AL = its exit code, AH = 0 (ended) or 3 (stayed resident) |
+| 50h | set the current PSP | BX = PSP segment | (DOS-level: which program's PSP 51h/62h report and 4Ch ends) |
 | 51h | get the PSP segment | | BX = PSP segment of the running program |
 | 52h | list of lists | | ES:BX; the word at ES:[BX-2] is the first memory block's segment |
+| 55h | create a child PSP | DX = segment for it, SI = its memory top | a copy of the current PSP (parent = the current one), now the current PSP; when that "program" ends (4Ch), DOS goes to the terminate address in it (PSP:0Ah) with the parent current again (program loaders like Second Reality's use this) |
 | 62h | get the PSP segment | | BX = PSP segment of the running program |
 
 Unlisted functions return CF = 1, AX = 1 (invalid function).

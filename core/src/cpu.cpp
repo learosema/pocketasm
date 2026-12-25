@@ -431,7 +431,16 @@ bool CPU::cond(int cc) const {
 }
 
 /** Software or hardware interrupt: push FLAGS/CS/IP and jump through the vector table. */
+/** One instruction with the trap flag on: if TF was set when it started, a single-step trap (INT 1) follows it. */
+void CPU::traceStep() {
+  const bool tf = fl & TF;
+  tookInt = 0;
+  if (pgOn) stepPaged(); else step();
+  if (tf && !exc && !tookInt && !hasError) { ipStart = ip; spStart = r[4]; spIc = icount; intr(1); }
+}
+
 void CPU::intr(int n) {
+  tookInt = 1;
   if (pe()) { pmIntr(n); return; }
   softInt = 0;
   push(fl & 0xffff, 2);
@@ -725,7 +734,11 @@ void CPU::exec() {
     case 0xc9: setSp(r[5]); setReg(5, osz, pop(osz)); return;
     case 0xca: { const uint32_t n = fetch16(); if (pe()) { farReturn(osz, n); return; } const uint32_t nip = pop(osz), sel = pop(osz); farJump(sel, nip); setSp(sp() + n); return; }
     case 0xcb: { if (pe()) { farReturn(osz, 0); return; } const uint32_t nip = pop(osz), sel = pop(osz); farJump(sel, nip); return; }
-    case 0xcc: softInt = 1; intr(3); breakHit = 1; return;
+    case 0xcc: { // int3: a breakpoint for the debugger, unless the program installed its own INT 3 handler (a call then)
+      const uint32_t a = (idtBase + 12) & addrMask;
+      const bool own = !pe() && !(mem[a] == uint8_t(BIOS_BASE + 3) && mem[a + 1] == uint8_t((BIOS_BASE + 3) >> 8) && mem[a + 2] == uint8_t(BIOS_SEG) && mem[a + 3] == uint8_t(BIOS_SEG >> 8));
+      softInt = 1; intr(3); if (!own) breakHit = 1; return;
+    }
     case 0xcd: { const int n = int(fetch8()); softInt = 1; intr(n); return; }
     case 0xce: if (fl & OF) { softInt = 1; intr(4); } return;
     case 0xcf: iret(osz); irqWindow = 1; return;

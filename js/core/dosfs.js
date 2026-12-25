@@ -369,15 +369,15 @@ export class DosFs {
         if (!f) return fail(p.device ? ERR.NOT_FOUND : p.drive.dirs.has(p.drive.parent(p.path)) ? ERR.NOT_FOUND : ERR.PATH);
         const word = (seg, off) => rd(seg, off) | (rd(seg, off + 1) << 8);
         const exe = isExe(f.data);
-        m.toLoadBuf(f.data);
-        if (al === 3) { const e = m.x.pa_load_overlay(f.data.length, exe ? 1 : 0, word(ES, bx), word(ES, bx + 2)); return e ? fail(e) : ok(); }
+        const len = m.toLoadBuf(f.data.subarray(0, f.size ?? f.data.length));
+        if (al === 3) { const e = m.x.pa_load_overlay(len, exe ? 1 : 0, word(ES, bx), word(ES, bx + 2)); return e ? fail(e) : ok(); }
         // parameter block: environment segment (0 = a copy of the parent's), command line (far pointer), 2 FCBs
         const tail = m.tailBuf(), tailOff = word(ES, bx + 2), tailSeg = word(ES, bx + 4);
         const n = Math.min(126, rd(tailSeg, tailOff));
         tail[0] = n;
         for (let i = 0; i < n; i++) tail[1 + i] = rd(tailSeg, tailOff + 1 + i);
         tail[1 + n] = 13;
-        const e = al === 1 ? m.x.pa_exec_load(f.data.length, exe ? 1 : 0, word(ES, bx)) : m.x.pa_exec(f.data.length, exe ? 1 : 0, word(ES, bx));
+        const e = al === 1 ? m.x.pa_exec_load(len, exe ? 1 : 0, word(ES, bx)) : m.x.pa_exec(len, exe ? 1 : 0, word(ES, bx));
         if (e) return fail(e);
         // the program runs now (4B00h: the registers are its own; 4B01h: its PSP is the current one): its path, its
         // DTA, its own handle table (the parent's files, except those opened as private: bit 7 of the open mode)

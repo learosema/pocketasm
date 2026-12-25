@@ -2,6 +2,9 @@
 
 The emulated PC is a DOS-era machine: a 16-bit x86 CPU in real mode (with the 386 registers), 1 MiB of memory, VGA,
 a keyboard, the timer and interrupt chips, and sound. It runs in a Web Worker as C++ compiled to WebAssembly.
+The trap flag works like on the CPU: while TF is set, INT 1 follows every instruction (single-step tracing; some
+protected demos and games decrypt their code that way). An `.exe` is loaded like DOS loads it: the program image its
+header describes; data appended to the file (a demo's music and pictures) stays in the file for the program to read.
 
 ## Memory
 

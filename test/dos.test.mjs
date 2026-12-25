@@ -476,3 +476,114 @@ carry dw 0`);
     assert.equal(w('carry'), 0xffff);
   });
 });
+
+// Round 8: what Second Reality (Future Crew) needed
+describe('big .EXE files, child PSPs, extended keys, int3 with an own handler', () => {
+  it('loads only the image of an .EXE: data appended past 640 KB stays in the file, where the program reads it', async () => {
+    const { Drive } = await import('../js/core/dosfs.js');
+    const exe = ok(`format MZ
+entry main:start
+segment main
+start:  mov ax, cs
+        mov ds, ax
+        mov dx, fname
+        mov ax, 3D00h
+        int 21h                 ; open its own file
+        mov bx, ax
+        mov ax, 4202h
+        mov cx, -1
+        mov dx, -4
+        int 21h                 ; 4 bytes before the end
+        mov ah, 3Fh
+        mov cx, 4
+        mov dx, buf
+        int 21h
+        mov ah, 9
+        mov dx, buf
+        int 21h
+        mov ax, 4C00h
+        int 21h
+fname db 'BIG.EXE', 0
+buf db 4 dup (0), '$'`, { syntax: 'fasm' }).bytes;
+    const big = new Uint8Array(exe.length + 0xb0000);
+    big.set(exe); big.set([...'END!'].map((c) => c.charCodeAt(0)), big.length - 4);
+    const m = new Machine(), d = new Drive();
+    d.put('BIG.EXE', big);
+    m.dos.mount('C', d);
+    m.load(big, 0, { exe: true, path: 'C:\\BIG.EXE' });
+    m.run(200000);
+    assert.ok(!m.cpu.error, m.cpu.error);
+    assert.match(m.output, /END!/);
+  });
+
+  it('INT 21h/55h makes a child PSP (it becomes the current one); its 4Ch returns to the terminate address in it', () => {
+    const { m, r, res } = run(`org 100h
+  mov ah, 51h
+  int 21h
+  mov [parent], bx
+  mov dx, cs
+  add dx, 1000h                 ; the child's PSP
+  mov si, 9000h
+  mov ah, 55h
+  int 21h
+  mov ah, 51h
+  int 21h
+  mov [child], bx
+  mov es, bx
+  mov word [es:0Ah], back       ; where its end returns to
+  mov [es:0Ch], cs
+  mov ax, 4C00h                 ; the child ends
+  int 21h
+back:
+  mov ax, cs
+  mov ds, ax
+  mov ah, 51h
+  int 21h
+  mov [after], bx
+  mov byte [done], 1
+  mov ax, 4C00h
+  int 21h
+parent dw 0
+child dw 0
+after dw 0
+done db 0`);
+    assert.equal(res, 'exit', m.cpu.error);
+    const w = (n) => { const a = (m.loadSeg << 4) + r.symbols.get(n).v; return m.mem[a] | (m.mem[a + 1] << 8); };
+    assert.equal(w('child'), w('parent') + 0x1000, 'the child is current');
+    assert.equal(w('after'), w('parent'), 'the parent is current again');
+    assert.equal(m.mem[(m.loadSeg << 4) + r.symbols.get('done').v], 1);
+  });
+
+  it('INT 21h/08h gives an extended key in two calls: 00h, then the scan code (arrows, F keys)', () => {
+    const { m, r } = run(`org 100h
+  mov ah, 8
+  int 21h
+  mov [k1], al
+  mov ah, 8
+  int 21h
+  mov [k2], al
+  ret
+k1 db 0FFh
+k2 db 0FFh`, { budget: 1000 });
+    m.keyRaw(0x4d, 0, true); m.keyRaw(0x4d, 0, false); // the right arrow
+    m.run(100000);
+    const at = (n) => m.mem[(m.loadSeg << 4) + r.symbols.get(n).v];
+    assert.deepEqual([at('k1'), at('k2')], [0, 0x4d]);
+  });
+
+  it('int3 is a call when the program installed its own INT 3 handler, a breakpoint otherwise', () => {
+    const own = run(`org 100h
+  xor ax, ax
+  mov es, ax
+  mov word [es:3 * 4], h
+  mov [es:3 * 4 + 2], cs
+  int3
+  ret
+h: inc byte [hit]
+  iret
+hit db 0`);
+    assert.equal(own.res, 'exit', 'no stop');
+    assert.equal(own.m.mem[(own.m.loadSeg << 4) + own.r.symbols.get('hit').v], 1);
+    assert.equal(run('org 100h\n  int3\n  ret').res, 'breakpoint');
+  });
+});
