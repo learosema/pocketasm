@@ -75,6 +75,33 @@ export class DosFs {
     for (const k of Object.keys(this.cwd)) this.cwd[k] = '';
   }
 
+  /** The program's DOS state (handles, DTA, searches, current directories) as plain data, for a saved state. */
+  saveState() {
+    const entries = [], index = new Map();
+    const handles = Array.from({ length: MAX_HANDLES }, (_, h) => {
+      const e = this.handles[h];
+      if (!e) return -1;
+      if (!index.has(e)) { index.set(e, entries.length); const { drive, ...rest } = e; entries.push(rest); }
+      return index.get(e);
+    });
+    return { handles, entries, dta: { ...this.dta }, dtaStack: this.dtaStack.map((d) => ({ ...d })), searches: [...this.searches],
+      searchId: this.searchId, drive: this.drive, cwd: { ...this.cwd }, emsDevice: this.emsDevice };
+  }
+
+  /** Restores saveState()'s data. Open files point to the drives as they are now (files on a missing drive: closed). */
+  loadState(s) {
+    const entries = s.entries.map((e) => (e.dev ? { ...e } : this.drives[e.letter] ? { ...e, drive: this.drives[e.letter] } : null));
+    this.handles = s.handles.map((i) => (i < 0 ? null : entries[i]));
+    this.dta = { ...s.dta };
+    this.dtaStack = s.dtaStack.map((d) => ({ ...d }));
+    this.searches = new Map(s.searches);
+    this.searchId = s.searchId;
+    for (const k of Object.keys(this.cwd)) this.cwd[k] = '';
+    for (const [k, v] of Object.entries(s.cwd)) if (this.drives[k]?.dirs.has(v)) this.cwd[k] = v;
+    this.drive = this.drives[s.drive] ? s.drive : 'C';
+    this.emsDevice = s.emsDevice;
+  }
+
   /**
    * Makes `dosPath` (e.g. 'C:\\GAMES\\TETRIS') the current drive and directory, if it is an existing directory.
    * Returns true if it did.

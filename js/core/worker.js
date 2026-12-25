@@ -21,21 +21,27 @@ const m = new Machine();
 let fsVersion = 0;
 let uiChange = false; // changes the UI makes aren't reported back
 const pendingFs = new Map();
+const written = new Map(); // what the program changed since it was loaded (goes into a saved state)
 m.dos.onChange = (letter, path) => {
   fsVersion++;
-  if (!uiChange) pendingFs.set(`${letter}:${path}`, { letter, path });
+  if (!uiChange) { pendingFs.set(`${letter}:${path}`, { letter, path }); written.set(`${letter}:${path}`, { letter, path }); }
 };
 function sendFsChanges() {
   if (!pendingFs.size) return;
   const changes = [];
   for (const { letter, path } of pendingFs.values()) {
-    const d = m.dos.drives[letter];
-    if (!d) continue;
-    const f = d.files.get(path);
-    changes.push(f ? { letter, path, data: f.data.slice(0, f.size) } : d.dirs.has(path) ? { letter, path, dir: true } : { letter, path, deleted: true });
+    const c = fileChange(letter, path);
+    if (c) changes.push(c);
   }
   pendingFs.clear();
   if (changes.length) postMessage({ type: 'fs', changes });
+}
+/** A file or directory as it is now: { letter, path, data } / { dir: true } / { deleted: true }; null if the drive is gone. */
+function fileChange(letter, path) {
+  const d = m.dos.drives[letter];
+  if (!d) return null;
+  const f = d.files.get(path);
+  return f ? { letter, path, data: f.data.slice(0, f.size) } : d.dirs.has(path) ? { letter, path, dir: true } : { letter, path, deleted: true };
 }
 /** Applies a change from the UI: { letter, path, data } (write), { dir: true } (mkdir) or { deleted: true }. */
 function applyFs({ letter, path, data, dir, deleted }) {
@@ -191,6 +197,28 @@ const COMMANDS = {
     m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory });
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
+    written.clear();
+  },
+  /**
+   * The whole machine, for a saved state: { coreId, mem (a copy of the core's memory, transferred), dos, output, files
+   * (what the program wrote since it was loaded) }. Taken between two time slices: a running program goes on.
+   */
+  saveState() {
+    const st = m.saveState();
+    const files = [...written.values()].map(({ letter, path }) => fileChange(letter, path)).filter(Boolean);
+    return { ...st, files };
+  },
+  /** Restores saveState()'s machine (paused); the files it wrote are written again (and reported to the UI like a program's writes). */
+  loadState({ state }) {
+    running = false;
+    m.loadState(state);
+    written.clear();
+    for (const c of state.files || []) {
+      applyFs(c);
+      m.dos.changed(c.letter, c.path);
+    }
+    outSent = 0;
+    m.syncAudio();
   },
   // the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } replaces all of them
   setDrives({ letters }) {
@@ -230,7 +258,7 @@ const COMMANDS = {
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
 };
 
-const QUIET = new Set(['key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply']); // no snapshot needed afterwards
+const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply']); // no snapshot needed afterwards
 
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();
@@ -241,7 +269,8 @@ onmessage = (e) => {
     let result, error = null;
     try { result = fn ? await fn(msg) : undefined; } catch (err) { error = err.message; }
     if (!QUIET.has(msg.cmd)) snapshot();
-    if (msg.id !== undefined) postMessage({ type: 'reply', id: msg.id, result, error });
+    // a saved state's memory copy is transferred, not copied again
+    if (msg.id !== undefined) postMessage({ type: 'reply', id: msg.id, result, error }, result?.mem instanceof Uint8Array ? [result.mem.buffer] : []);
   });
 };
 

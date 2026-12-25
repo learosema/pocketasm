@@ -20,7 +20,10 @@ async function loadBytes() {
 }
 
 // compiled once; every Machine gets its own instance (and memory)
-const wasmModule = await WebAssembly.compile(await loadBytes());
+const wasmBytes = await loadBytes();
+const wasmModule = await WebAssembly.compile(wasmBytes);
+/** Identifies this build of the core (SHA-256 of the wasm): a saved state only fits the build that saved it. */
+export const coreId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasmBytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running'];
 const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
@@ -125,6 +128,31 @@ export class Machine {
   }
 
   reset() { this.x.pa_reset(); this.output = ''; }
+
+  /**
+   * The whole machine as it is now: { coreId, mem (a copy of the core's memory: CPU, RAM, video, sound chips, BIOS and
+   * DOS data), dos (handles, DTA, … from dosfs.js), output }. Only call it between run()/step calls.
+   */
+  saveState() {
+    return { coreId, mem: new Uint8Array(this.x.memory.buffer).slice(), dos: this.dos.saveState(), output: this.output.slice(-65536) };
+  }
+
+  /**
+   * Restores saveState()'s machine. Settings of the host stay as they are: the speed, the breakpoints, the audio
+   * sample rate, where MIDI goes. Throws if the state comes from another build of the core.
+   */
+  loadState(s) {
+    if (s.coreId !== coreId || s.mem.length !== this.x.memory.buffer.byteLength) throw new Error('This state was saved by another version of PocketASM');
+    const ipf = this.ipf, bps = [...this.breakpoints];
+    new Uint8Array(this.x.memory.buffer).set(s.mem);
+    this.ipf = ipf;
+    this.breakpoints.clear(); for (const a of bps) this.breakpoints.add(a);
+    if (this._audioRate) this.audioRate = this._audioRate;
+    if (this._midiMode) this.midiMode = this._midiMode;
+    if (this._stopOnInt3 !== undefined) this.stopOnInt3 = this._stopOnInt3;
+    this.dos.loadState(s.dos);
+    this.output = s.output;
+  }
 
   /**
    * Load a program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org.
@@ -278,7 +306,7 @@ export class Machine {
   stepOver(nextAddr) { const r = RESULTS[this.x.pa_step_over(nextAddr)]; this._drain(); return r; }
 
   /* PC speaker audio: set the output sample rate, then call renderAudio() after running to get the new samples. */
-  set audioRate(v) { this.x.pa_audio_set_rate(v); }
+  set audioRate(v) { this._audioRate = v; this.x.pa_audio_set_rate(v); }
   /**
    * The samples since the last call (a view into the core's buffer: copy it before running again), or null if there
    * are none or they are all silent (unless `keepSilence`). `audioSilent` tells whether the last samples were silent.
@@ -368,6 +396,6 @@ export class Machine {
   get loadBase() { return this.x.pa_get_load_base(); }
   get skipBreakpointOnce() { return !!this.x.pa_get_skip_bp(); }
   set skipBreakpointOnce(v) { this.x.pa_set_skip_bp(v ? 1 : 0); }
-  set stopOnInt3(v) { this.x.pa_set_stop_on_int3(v ? 1 : 0); }
+  set stopOnInt3(v) { this._stopOnInt3 = !!v; this.x.pa_set_stop_on_int3(v ? 1 : 0); }
   get running() { return !this.exited && !this.cpu.error; }
 }

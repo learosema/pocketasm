@@ -115,6 +115,15 @@ export class RemoteMachine {
     await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory });
   }
 
+  /** The whole machine (see Machine.saveState, plus the files the program wrote). A running program goes on. */
+  saveState() { return this._call('saveState'); }
+  /** Restores a saveState() result (paused; its memory is transferred). Rejects if it comes from another version of the core. */
+  async loadState(state) {
+    this.output = '';
+    this.worker.postMessage({ cmd: 'loadState', id: ++this._id, state }, [state.mem.buffer]);
+    await new Promise((resolve, reject) => this._pending.set(this._id, { resolve, reject }));
+  }
+
   /* ------------------------------------------------------------ DOS drives */
 
   /** Replaces the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } (DOS paths). */

@@ -117,6 +117,20 @@ On a desktop the window is laid out like a code editor:
 
 On a phone, the tabs at the top (Code, Files, Snippets, Export) switch between these.
 
+## Saved states
+
+A saved state is the whole emulated PC at one moment: the program, its registers and memory, the screen, the sound
+chips, open files. Loading it continues the program exactly there.
+
+- **Run → Saved states…** (desktop) or the disk button on the run screen (phones) shows four slots per project. **Save
+  here** saves the running or paused program (it keeps running); **Load** puts it back, paused: **Continue** (F9) runs it.
+- **Where you left off:** leaving a project (or the app, or switching to another app on a phone) saves its running or
+  paused program, and so does every 30 seconds of running. The next time you open the project, **Run** continues there;
+  **Restart** starts the program over. A program that ended starts fresh.
+- A state belongs to the program that made it: once the program is changed (assembled differently), its states can't be
+  continued any more. Files the program wrote are part of the state; other files of the project are used as they are.
+- States are kept in this browser (not in the project's files) and only fit the version of PocketASM that saved them.
+
 ## Settings and themes
 
 The **⚙** button in the header opens the settings: the [project's](projects.md#pasmjson) (main file, syntax, command

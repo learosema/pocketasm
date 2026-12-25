@@ -13,6 +13,7 @@ import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
 import { Display } from './display.js';
+import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
 import { openUrl, pickMain } from './openurl.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
@@ -48,7 +49,8 @@ let result = null; // last assemble() result
 let running = false;
 let captured = false, hintTimer = 0, mouseWasInstalled = false; // input capture (see setCapture)
 let loaded = false; // machine holds a program
-let loadedBytes = new Uint8Array(0), loadedOrg = 0, loadedMain = null; // what start() loaded (runOrContinue compares)
+let loadedBytes = new Uint8Array(0), loadedOrg = 0, loadedMain = null, loadedFormat = null; // what start() loaded (runOrContinue compares)
+let pendingResume = null; // the project's 'resume' state (its list entry), continued by the first Run
 let rafId = 0;
 let prevRegs = null;
 let lastDbg = 0;
@@ -633,9 +635,11 @@ async function openProjectNow(meta, { ask = true } = {}) {
   explorer.reset();
   if (first) openFile(first); else { editor.value = ''; renderTabs(); doAssemble(false); }
   updateTrustBar();
+  pendingResume = (await listStates(project.id).catch(() => [])).find((x) => x.slot === 'resume') || null;
   const notes = [];
   if (project.skipped) notes.push(`${project.skipped} hidden or very large entries not loaded`);
   if (project.untrusted) notes.push('programs work on a copy of the folder; Settings can let them write to it');
+  if (pendingResume) notes.push(`Run continues where you left off, ${when(pendingResume.savedAt)}`);
   status(`Opened ${project.name}${notes.length ? ` (${notes.join('; ')})` : ''}`, 'ok');
   if (project.configError) status(project.configError, 'err');
   return true;
@@ -646,6 +650,7 @@ async function closeProject({ toLanding = true } = {}) {
   if (project) {
     commitEditor(); saveSession();
     await stopRun();
+    await saveResume();
     closeScreen();
     await project.flush();
     project.onChange = null;
@@ -686,11 +691,11 @@ const landingActions = {
     if (p === project) commitEditor();
     download(`${meta.name.replace(/[^\w.-]+/g, '_') || 'project'}.zip`, makeZip(p.allFiles().map((f) => ({ path: f, data: p.read(f), mtime: p.files.get(f).mtime }))), 'application/zip');
   },
-  async forget(meta) { await removeProject(meta.id); store.del('session.' + meta.id); showLanding(); },
+  async forget(meta) { await removeProject(meta.id); store.del('session.' + meta.id); await deleteProjectStates(meta.id).catch(() => {}); showLanding(); },
   async remove(meta) {
     if (!confirm(`Delete the project “${meta.name}” and all its files from this browser?`)) return;
     if (project?.id === meta.id) await closeProject({ toLanding: false });
-    await removeProject(meta.id); store.del('session.' + meta.id);
+    await removeProject(meta.id); store.del('session.' + meta.id); await deleteProjectStates(meta.id).catch(() => {});
     showLanding();
   },
 };
@@ -1057,7 +1062,7 @@ async function start() {
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
   loaded = true;
-  loadedBytes = r.bytes; loadedOrg = r.org; loadedMain = r.main;
+  loadedBytes = r.bytes; loadedOrg = r.org; loadedMain = r.main; loadedFormat = r.format || null;
   knownStarts.clear();
   knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip)); // the entry point
   updateRunButton();
@@ -1183,6 +1188,7 @@ async function go() {
 }
 
 async function runFresh() {
+  if (pendingResume && (await resumeState())) return;
   await stopRun();
   loaded = false;
   if (!(await start())) return;
@@ -1191,6 +1197,7 @@ async function runFresh() {
 }
 $('btn-run').addEventListener('click', runFresh);
 $('btn-reset').addEventListener('click', async () => {
+  pendingResume = null;
   await stopRun(); loaded = false;
   if (await start()) { render(); updateDebug(true, true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); }
 });
@@ -1294,6 +1301,123 @@ function finishStep(res) {
 }
 $('btn-step').addEventListener('click', stepInto);
 $('btn-over').addEventListener('click', stepOver);
+
+/* ------------------------------------------------------------------ saved states */
+
+/** Is the program as it is now (assembled, or the executable) the one a saved state ran? */
+function sameProgram(rec) {
+  const r = doAssemble(false), p = rec.program;
+  return !!r.ok && r.main === p.main && r.org === p.org && (r.format || null) === (p.format || null) && r.bytes.length === p.bytes.length && r.bytes.every((b, i) => b === p.bytes[i]);
+}
+/** Saves the machine into `slot` of the project (it keeps running if it ran). Returns true if it saved. */
+let saving = null; // the save in progress (one at a time)
+async function saveState(slot) {
+  if (!project || !loaded || machine.exited || machine.cpu.error) return false;
+  await saving;
+  const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes };
+  const job = (async () => {
+    // the worker copies the machine between two time slices (a running program goes on); compressed here
+    const state = await machine.saveState();
+    const thumb = thumbnail(display.frame);
+    state.mem = await gzip(state.mem);
+    await putState({ project: proj, slot, savedAt: Date.now(), thumb, program, state });
+  })();
+  saving = job.catch(() => {});
+  try { await job; } catch (e) { status(`Could not save the state: ${e.message}`, 'err'); return false; }
+  return true;
+}
+/** Puts a saved state into the machine, paused. */
+async function loadState(rec) {
+  await stopRun();
+  try { await machine.loadState({ ...rec.state, mem: await gunzip(rec.state.mem) }); } catch (e) { status(e.message, 'err'); return false; }
+  loaded = true;
+  loadedBytes = rec.program.bytes; loadedOrg = rec.program.org; loadedMain = rec.program.main; loadedFormat = rec.program.format || null;
+  knownStarts.clear();
+  knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip));
+  applySpeed(); applyBreakpoints();
+  prevRegs = null; textRenderer.state = '';
+  updateRunButton(); render(); updateDebug(true, true);
+  return true;
+}
+const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+/** Run after opening a project: continue where it was left, if the program is still the same. Returns true if it did. */
+async function resumeState() {
+  const proj = project.id;
+  pendingResume = null;
+  const rec = await getState(proj, 'resume').catch(() => null);
+  if (!rec || project?.id !== proj) return false;
+  if (!sameProgram(rec)) { deleteState(proj, 'resume').catch(() => {}); return false; }
+  showTab('run');
+  if (!(await loadState(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
+  await go();
+  status(`Continued where you left off (${when(rec.savedAt)}) · Restart starts the program over`);
+  return true;
+}
+/** Leaving the project or the app: remember the running or paused program (a program that ended: forget it). */
+async function saveResume() {
+  if (!project) return;
+  if (loaded && (machine.exited || machine.cpu.error)) { await deleteState(project.id, 'resume').catch(() => {}); return; }
+  if (loaded && machine.cpu.icount > 0) await saveState('resume');
+}
+// when: leaving the page or app (a phone switching apps), closing the project, and every 30 s while it runs (closing a
+// desktop tab leaves no time to save)
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveResume(); });
+setInterval(() => { if (running) saveResume(); }, 30000);
+
+async function openStates() {
+  await renderStates();
+  if (!$('states').open) $('states').showModal();
+}
+async function renderStates() {
+  const list = $('states-list');
+  const have = new Map(project ? (await listStates(project.id).catch(() => [])).map((s) => [s.slot, s]) : []);
+  const canSave = !!project && loaded && !machine.exited && !machine.cpu.error;
+  list.textContent = '';
+  const slots = [...(have.has('resume') ? ['resume'] : []), ...SLOTS];
+  for (const slot of slots) {
+    const s = have.get(slot);
+    const li = document.createElement('li'); li.dataset.slot = slot;
+    const img = document.createElement('img'); img.className = 'thumb'; img.alt = '';
+    if (s?.thumb) img.src = s.thumb; else img.classList.add('empty');
+    const what = document.createElement('div'); what.className = 'what';
+    const b = document.createElement('b'); b.textContent = slot === 'resume' ? 'Where you left off' : `Slot ${slot}`;
+    const sub = document.createElement('span'); sub.textContent = s ? `${when(s.savedAt)} · ${baseOf(s.program.main)}` : 'Empty';
+    what.append(b, sub);
+    const acts = document.createElement('div'); acts.className = 'acts';
+    const btn = (label, act, disabled = false) => { const x = document.createElement('button'); x.type = 'button'; x.textContent = label; x.dataset.act = act; x.disabled = disabled; acts.append(x); };
+    if (slot !== 'resume') btn(s ? 'Save here (replace)' : 'Save here', 'save', !canSave);
+    btn('Load', 'load', !s);
+    if (s) btn('Delete', 'delete');
+    li.append(img, what, acts);
+    list.append(li);
+  }
+  $('states-hint').textContent = !project ? 'Open a project first.' : canSave ? 'The whole machine: the program, its memory and screen, open files. Kept in this browser.'
+    : 'Run the program (or step into it) to save its state. Kept in this browser.';
+}
+$('states-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b || !project) return;
+  const li = b.closest('li'), slot = li.dataset.slot, proj = project.id;
+  const note = (text) => { li.querySelector('.note')?.remove(); const n = document.createElement('div'); n.className = 'note'; n.textContent = text; li.append(n); };
+  if (b.dataset.act === 'save') {
+    b.disabled = true;
+    if (await saveState(slot)) { status(`State saved in slot ${slot}`); await renderStates(); } else b.disabled = false;
+  } else if (b.dataset.act === 'delete') {
+    await deleteState(proj, slot); if (slot === 'resume') pendingResume = null; await renderStates();
+  } else if (b.dataset.act === 'load') {
+    const rec = await getState(proj, slot);
+    if (!rec) { await renderStates(); return; }
+    if (!sameProgram(rec)) { note('The program changed since this state was saved, so it can’t continue it. Undo the changes, or start the program and save a new state.'); return; }
+    if (slot === 'resume') pendingResume = null;
+    if (await loadState(rec)) {
+      $('states').close();
+      showTab('run');
+      status(`State loaded (${when(rec.savedAt)}) · paused: Continue (F9) runs it`);
+    } else note('This state can’t be loaded: it was saved by another version of PocketASM.');
+  }
+});
+$('states-close').addEventListener('click', () => $('states').close());
+$('run-states').addEventListener('click', openStates);
 
 /* ------------------------------------------------------------------ screen */
 
@@ -2252,6 +2376,7 @@ menuBar($('menubar'), [
     '-',
     { label: 'Toggle breakpoint', kbd: 'F2', action: toggleBreakpointAtCursor, disabled: !activePath },
     { label: 'Show the screen', action: showScreen },
+    { label: 'Saved states…', action: openStates, disabled: noProject() },
     '-',
     { label: machine.muted ? 'Sound on' : 'Sound off', action: () => $('btn-sound').click() },
   ] },
@@ -2306,5 +2431,5 @@ window.__pocketasm = {
   machine, editor, midi, openHelp, runFresh, stepInto, stepOver, openFile, explorer,
   get result() { return result; }, get project() { return project; }, get activePath() { return activePath; },
   get settled() { return started && !opening; },
-  canvas: display.frame, screen: canvas, display, get touchMode() { return touchMode; }, get screenWindow() { return screenWin && !screenWin.closed ? screenWin : null; },
+  canvas: display.frame, screen: canvas, display, saveState, saveResume, openStates, get pendingResume() { return pendingResume; }, get touchMode() { return touchMode; }, get screenWindow() { return screenWin && !screenWin.closed ? screenWin : null; },
 };
