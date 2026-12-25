@@ -59,8 +59,10 @@ screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and
 them, for games that use them as buttons).
 
 **The mouse:** programs that use the mouse driver (INT 33h) get the pointer's position over the screen and its
-buttons; their mouse cursor replaces the pointer there. On phones, your finger is the mouse: it moves the cursor there
-and holds the left button, and a two-finger tap is a right click.
+buttons; their mouse cursor replaces the pointer there. On phones, the screen works like a laptop's touchpad: move a
+finger anywhere on it to move the cursor (faster moves go further), tap to click, tap with two fingers for a right
+click, and tap, then touch again and move, to drag with the button held. **⚙ Settings → Touch mouse → Direct** makes
+your finger the cursor instead (it holds the left button; a second finger makes it the right button).
 
 A **game controller** (Bluetooth or USB, on phones too) presses keys of the emulated PC: the d-pad and the left stick
 are the arrows, A is Space, B is Ctrl, X is Alt, Y is Shift, R is right Shift, Start is Enter and Select is Esc.

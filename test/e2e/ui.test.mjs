@@ -603,6 +603,61 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('touch mouse: the screen is a trackpad (moves without clicking, tap = click, two-finger tap = right click, tap and move = drag); Direct as a setting', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    // left presses at 1000h, right presses at 1006h; the driver tracks the position and buttons itself
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\n  mov ax, 1\n  int 33h\nagain:\n  mov ax, 5\n  xor bx, bx\n  int 33h\n  add [1000h], bx\n'
+      + '  mov ax, 5\n  mov bx, 1\n  int 33h\n  add [1006h], bx\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse?.visible);
+    assert.equal(await app(page, (p) => p.touchMode), 'trackpad', 'trackpad by default');
+    const w = (a) => app(page, `(p) => { const m = p.machine.mem, b = (p.machine.loadSeg << 4) + ${a}; return m[b] | (m[b + 1] << 8); }`);
+    const box = await page.locator('#screen').boundingBox();
+    const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+    /** Touch events: [type, id, x, y, wait ms before it] */
+    const touch = (steps) => page.evaluate(async (steps) => {
+      const c = document.querySelector('#screen');
+      for (const [type, id, x, y, ms] of steps) {
+        if (ms) await new Promise((r) => setTimeout(r, ms));
+        c.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: id, clientX: x, clientY: y, bubbles: true, isPrimary: id === 1 }));
+      }
+    }, steps);
+    const x0 = (await app(page, (p) => p.machine.mouse)).x;
+    // a slow move to the right, away from the cursor: the cursor follows by the movement, nothing is pressed
+    const move = [['pointerdown', 1, cx - 120, cy + 100]];
+    for (let i = 1; i <= 20; i++) move.push(['pointermove', 1, cx - 120 + i * 3, cy + 100, 16]);
+    move.push(['pointerup', 1, cx - 60, cy + 100]);
+    await touch(move);
+    await page.waitForFunction((x0) => window.__pocketasm.machine.mouse.x > x0 + 60, x0);
+    await page.waitForTimeout(150); // the last move arrived
+    const m1 = await app(page, (p) => p.machine.mouse);
+    assert.ok(m1.x > x0 + 60 && m1.x < x0 + 200, `moved right by the movement (${x0} -> ${m1.x}), not to the finger`);
+    assert.equal(await w(0x1000), 0, 'moving is not a click');
+    // a tap: a left click where the cursor is
+    await touch([['pointerdown', 1, cx, cy], ['pointerup', 1, cx, cy, 30]]);
+    await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] > 0; });
+    assert.equal((await app(page, (p) => p.machine.mouse)).x, m1.x, `a tap does not move the cursor (${m1.x})`);
+    await page.waitForTimeout(400); // not a drag
+    // two fingers: a right click
+    await touch([['pointerdown', 1, cx, cy], ['pointerdown', 2, cx + 30, cy], ['pointerup', 2, cx + 30, cy, 30], ['pointerup', 1, cx, cy]]);
+    await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1006; return m[b] > 0; });
+    assert.equal(await w(0x1000), 1, 'still one left click');
+    await page.waitForTimeout(400);
+    // tap, then touch again and move: the left button is held while moving
+    await touch([['pointerdown', 1, cx, cy], ['pointerup', 1, cx, cy, 30], ['pointerdown', 1, cx, cy, 120], ['pointermove', 1, cx, cy + 10, 16], ['pointermove', 1, cx, cy + 20, 16]]);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse.buttons === 1);
+    await touch([['pointerup', 1, cx, cy + 20]]);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse.buttons === 0);
+    // Direct: the finger is the cursor
+    await page.evaluate(() => { const s = document.getElementById('set-touch'); s.value = 'direct'; s.dispatchEvent(new Event('change')); });
+    assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.touchmouse')), 'direct');
+    await touch([['pointerdown', 1, box.x + box.width * 0.75 + 2, box.y + box.height * 0.25 + 2], ['pointerup', 1, box.x + box.width * 0.75 + 2, box.y + box.height * 0.25 + 2, 100]]);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse.x === 480);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('debugger: an FPU section appears once the program used the FPU (ST0-ST7, status, rounding); changed values are marked', async () => {
     const page = await openApp(browser, server.url, { width: 1280, height: 800 });
     await setSource(page, 'org 100h\n  nop\n  fld qword [r]\n  fld1\n  ret\nr dq 2.5\n');
