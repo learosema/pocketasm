@@ -246,24 +246,24 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('shows INT 21h text in mode 13h', async () => {
         await runAndWait("org 100h\n  mov ax, 13h\n  int 10h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  xor ax, ax\n  int 16h\nmsg db 'A$'\n");
-        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [320, 200]);
+        await page.waitForFunction(() => window.__pocketasm.canvas.width === 320 && window.__pocketasm.canvas.height === 200); // drawn by the next display frame
         // 'A' in the 8x8 font: 30h 78h CCh CCh FCh CCh CCh 00h
         assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
       });
 
       it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h)', async () => {
         await runAndWait('org 100h\n  mov ax, 12h\n  int 10h\n  mov ax, 0C0Eh\n  mov cx, 639\n  mov dx, 479\n  int 10h\n  xor ax, ax\n  int 16h\n');
-        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [640, 480]);
+        await page.waitForFunction(() => window.__pocketasm.canvas.width === 640 && window.__pocketasm.canvas.height === 480); // drawn by the next display frame
         const px = (x, y) => page.evaluate(([x, y]) => [...window.__pocketasm.canvas.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
         assert.deepEqual(await px(639, 479), [255, 255, 85], 'yellow (colour 14) in the corner');
         await runAndWait('org 100h\n  mov ax, 1\n  int 10h\n  mov ax, 0E41h\n  int 10h\n  xor ax, ax\n  int 16h\n');
-        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [360, 400]);
+        await page.waitForFunction(() => window.__pocketasm.canvas.width === 360 && window.__pocketasm.canvas.height === 400); // drawn by the next display frame
         assert.equal((await cell(0, 0, 9, 16))[7], '#######..', "'A' in the first of 40 cells");
         await runAndWait('org 100h\n  mov ax, 4\n  int 10h\n  push 0B800h\n  pop es\n  mov byte [es:0], 0C0h\n  xor ax, ax\n  int 16h\n');
-        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [320, 200]);
+        await page.waitForFunction(() => window.__pocketasm.canvas.width === 320 && window.__pocketasm.canvas.height === 200); // drawn by the next display frame
         assert.deepEqual(await px(0, 0), [255, 255, 255], 'CGA colour 3 of palette 1: white');
         await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 103h\n  int 10h\n  mov ax, 0C0Fh\n  mov cx, 799\n  mov dx, 599\n  int 10h\n  xor ax, ax\n  int 16h\n');
-        assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [800, 600], 'VESA 103h');
+        await page.waitForFunction(() => window.__pocketasm.canvas.width === 800 && window.__pocketasm.canvas.height === 600); // drawn by the next display frame
         assert.deepEqual(await px(799, 599), [255, 255, 255], 'colour 15 in the corner');
       });
     });
