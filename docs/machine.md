@@ -116,9 +116,18 @@ The CPU can switch to **protected mode** like a 386, for learning how operating 
   with the PIC's vectors). The BIOS and DOS don't work in protected mode.
 - The **A20** gate: off at the start (addresses wrap at 1 MB, as DOS programs expect); port `92h` bit 1, the keyboard
   controller (`64h` command `D1h`, then `60h`), or the XMS driver switch it.
-- Not (yet): privilege levels (everything runs in ring 0), the LDT, task switches, paging, V86 mode. Instead of
-  raising a protection fault, the CPU stops with a message (for example "LDT selectors are not supported"), and the
-  debugger shows where.
+- **Exceptions** go through the IDT like on a 386, with their error code and the address of the faulting instruction
+  (it can be fixed and restarted): #DE (0), #UD (6, an invalid opcode), #NP (11, a segment or gate not present), #SS
+  (12), #GP (13). The checks: selectors (beyond the GDT, the LDT, null in CS/SS, system descriptors, the right segment
+  type per register), every memory access against the segment's **limit** (expand-down segments too) and type (no
+  writes to code or read-only segments, no reads from execute-only ones), a null selector's use, IDT entries. A fault
+  while delivering one is a double fault (#DF, 8); one more is a **triple fault**: a real PC resets, PocketASM stops
+  with a message that says what went wrong first (for example *Triple fault (no usable double fault handler): General
+  protection: an LDT selector*), and the debugger shows where.
+- In real mode an invalid opcode goes to INT 6 if the program hooked it (some detect the CPU that way); otherwise the
+  machine stops with a message, which says more than the BIOS's empty handler would.
+- Not (yet): privilege levels (everything runs in ring 0), the LDT, task switches (a task gate stops with a message),
+  paging, V86 mode.
 
 ```nasm
         cli

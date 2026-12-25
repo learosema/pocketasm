@@ -25,7 +25,7 @@ public:
   double icount = 0;
   uint8_t halted = 0, breakHit = 0, hasError = 0;
   uint8_t waiting = 0; // a BIOS/DOS service blocks: 1 = waiting for a key, 2 = timed wait (INT 15h/86h)
-  uint8_t irqWindow = 0; // set when interrupts may have become deliverable (sti, popf, iret, PIC/PIT writes)
+  mutable uint8_t irqWindow = 0; // set when interrupts may have become deliverable (sti, popf, iret, PIC/PIT writes)
   uint8_t shadow = 0;    // sti: interrupts are recognized only after the next instruction (so `sti; hlt` can't miss one)
   char error[128] = {};
   // x87 FPU (fpu.cpp): the registers by physical number, ST(i) = fst[(TOP + i) & 7]
@@ -56,7 +56,20 @@ public:
   void setStackedFlags(uint32_t mask, uint32_t val);
   uint32_t linIP() const { return (segBase(CS) + ip) & addrMask; }
 
-  /* protected mode (step 1: ring 0, flat or based segments, no paging, no tasks; protection faults stop the CPU) */
+  /*
+   * Exceptions (#DE, #UD, #GP, #NP, #SS, ...): raise() records one; the instruction stops there (memory accesses after
+   * it do nothing), then step() rolls IP and SP back to the instruction's start and delivers it: in protected mode
+   * through the IDT (with its error code; a fault while delivering one is a double fault, one more a triple fault,
+   * which stops the machine), in real mode through the interrupt table when the program hooked that vector (else the
+   * machine stops with the message, which is more useful than the BIOS's do-nothing handler).
+   */
+  __attribute__((noinline)) void raise(int vec, int err, const char *msg) const;
+  /** #UD (an invalid opcode): one argument, so the many call sites in exec() stay small. */
+  __attribute__((noinline)) void ud(const char *msg);
+  __attribute__((noinline)) void tooLong(); // #GP(0): more than 15 bytes (in the prefix loop: kept out of it)
+  __attribute__((noinline)) void deliverException();
+
+  /* protected mode (ring 0, flat or based segments, no paging, no tasks; protection faults go through the IDT) */
   uint32_t cr[5] = {0x10, 0, 0, 0, 0}; // CR0 (ET: a 387), CR2, CR3, CR4 (stored)
   uint32_t dr[8] = {};
   uint32_t gdtBase = 0, gdtLimit = 0xffff, idtBase = 0, idtLimit = 0x3ff;
@@ -65,6 +78,7 @@ public:
   uint32_t base[6] = {}, limit[6] = {0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff};
   uint32_t offMask[6] = {0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff}; // offsets wrap at 64 KB unless the limit is bigger (unreal mode)
   uint8_t cached = 0;
+  uint8_t pmCheck = 0;     // protected mode: memory accesses check the segment's limit and type
   uint8_t csD = 0, ssB = 0;   // 32-bit code segment / stack segment
   uint8_t a20 = 0;            // the A20 gate (off: addresses wrap at 1 MB in real mode)
   uint32_t ipMask = 0xffff, spMask = 0xffff, addrMask = 0xfffff;
@@ -76,7 +90,10 @@ public:
   void updateModes();
   void setA20(bool on) { a20 = on; updateModes(); }
   uint32_t sp() const { return r[4] & spMask; }
-  void setSp(uint32_t v) { r[4] = (r[4] & ~spMask) | (v & spMask); }
+  void setSp(uint32_t v) {
+    if (spIc != icount) { spIc = icount; spStart = r[4]; }
+    r[4] = (r[4] & ~spMask) | (v & spMask);
+  }
   uint32_t getReg(int n, int sz) const {
     if (sz == 1) return n < 4 ? r[n] & 0xff : (r[n - 4] >> 8) & 0xff;
     return sz == 2 ? r[n] & 0xffff : r[n];
@@ -88,13 +105,25 @@ public:
     } else if (sz == 2) r[n] = (r[n] & 0xffff0000u) | (v & 0xffff);
     else r[n] = v;
   }
+  /** Protected mode: may `n` bytes at `off` of segment `seg` be read (written)? Raises #GP(0) / #SS(0) if not. */
+  __attribute__((noinline)) bool limitOk(int seg, uint32_t off, uint32_t n, bool write) const;
   uint8_t rb(int seg, uint32_t off) const {
-    const uint32_t a = lin(seg, off);
+    uint32_t a;
+    if (__builtin_expect(realFast, 1)) a = ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff;
+    else {
+      if (pmCheck && !limitOk(seg, off, 1, false)) return 0;
+      a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+    }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) return vgaRead(a);
     return mem[a];
   }
   void wb(int seg, uint32_t off, uint32_t v) {
-    const uint32_t a = lin(seg, off);
+    uint32_t a;
+    if (__builtin_expect(realFast, 1)) a = ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff;
+    else {
+      if (pmCheck && !limitOk(seg, off, 1, true)) return;
+      a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+    }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }
     mem[a] = uint8_t(v);
   }
@@ -176,9 +205,21 @@ private:
   void exec0f01();
   /** Divide error: a fault (286+): the return address is the dividing instruction itself. */
   void divError() { ip = ipStart; intr(0); }
-  void pmIntr(int n);
+  void pmIntr(int n, int err = -1);
   uint64_t descriptor(uint32_t sel);
   void farJump(uint32_t sel, uint32_t off);
+
+public:
+  // exception state (see raise() above) and protection data, kept at the end: the hot fields keep their places
+  mutable uint8_t exc = 0;      // the pending exception's vector + 1 (raise() also sets irqWindow, so the run loop stops for it)
+  mutable uint8_t excHasErr = 0;
+  mutable uint32_t excErr = 0;
+  mutable char excMsg[96] = {};
+  // ESP before the instruction's first stack change (saved by setSp, once per instruction: spIc = its icount), so a
+  // fault can put it back without a store per instruction
+  uint32_t spStart = 0;
+  double spIc = -1;
+  uint8_t segType[6] = {}; // protected mode: the descriptor's type (access bits 0-4; 0 = a null selector)
 };
 
 } // namespace pa

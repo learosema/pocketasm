@@ -292,7 +292,7 @@ void CPU::fpu(uint32_t op, int osz) {
         }
         break;
     }
-    fault("Invalid FPU instruction");
+    ud("Invalid FPU instruction");
     return;
   }
 
@@ -430,7 +430,7 @@ void CPU::fpu(uint32_t op, int osz) {
       if (n == 5 || n == 6) { fcomparei(fget(0), fget(i), n == 5); fpop(); return; } // fucomip, fcomip
       break;
   }
-  fault("Invalid FPU instruction");
+  ud("Invalid FPU instruction");
 }
 
 /**

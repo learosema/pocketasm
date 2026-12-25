@@ -120,9 +120,9 @@ EXPORT(pa_set_stop_on_int3) void pa_set_stop_on_int3(int v) { M.stopOnInt3 = uin
 
 // CPU
 EXPORT(pa_cpu_reset) void pa_cpu_reset() { M.cpu.reset(); }
-EXPORT(pa_cpu_exec) void pa_cpu_exec() { M.cpu.csLin = M.cpu.segBase(CS); M.cpu.exec(); }
-EXPORT(pa_cpu_step) void pa_cpu_step() { M.cpu.csLin = M.cpu.segBase(CS); M.cpu.step(); }
-EXPORT(pa_cpu_intr) void pa_cpu_intr(int n) { M.cpu.intr(n); }
+EXPORT(pa_cpu_exec) void pa_cpu_exec() { M.cpu.csLin = M.cpu.segBase(CS); M.cpu.exec(); if (M.cpu.exc) M.cpu.deliverException(); }
+EXPORT(pa_cpu_step) void pa_cpu_step() { M.cpu.csLin = M.cpu.segBase(CS); M.cpu.step(); if (M.cpu.exc) M.cpu.deliverException(); }
+EXPORT(pa_cpu_intr) void pa_cpu_intr(int n) { M.cpu.ipStart = M.cpu.ip; M.cpu.spStart = M.cpu.r[4]; M.cpu.spIc = M.cpu.icount; M.cpu.intr(n); if (M.cpu.exc) M.cpu.deliverException(); }
 EXPORT(pa_get_ip) uint32_t pa_get_ip() { return M.cpu.ip; }
 EXPORT(pa_set_ip) void pa_set_ip(uint32_t v) { M.cpu.ip = v & 0xffff; }
 EXPORT(pa_get_fl) uint32_t pa_get_fl() { return M.cpu.fl; }
