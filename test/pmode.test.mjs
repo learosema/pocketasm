@@ -573,3 +573,118 @@ idtr:   dw idt_end - idt - 1
     assert.equal(v('nmhits'), 1, '#NM once, then clts');
   });
 });
+
+describe('protected mode: paging (round 7)', () => {
+  const SRC = `org 100h
+        cli
+        in al, 92h               ; A20 on
+        or al, 2
+        out 92h, al
+        lgdt [gdtr]
+        lidt [idtr]
+        mov eax, cr0
+        or al, 1
+        mov cr0, eax
+        jmp dword 08h:10000h + pm32
+bits 32
+pm32:   mov ax, 10h
+        mov ds, ax
+        mov es, ax
+        mov ss, ax
+        mov esp, 90000h
+        ; page directory at 40000h: 0-4 MB identity (page table 41000h), 8-12 MB: page table 42000h
+        mov edi, 40000h
+        xor eax, eax
+        mov ecx, 3 * 1024
+        rep stosd
+        mov dword [40000h], 41000h | 7
+        mov dword [40008h], 42000h | 7
+        mov edi, 41000h
+        mov eax, 7
+        mov ecx, 1024
+.id:    stosd
+        add eax, 1000h
+        loop .id
+        mov dword [42000h], 50000h | 7          ; 800000h -> 50000h
+        mov dword [42004h], 51000h | 5          ; 801000h -> 51000h, read-only
+                                                 ; 802000h: not present
+        mov dword [42000h + 256 * 4], 60000h | 7 ; 900000h -> 60000h
+        mov dword [42004h + 256 * 4], 58000h | 7 ; 901000h -> 58000h (not after it)
+        mov eax, 40000h
+        mov cr3, eax
+        mov eax, cr0
+        or eax, 80000000h        ; paging on
+        mov cr0, eax
+        mov dword [800000h], 12345678h
+        mov dword [10000h + skip], here1_end - here1
+here1:  mov eax, [802000h]       ; #PF: not present
+here1_end:
+        mov eax, cr0
+        or eax, 10000h           ; WP: supervisor writes honour read-only pages
+        mov cr0, eax
+        mov dword [10000h + skip], here2_end - here2
+here2:  mov dword [801000h], 1   ; #PF: read-only
+here2_end:
+        mov eax, [42000h]
+        mov [10000h + pte0], eax ; accessed + dirty
+        mov dword [42000h], 52000h | 7
+        invlpg [800000h]
+        mov eax, [800000h]       ; now from 52000h
+        mov [10000h + remap], eax
+        ; an instruction across two pages that don't follow each other physically
+        mov word [60FFEh], 78B8h ; mov eax, 12345678h: B8 78 | 56 34 12, then ret
+        mov dword [58000h], 0C3123456h
+        mov byte [61000h], 0AAh  ; (the bytes after page 60000h: borrowed for a moment, put back)
+        xor eax, eax
+        mov ebx, 900FFEh
+        call ebx
+        mov [10000h + cross], eax
+        mov al, [61000h]
+        mov [10000h + kept], al
+        mov dword [10000h + done], 1
+        hlt
+pf:     pop eax
+        mov [10000h + pferr], eax
+        mov eax, cr2
+        mov [10000h + pfcr2], eax
+        inc dword [10000h + pfs]
+        mov eax, [10000h + skip]
+        add [esp], eax
+        iretd
+skip    dd 0
+pferr   dd -1
+pfcr2   dd 0
+pfs     dd 0
+pte0    dd 0
+remap   dd 0
+cross   dd 0
+kept    db 0
+done    dd 0
+align 8
+gdt:    dq 0
+        dw 0FFFFh, 0, 9A00h, 0CFh
+        dw 0FFFFh, 0, 9200h, 0CFh
+gdt_end:
+gdtr:   dw gdt_end - gdt - 1
+        dd 10000h + gdt
+idt:    times 14 dq 0
+        dw (10000h + pf) & 0FFFFh, 08h, 8E00h, (10000h + pf) >> 16
+idt_end:
+idtr:   dw idt_end - idt - 1
+        dd 10000h + idt`;
+
+  it('translates through the page tables; #PF with CR2 and its error code; WP; accessed/dirty bits; invlpg; an instruction across two pages', () => {
+    const { m, r, res } = run(SRC, { budget: 300000 });
+    const v = (n) => dword(m, at(m, r, n));
+    assert.equal(res, 'halt', m.cpu.error);
+    assert.equal(v('done'), 1);
+    assert.equal(dword(m, 0x50000), 0x12345678, '800000h is physical 50000h');
+    assert.equal(v('pfs'), 2, 'two page faults');
+    assert.equal(v('pferr'), 3, 'the last: a write to a present page (P + W)');
+    assert.equal(v('pfcr2'), 0x801000, 'CR2: the address');
+    assert.equal(v('pte0') & 0x60, 0x60, 'accessed and dirty');
+    assert.equal(v('remap'), dword(m, 0x52000), 'after invlpg: the new page');
+    assert.equal(v('cross'), 0x12345678, 'the instruction across the pages');
+    assert.equal(m.mem[at(m, r, 'kept')], 0xaa, 'the borrowed bytes are back');
+  });
+});
