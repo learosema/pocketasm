@@ -86,6 +86,15 @@ EXPORT(pa_pm_table) uint32_t pa_pm_table(int kind, uint32_t max) {
   return n;
 }
 EXPORT(pa_pm_table_buf) uint8_t *pa_pm_table_buf() { return pmTable; }
+/** The debugger's memory view: n (at most 256) bytes at a linear address, through paging without side effects; then n
+ * flags (1: mapped). Returns n. */
+static uint8_t peekBuf[512];
+EXPORT(pa_peek) uint32_t pa_peek(uint32_t lin, uint32_t n) {
+  if (n > 256) n = 256;
+  for (uint32_t i = 0; i < n; i++) { const int64_t p = M.cpu.peekLin(lin + i); peekBuf[i] = p < 0 ? 0 : M.cpu.mem[p]; peekBuf[256 + i] = p < 0 ? 0 : 1; }
+  return n;
+}
+EXPORT(pa_peek_buf) uint8_t *pa_peek_buf() { return peekBuf; }
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }

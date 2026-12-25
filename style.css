@@ -67,8 +67,8 @@ h1 span { color: var(--accent); }
 [data-theme=blue] h1 span { color: #0000aa; }
 #status { flex: 1; min-width: 0; font: 12px var(--mono); color: var(--chrome-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #status.err { color: var(--chrome-err); } #status.ok { color: var(--chrome-ok); }
-button, select, input[type=search], input:not([type]), input[type=text], input[type=password] { font: inherit; color: var(--on-btn); background: var(--btn); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; min-height: 34px; }
-input:not([type]), input[type=text], input[type=search], input[type=password] { color: var(--fg); background: var(--bg2); }
+button, select, input[type=search], input:not([type]), input[type=text], input[type=password], input[type=number] { font: inherit; color: var(--on-btn); background: var(--btn); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; min-height: 34px; }
+input:not([type]), input[type=text], input[type=search], input[type=password], input[type=number] { color: var(--fg); background: var(--bg2); }
 button { cursor: pointer; }
 button:active { background: var(--btn-active); }
 button.primary { background: var(--primary); border-color: var(--primary-line); color: var(--on-primary); font-weight: 600; }
@@ -387,6 +387,15 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 .drives .row select:first-child { width: auto; flex: none; }
 .drives .row button { flex: none; }
 .drives .hint { font-size: 12px; }
+#set-autoexec { gap: 10px; }
+#set-autoexec .row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 6px; }
+#set-autoexec .row select:first-child { width: 100%; }
+#set-autoexec .row input { grid-column: 1 / -1; grid-row: 2; }
+.memrow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+.memrow label { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.settings-body .form .memrow input { width: 7em; }
+.memrow .hint { flex-basis: 100%; font-size: 12px; }
+.memrow .hint.err { color: var(--err); }
 .gamepad-map { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 4px 12px; }
 .gamepad-map .hint { grid-column: 1 / -1; font-size: 12px; }
 .gamepad-map .row { display: flex; gap: 6px; align-items: center; justify-content: space-between; font-size: 13px; }

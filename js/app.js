@@ -1884,11 +1884,35 @@ function updateDebug(force = false, reveal = false) {
 
   // memory, with the bytes of the instruction at cs:ip highlighted
   const a = parseAddr($('memaddr').value);
-  const ipLin = ((cpu.s[CS] << 4) + cpu.ip) & 0xfffff;
+  const ipLin = a.lin !== undefined ? linOf(cpu.s[CS], cpu.ip) : ((cpu.s[CS] << 4) + cpu.ip) & 0xfffff;
   const ipLen = machine.exited ? 0 : stmt ? stmt.bytes.length : 1;
   const isIp = (lin) => lin >= ipLin && lin < ipLin + ipLen;
   const rows = [];
   const per = wide() || innerWidth < 520 ? 8 : 16; // bytes per row: the sidebar and phones have room for 8
+  if (a.lin !== undefined) {
+    // a linear address (beyond 1 MB, protected mode): the worker reads it through paging and sends it along
+    const want = a.lin >>> 0, win = machine.memWin;
+    if (machine.memWindow && (!win || win.addr !== want || win.bytes.length < 8 * per) && memWinAsked !== want) {
+      memWinAsked = want;
+      machine.memWindow(want, 8 * 16).then(() => { memWinAsked = null; updateDebug(true); });
+    }
+    const ok = win && win.addr === want;
+    const digits = want + 8 * per > 0x1000000 ? 8 : 6;
+    for (let r = 0; r < 8; r++) {
+      const at = (want + r * per) >>> 0;
+      let h = '', t = '';
+      for (let c = 0; c < per; c++) {
+        const k = r * per + c, lin = (at + c) >>> 0;
+        if (!ok || k >= win.bytes.length || !win.mapped[k]) { h += '?? '; t += ' '; continue; }
+        const b = win.bytes[k], ch = b >= 32 && b < 127 ? esc(String.fromCharCode(b)) : '.';
+        if (isIp(lin)) { h += `<mark>${hex(b, 2)}</mark> `; t += `<mark>${ch}</mark>`; } else { h += hex(b, 2) + ' '; t += ch; }
+      }
+      rows.push(`${hex(at, digits)} ${h}${t}`);
+    }
+    $('mem').innerHTML = rows.join('\n');
+    return;
+  }
+  if (machine.memWin && machine.memWindow && memWinAsked !== -1) { memWinAsked = -1; machine.memWindow(null).then(() => { memWinAsked = null; }); }
   for (let r = 0; r < 8; r++) {
     const off = (a.off + r * per) & 0xffff;
     let h = '', t = '';
@@ -2206,22 +2230,35 @@ function renderDisasmSrcPane() {
     `<div class="sl${d.ip === ip ? (at ? ' ret' : ' cur') : ''}${addrBps.has(d.lin) ? ' bp' : ''}"><span class="ln">${hex4(cs)}:${ipText(d.ip)}</span>${esc(d.text)}</div>`).join('');
 }
 
+/**
+ * The memory view's address: seg:off (registers allowed: ds:si), an offset in DS, or a linear address (5 or more hex
+ * digits: 110000, 0x200000) -> { lin }. In protected mode a segment register's descriptor base counts: { lin }.
+ */
 function parseAddr(text) {
   const t = text.trim().toLowerCase();
   const segs = { es: ES, cs: CS, ss: SS, ds: DS, fs: FS, gs: GS };
-  const m = /^([a-z0-9]+)\s*:\s*([0-9a-fx]+|[a-z]{2,3})$/.exec(t);
+  if (/^(0x)?[0-9a-f]{5,8}h?$/.test(t)) return { lin: parseInt(t.replace(/^0x|h$/g, ''), 16) >>> 0 };
+  const m = /^([a-z0-9]+)\s*:\s*([0-9a-fx]+|e?[a-z]{2})$/.exec(t);
   const num = (s) => { const v = parseInt(s.replace(/^0x/, ''), 16); return Number.isFinite(v) ? v & 0xffff : 0; };
   const reg = (s) => {
     if (s in segs) return machine.cpu.s[segs[s]];
-    const i = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'].indexOf(s);
+    const i = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'].indexOf(s.length === 3 && s[0] === 'e' ? s.slice(1) : s);
     return i >= 0 ? machine.cpu.r[i] & 0xffff : null;
   };
   if (!m) { const r = reg(t); return { seg: machine.cpu.s[DS], off: r ?? num(t) }; }
   const seg = reg(m[1]) ?? num(m[1]);
   const off = reg(m[2]) ?? num(m[2]);
+  const pm = machine.pm;
+  if (pm?.active && m[1] in segs) {
+    // protected (or unreal) mode: the segment's base from its descriptor, and 32-bit registers as offsets
+    const i32 = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'].indexOf(m[2]), i16 = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'].indexOf(m[2]);
+    const o32 = i32 >= 0 ? machine.cpu.r[i32] >>> 0 : i16 >= 0 ? machine.cpu.r[i16] & 0xffff : parseInt(m[2].replace(/^0x/, ''), 16) >>> 0;
+    return { lin: (pm.segs[segs[m[1]]].base + (Number.isFinite(o32) ? o32 : 0)) >>> 0 };
+  }
   return { seg, off };
 }
 let memAddrEdited = false;
+let memWinAsked = null; // the linear address asked from the worker (-1: asked to stop), until the answer is here
 $('memaddr').addEventListener('input', () => { memAddrEdited = $('memaddr').value.trim() !== ''; updateDebug(true); });
 
 /* ------------------------------------------------------------------ snippets */
@@ -2362,12 +2399,93 @@ function fillProjectSettings() {
   stdin.append(option('', 'The keyboard'));
   for (const f of files.filter((x) => x !== CONFIG_FILE)) stdin.append(option(f, f));
   stdin.value = c.run?.stdin && project.findPath(String(c.run.stdin)) ? project.findPath(String(c.run.stdin)) : '';
+  renderCwd();
+  renderAutoexec();
+  renderMemorySettings();
   renderDrives();
   renderGamepad();
   $('set-trust-row').hidden = project.kind !== 'folder';
   $('set-trust').checked = !project.untrusted;
   // a broken pasm.json: the fields can't show it, so they're read-only until it's fixed
   if (project.configError) for (const el of $('set-project').querySelectorAll('input, select, button')) if (el.id !== 'set-trust') el.disabled = true;
+}
+
+/** pasm.json "run.cwd": the folders DOS can reach (8.3 names, or on a drive); empty = the program's own folder. */
+function renderCwd() {
+  const sel = $('set-cwd'), want = String(project.config.run?.cwd ?? '').trim();
+  sel.textContent = '';
+  sel.append(option('', "The program's folder"));
+  const folders = [...project.dirs].filter((d) => d && project.dosPathOf(d) !== null).sort();
+  for (const d of folders) sel.append(option(d, `${d}  (${project.dosPathOf(d)})`));
+  const found = want ? project.findPath(normalize(want.replace(/\\/g, '/'))) : '';
+  if (want && !folders.includes(found)) sel.append(option(want, `${want} (not found)`));
+  sel.value = want ? (folders.includes(found) ? found : want) : '';
+}
+$('set-cwd').addEventListener('change', () => project?.setConfig({ run: { cwd: $('set-cwd').value || undefined } }));
+
+/** pasm.json "autoexec": one row per program (the file, its command line, move up, remove), in order. */
+function renderAutoexec() {
+  const box = $('set-autoexec');
+  box.textContent = '';
+  const raw = Array.isArray(project.config.autoexec) ? project.config.autoexec.map(String) : [];
+  const items = raw.map((e) => { const t = e.trim(), i = t.search(/\s/); return i < 0 ? { file: t, args: '' } : { file: t.slice(0, i), args: t.slice(i).trim() }; });
+  const choices = project.allFiles().filter((f) => /\.(com|exe)$/i.test(f) || SOURCE_RE.test(f));
+  const save = (list) => project.setConfig({ autoexec: list.length ? list.map((x) => (x.file + (x.args ? ' ' + x.args : '')).trim()) : undefined });
+  items.forEach((it, n) => {
+    const row = document.createElement('div'); row.className = 'row';
+    const fs = document.createElement('select'); fs.setAttribute('aria-label', `Program ${n + 1}`);
+    const found = project.findPath(normalize(it.file.replace(/\\/g, '/')));
+    for (const f of choices) fs.append(option(f, f));
+    if (!found || !choices.includes(found)) fs.append(option(it.file, `${it.file} (not found)`));
+    fs.value = found && choices.includes(found) ? found : it.file;
+    const args = document.createElement('input');
+    args.value = it.args; args.placeholder = 'Command line'; args.spellcheck = false; args.autocomplete = 'off'; args.setAttribute('autocapitalize', 'off');
+    args.setAttribute('aria-label', `Command line of program ${n + 1}`);
+    const up = document.createElement('button'); up.type = 'button'; up.append(iconEl('arrowUp', 14)); up.title = 'Run earlier'; up.setAttribute('aria-label', `Move program ${n + 1} up`); up.disabled = n === 0;
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Remove'; x.setAttribute('aria-label', `Remove program ${n + 1}`);
+    const edit = (fn) => { const next = items.map((y) => ({ ...y })); fn(next); save(next); };
+    fs.addEventListener('change', () => edit((l) => { l[n].file = fs.value; }));
+    let t = 0;
+    args.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => edit((l) => { l[n].args = args.value.trim(); }), 500); });
+    args.addEventListener('change', () => { clearTimeout(t); edit((l) => { l[n].args = args.value.trim(); }); });
+    up.addEventListener('click', () => edit((l) => { [l[n - 1], l[n]] = [l[n], l[n - 1]]; }));
+    x.addEventListener('click', () => edit((l) => l.splice(n, 1)));
+    row.append(fs, args, up, x);
+    box.append(row);
+  });
+  const add = document.createElement('button');
+  add.type = 'button'; add.id = 'set-autoexec-add'; add.append(iconEl('plus', 14), ' Add program');
+  const main = project.mainFile(activePath);
+  const first = choices.find((f) => f !== main) || choices[0];
+  add.disabled = !first;
+  add.addEventListener('click', () => save([...items, { file: first, args: '' }]));
+  box.append(add);
+  const h = document.createElement('span'); h.className = 'hint';
+  h.textContent = choices.length ? 'They run in this order before your program; drivers and TSRs stay in memory.' : 'Add a .COM, .EXE or source file to the project first.';
+  box.append(h);
+}
+
+/** pasm.json "memory": XMS and EMS in KB (empty: the default; together at most 15,296 KB). */
+const MEM_MAX = 15296;
+function renderMemorySettings() {
+  const m = project.config.memory && typeof project.config.memory === 'object' ? project.config.memory : {};
+  for (const k of ['xms', 'ems']) if (document.activeElement !== $('set-' + k)) $('set-' + k).value = m[k] ?? '';
+  checkMemory();
+}
+function checkMemory() {
+  const v = (k) => { const t = $('set-' + k).value.trim(); return t === '' ? null : Math.floor(+t); };
+  const x = v('xms'), e = v('ems'), xs = x ?? 11200, es = e ?? 4096;
+  const bad = [x, e].some((n) => n !== null && (!Number.isFinite(n) || n < 0)) || xs + es > MEM_MAX;
+  const hint = $('set-memory-hint');
+  hint.classList.toggle('err', bad);
+  hint.textContent = bad ? `Too much: XMS and EMS together at most 15,296 KB (now ${(xs + es).toLocaleString('en')} KB). Not saved.` : 'Empty: the default. 0: no XMS or EMS driver. At most 15,296 KB together.';
+  return bad ? null : { xms: x ?? undefined, ems: e ?? undefined };
+}
+let memTimer = 0;
+const saveMemory = () => { clearTimeout(memTimer); memTimer = 0; const m = checkMemory(); if (m) project?.setConfig({ memory: m }); };
+for (const k of ['xms', 'ems']) {
+  $('set-' + k).addEventListener('input', () => { checkMemory(); clearTimeout(memTimer); memTimer = setTimeout(saveMemory, 500); });
+  $('set-' + k).addEventListener('change', saveMemory);
 }
 
 /** pasm.json "drives": one row per drive letter (letter, folder of the project, remove). */
@@ -2441,7 +2559,7 @@ const saveTextSettings = () => {
   project?.setConfig({ run: { args: $('set-args').value.trim() }, output: $('set-output').value.trim() });
 };
 /** Typed settings are saved 500 ms after the last key; Run and closing the dialog save them right away. */
-function flushSettings() { if (argsTimer) saveTextSettings(); }
+function flushSettings() { if (argsTimer) saveTextSettings(); if (memTimer) saveMemory(); }
 $('set-main').addEventListener('change', () => { project?.setConfig({ main: $('set-main').value || undefined }); explorer.render(); renderTabs(); syncSyntax(); doAssemble(false); });
 $('set-syntax').addEventListener('change', (e) => setSyntax(e.target.value));
 for (const id of ['set-args', 'set-output']) $(id).addEventListener('input', () => { clearTimeout(argsTimer); argsTimer = setTimeout(saveTextSettings, 500); });
