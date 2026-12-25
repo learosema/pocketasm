@@ -12,6 +12,7 @@ import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
+import { Display } from './display.js';
 import { openUrl, pickMain } from './openurl.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
@@ -225,7 +226,7 @@ let screenScale = SCALES.includes(store.get('screenscale')) ? store.get('screens
 
 function applyScale() {
   // Fit: as large as the window; 1×/2×: one/two screen pixels per pixel (and 4:3, like a VGA monitor)
-  canvas.style.width = screenScale === 'fit' ? '' : `${canvas.width * +screenScale}px`;
+  canvas.style.width = screenScale === 'fit' ? '' : `${display.width * +screenScale}px`;
   canvas.style.maxWidth = screenScale === 'fit' ? '' : 'none';
   canvas.style.flex = screenScale === 'fit' ? '' : 'none'; // bigger than the window: it scrolls
   const d = canvas.ownerDocument;
@@ -298,7 +299,7 @@ function openScreenWindow() {
   w.addEventListener('keydown', onKeyDown);
   w.addEventListener('keyup', onKeyUp);
   watchCapture(w);
-  new w.ResizeObserver(updateSmoothing).observe(canvas);
+  display.observe(w);
   screenWin = w;
   applyScale();
   updateCaptureHint();
@@ -309,6 +310,7 @@ function openScreenWindow() {
     screenWin = null;
     clearInterval(watch);
     for (const el of screenParts()) $('screenpark').append(el);
+    display.observe(window);
     canvas.style.width = ''; canvas.style.maxWidth = ''; canvas.style.flex = '';
     if (running) { stopRun().then(() => { render(); status('Paused (the screen window was closed)'); updateDebug(true, true); }); }
   };
@@ -1296,10 +1298,9 @@ $('btn-over').addEventListener('click', stepOver);
 /* ------------------------------------------------------------------ screen */
 
 const canvas = $('screen');
-const ctx = canvas.getContext('2d', { alpha: false });
-// nearest-neighbour scaling drops pixel rows/columns when the screen is shown below 2x its size: scale smoothly then
-const updateSmoothing = () => canvas.classList.toggle('smooth', canvas.clientWidth > 0 && canvas.clientWidth < canvas.width * 2);
-new ResizeObserver(updateSmoothing).observe(canvas);
+// the picture goes through display.js (WebGL: even pixels at any size, scanlines/CRT); `frame` holds it at the mode's size
+const display = new Display(canvas);
+display.setOptions({ scaling: store.get('scaling', 'sharp'), effect: store.get('effect', 'none') });
 // display frames come from the window the screen is in (the screen window keeps drawing while the main one is minimised)
 let rafWin = window;
 function raf(fn) { rafWin = screenWin && !screenWin.closed ? screenWin : window; return rafWin.requestAnimationFrame(fn); }
@@ -1317,18 +1318,18 @@ function render() {
   if ((canvas.style.cursor === 'none') !== hidePointer) canvas.style.cursor = hidePointer ? 'none' : '';
   if (video.graphics) {
     const { width, height } = machine.size();
-    if (curMode !== 0x13 || canvas.width !== width || canvas.height !== height) {
-      canvas.width = width; canvas.height = height; img13 = ctx.createImageData(width, height); curMode = 0x13; updateSmoothing(); if (screenWin) applyScale();
+    if (curMode !== 0x13 || display.width !== width || display.height !== height) {
+      display.setSize(width, height); img13 = display.createImageData(width, height); curMode = 0x13; if (screenWin) applyScale();
     }
     machine.renderMode13(img13);
     const ms = machine.mouse;
     if (ms?.visible && loaded && !machine.exited) drawGraphicsCursor(img13, machine.frame.pixels, width, height, machine.pal32, ms);
-    ctx.putImageData(img13, 0, 0);
+    display.present(img13);
   } else {
     const { width, height } = machine.size(); // 720 or 360 (9-dot cells; 8-dot: 640, 320) by 400
-    if (curMode !== 3 || canvas.width !== width || canvas.height !== height) {
-      canvas.width = width; canvas.height = height; curMode = 3; updateSmoothing(); if (screenWin) applyScale();
-      imgText = ctx.createImageData(width, height); textRenderer.state = '';
+    if (curMode !== 3 || display.width !== width || display.height !== height) {
+      display.setSize(width, height); curMode = 3; if (screenWin) applyScale();
+      imgText = display.createImageData(width, height); textRenderer.state = '';
     }
     const now = performance.now(), blink = (now >> 9) & 1, blinkOn = !((now >> 10) & 1);
     const m = machine;
@@ -1336,7 +1337,7 @@ function render() {
     const mouse = ms?.visible && loaded && !m.exited ? { i: (ms.y >> 3) * cols + Math.floor(ms.x / (640 / cols)), and: ms.textScreen, xor: ms.textCursor } : null;
     if (textRenderer.render(imgText, { mem: m.mem, pal: m.pal, fontRam: m.fontRam, rows: m.textRows, charHeight: m.charHeight,
       charMapSel: m.charMapSel, cursorX: m.cursorX, cursorY: m.cursorY, cursorOn: blink, blinkOn, cursorShape: m.cursorShape, fontVersion: m.fontVersion,
-      paletteVersion: m.paletteVersion, video, mouse })) ctx.putImageData(imgText, 0, 0);
+      paletteVersion: m.paletteVersion, video, mouse })) display.present(imgText);
   }
   const out = CONSOLE;
   // standard output (INT 21h) also goes to a console box, which keeps more than the screen and can be copied
@@ -1906,6 +1907,7 @@ function openSettings() {
   const pref = themePreference();
   for (const r of document.querySelectorAll('#theme-choice input')) r.checked = r.value === pref;
   $('set-font').value = store.get('edfont', '14');
+  $('set-scaling').value = display.scaling; $('set-effect').value = display.effect;
   fillProjectSettings();
   if (!$('settings').open) $('settings').showModal();
 }
@@ -2044,6 +2046,9 @@ function applyEditorFont(px) {
 }
 applyEditorFont(store.get('edfont', '14'));
 $('set-font').addEventListener('change', () => { store.set('edfont', $('set-font').value); applyEditorFont($('set-font').value); });
+for (const [id, key] of [['set-scaling', 'scaling'], ['set-effect', 'effect']]) {
+  $(id).addEventListener('change', () => { store.set(key, $(id).value); display.setOptions({ [key]: $(id).value }); });
+}
 $('btn-settings').addEventListener('click', openSettings);
 $('settings-close').addEventListener('click', () => { flushSettings(); $('settings').close(); });
 $('theme-choice').addEventListener('change', (e) => { if (e.target.name === 'theme') setTheme(e.target.value); });
@@ -2231,5 +2236,5 @@ window.__pocketasm = {
   machine, editor, midi, openHelp, runFresh, stepInto, stepOver, openFile, explorer,
   get result() { return result; }, get project() { return project; }, get activePath() { return activePath; },
   get settled() { return started && !opening; },
-  canvas, get screenWindow() { return screenWin && !screenWin.closed ? screenWin : null; },
+  canvas: display.frame, screen: canvas, display, get screenWindow() { return screenWin && !screenWin.closed ? screenWin : null; },
 };
