@@ -35,7 +35,8 @@ export function startServer() {
   })));
 }
 
-export const launch = () => playwright.chromium.launch({ executablePath: chromiumPath, headless: true });
+// SwiftShader: software WebGL, so the WebGL screen is tested on machines without a GPU (CI)
+export const launch = () => playwright.chromium.launch({ executablePath: chromiumPath, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 
 /**
  * Open the app in a fresh context (own localStorage, no service worker). `errors` collects page errors.
