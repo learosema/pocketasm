@@ -74,6 +74,11 @@ for (const c of ['jmp','call','jz','jnz','jc','jnc','jo','jb','jae','jbe','ja','
   add(`${c} target`);
 add('jmp short target'); add('jmp near target'); add('jmp $'); add('jz $+4'); add('call $+3');
 add('jmp 1234h:5678h'); add('call 1234h:5678h');
+// 64-bit expressions (round 7): exact; shr rounds toward zero
+for (const e of ['1 shl 60', '(1 shl 63) - 1', '1 shl 63', '(1 shl 63) shr 4', '0ffffffffh * 0ffffffffh', '123456789abcdef0h xor 0ffh', '0ffffffffffffffffh',
+  '100000000h or 1', 'not 0', '12345678901234567890', '-9223372036854775808', '0fedcba9876543210h and 0000ffff0000ffffh', '-1 shr 1', '-8 shr 1', '-1 shr 60'])
+  add(`dq ${e}`);
+add('mov eax, (100000000h or 5) and 0ffffffffh'); add('mov eax, 123456789h shr 4');
 
 const jumpLines = [...lines].filter((l) => /^(jmp|call|j[a-z]+|loop[a-z]*) (short |near )?(target|\$.*)$|^j(mp|z) \$/.test(l));
 const arr = [...lines].filter((l) => !jumpLines.includes(l));

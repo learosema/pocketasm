@@ -110,6 +110,37 @@ const leBig = (v, size) => { const u = BigInt.asUintN(size * 8, v); return Array
 
 /* ------------------------------------------------------------------ expression evaluator */
 
+// Values are JS numbers while they are exact (up to 2^53; bitwise operations on 32 bits), BigInts beyond: 64-bit
+// expressions are exact. NASM wraps them at 64 bits like nasm (`>>` of a big value is then a logical shift); FASM keeps
+// them exact (a value too big for its place is an error later) and its shr divides by 2^n rounding toward zero.
+const SAFE = Number.MAX_SAFE_INTEGER;
+/** A literal's value: the number, or a BigInt when the number isn't exact. */
+const exactInt = (v, text) => (Number.isSafeInteger(v) ? v : bigLiteral(text) ?? v);
+/** A BigInt result as a number when that's exact. */
+const norm = (v) => (v >= -BigInt(SAFE) && v <= BigInt(SAFE) ? Number(v) : v);
+const isBig = (v) => typeof v === 'bigint';
+const in32 = (v) => v >= -0x80000000 && v <= 0xffffffff;
+
+function bigApply(op, a, b, nasm) {
+  const A = BigInt(a), B = BigInt(b);
+  const wrap = (v) => (nasm ? BigInt.asIntN(64, v) : v);
+  switch (op) {
+    case '+': return wrap(A + B);
+    case '-': return wrap(A - B);
+    case '*': return wrap(A * B);
+    case '/': case '//': return wrap(A / B);
+    case 'mod': case '%': return wrap(A % B);
+    case 'and': case '&': return wrap(A & B);
+    case 'or': case '|': return wrap(A | B);
+    case 'xor': case '^': return wrap(A ^ B);
+    case 'shl': case '<<': return nasm ? BigInt.asIntN(64, A << (B & 63n)) : A << B;
+    case 'shr': case '>>':
+      if (nasm) return BigInt.asIntN(64, BigInt.asUintN(64, A) >> (B & 63n)); // (nasm: a logical shift of 64 bits)
+      return A / (1n << B); // FASM: toward zero
+  }
+  return err('bad operator ' + op);
+}
+
 function lex(s) {
   const t = [];
   let i = 0;
@@ -131,9 +162,9 @@ function lex(s) {
     const rest = s.slice(i);
     let m;
     if ((m = /^\$\$/.exec(rest))) { t.push({ t: 'i', v: '$$' }); i += 2; continue; }
-    if ((m = /^\$[0-9a-fA-F]+/.exec(rest))) { t.push({ t: 'n', v: parseInt(m[0].slice(1), 16) }); i += m[0].length; continue; }
+    if ((m = /^\$[0-9a-fA-F]+/.exec(rest))) { t.push({ t: 'n', v: exactInt(parseInt(m[0].slice(1), 16), m[0]) }); i += m[0].length; continue; }
     if (c === '$') { t.push({ t: 'i', v: '$' }); i++; continue; }
-    if ((m = /^[0-9][0-9A-Za-z_]*/.exec(rest))) { t.push({ t: 'n', v: parseNum(m[0].replace(/_/g, '')) }); i += m[0].length; continue; }
+    if ((m = /^[0-9][0-9A-Za-z_]*/.exec(rest))) { const w = m[0].replace(/_/g, ''); t.push({ t: 'n', v: exactInt(parseNum(w), w) }); i += m[0].length; continue; }
     if ((m = /^[A-Za-z_.@][\w.@$]*/.exec(rest))) { t.push({ t: 'i', v: m[0] }); i += m[0].length; continue; }
     if ((m = /^(<<|>>|\/\/)/.exec(rest))) { t.push({ t: 'o', v: m[1] }); i += 2; continue; }
     if ('+-*/()&|^~%'.includes(c)) { t.push({ t: 'o', v: c }); i++; continue; }
@@ -162,18 +193,24 @@ function evalExpr(text, ctx) {
     const reloc = op === '+' ? (l.reloc || 0) + (r.reloc || 0) : op === '-' ? (l.reloc || 0) - (r.reloc || 0) : 0;
     if ((l.reloc || r.reloc) && op !== '+' && op !== '-') err('a segment value can only be added to or subtracted from');
     let v;
-    switch (op) {
-      case '+': v = a + b; break;
-      case '-': v = a - b; break;
-      case '*': v = a * b; break;
-      case '/': case '//': if (b === 0) { if (!undef) err('division by zero'); v = 0; } else v = Math.trunc(a / b); break;
-      case 'mod': case '%': if (b === 0) { if (!undef) err('division by zero'); v = 0; } else v = a % b; break;
-      case 'and': case '&': v = (a & b) >>> 0; if (a < 0 || b < 0) v = a & b; break;
-      case 'or': case '|': v = (a | b) >>> 0; if (a < 0 || b < 0) v = a | b; break;
-      case 'xor': case '^': v = (a ^ b) >>> 0; if (a < 0 || b < 0) v = a ^ b; break;
-      case 'shl': case '<<': v = a * 2 ** b; break;
-      case 'shr': case '>>': v = Math.floor(a / 2 ** b); break;
-      default: err('bad operator ' + op);
+    if ((op === '/' || op === '//' || op === 'mod' || op === '%') && (b === 0 || b === 0n)) { if (!undef) err('division by zero'); v = 0; }
+    else if (isBig(a) || isBig(b)) v = norm(bigApply(op, a, b, ctx.nasm));
+    else {
+      switch (op) {
+        case '+': v = a + b; break;
+        case '-': v = a - b; break;
+        case '*': v = a * b; break;
+        case '/': case '//': v = Math.trunc(a / b); break;
+        case 'mod': case '%': v = a % b; break;
+        case 'and': case '&': v = in32(a) && in32(b) ? (a < 0 || b < 0 ? a & b : (a & b) >>> 0) : null; break;
+        case 'or': case '|': v = in32(a) && in32(b) ? (a < 0 || b < 0 ? a | b : (a | b) >>> 0) : null; break;
+        case 'xor': case '^': v = in32(a) && in32(b) ? (a < 0 || b < 0 ? a ^ b : (a ^ b) >>> 0) : null; break;
+        case 'shl': case '<<': v = b >= 0 && b < 64 ? a * 2 ** b : null; break;
+        case 'shr': case '>>': v = b < 0 || b >= 64 ? null : ctx.nasm ? Math.floor(a / 2 ** b) : Math.trunc(a / 2 ** b); break;
+        default: err('bad operator ' + op);
+      }
+      // not exact as a number (beyond 2^53, bitwise beyond 32 bits): the same with BigInts
+      if (v === null || !Number.isSafeInteger(v)) v = norm(bigApply(op, a, b, ctx.nasm));
     }
     return reloc ? { v, undef, reloc } : { v, undef };
   };
@@ -182,9 +219,10 @@ function evalExpr(text, ctx) {
     const t = toks[pos];
     if (!t) err('unexpected end of expression');
     const op = opName(t);
-    if (op === '-') { pos++; const r = unary(); return r.reloc ? { v: -r.v, undef: r.undef, reloc: -r.reloc } : { v: -r.v, undef: r.undef }; }
+    const neg = (v) => (isBig(v) ? norm(ctx.nasm ? BigInt.asIntN(64, -v) : -v) : -v);
+    if (op === '-') { pos++; const r = unary(); return r.reloc ? { v: neg(r.v), undef: r.undef, reloc: -r.reloc } : { v: neg(r.v), undef: r.undef }; }
     if (op === '+') { pos++; return unary(); }
-    if (op === 'not' || op === '~') { pos++; const r = unary(); if (r.reloc) err('a segment value can only be added to or subtracted from'); return { v: -r.v - 1, undef: r.undef }; }
+    if (op === 'not' || op === '~') { pos++; const r = unary(); if (r.reloc) err('a segment value can only be added to or subtracted from'); return { v: isBig(r.v) ? norm(-r.v - 1n) : -r.v - 1, undef: r.undef }; }
     // NASM: `seg label` is the (relocatable) segment of a label
     if (ctx.nasm && t.t === 'i' && t.v.toLowerCase() === 'seg' && toks[pos + 1]?.t === 'i') { pos += 2; return ctx.segOf(toks[pos - 1].v); }
     if (t.t === 'o' && t.v === '(') {
@@ -225,6 +263,8 @@ function evalExpr(text, ctx) {
 
   const r = bin(0);
   if (pos < toks.length) err(`unexpected '${toks[pos].v}' in expression`);
+  // callers get a number in v; a value that isn't exact as one comes in big too (dq and constants use it)
+  if (isBig(r.v)) return { ...r, v: Number(r.v), big: r.v };
   return r;
 }
 
@@ -660,10 +700,8 @@ class Assembler {
       return v === undefined ? { v: 0, undef: true } : { v, undef: false };
     }
     if (name[0] === '.') name = this.lastGlobal + name;
-    let s = this.syms.get(name);
-    if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.v, undef: false, size: s.size };
-    s = this.prev.get(name);
-    if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.v, undef: false, size: s.size };
+    let s = this.syms.get(name) || this.prev.get(name);
+    if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.big ?? s.v, undef: false, size: s.size };
     if (!this.pending.has(name)) this.pending.set(name, this.curLine);
     return { v: 0, undef: true, size: 0 };
   }
@@ -748,7 +786,7 @@ class Assembler {
       const r = this.value(m[2]);
       let name = m[1];
       if (name[0] === '.') name = this.lastGlobal + name;
-      this.syms.set(name, { v: r.v, size: 0, isConst: true });
+      this.syms.set(name, r.big !== undefined ? { v: r.v, big: r.big, size: 0, isConst: true } : { v: r.v, size: 0, isConst: true });
       return;
     }
     if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|dq|dt|rb|rw|rd|rq|rt)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !DIRECTIVES.has(m[1].toLowerCase())) {
@@ -1000,15 +1038,13 @@ class Assembler {
           continue;
         }
       }
-      if (size === 8) { // 64-bit literals exactly
-        const big = bigLiteral(it);
-        if (big !== null) {
-          if (big >= 1n << 64n || big < -(1n << 63n)) err(`value out of range for dq`);
-          out.push(...leBig(big, 8));
-          continue;
-        }
-      }
       const r = this.value(it);
+      if (size === 8 && !r.reloc) { // 64 bits exactly
+        const big = r.big ?? BigInt(Math.trunc(r.v));
+        if (!r.undef && (big >= 1n << 64n || big < -(1n << 63n))) err('value out of range for dq');
+        out.push(...leBig(big, 8));
+        continue;
+      }
       if (r.reloc) {
         if (r.reloc !== 1 || size !== 2) err(size !== 2 ? 'a segment value needs a word (dw)' : 'invalid segment value');
         this.addReloc(base + out.length);
@@ -1807,7 +1843,7 @@ class Assembler {
 
 function symsEqual(a, b) {
   if (a.size !== b.size) return false;
-  for (const [k, v] of a) { const w = b.get(k); if (!w || w.v !== v.v) return false; }
+  for (const [k, v] of a) { const w = b.get(k); if (!w || w.v !== v.v || w.big !== v.big) return false; }
   return true;
 }
 

@@ -21,7 +21,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `org` | `org 100h` | `org 100h` | address of the first byte |
 | `bits` `use16` `use32` | `bits 16`, `bits 32` | `use16`, `use32` | 16-bit code (the default), or 32-bit code for protected mode: 32-bit operands and addresses by default, `66h`/`67h` select 16 bits |
 | `db` `dw` `dd` | `db 1, 'text', 0` | same | define bytes, words, doublewords (strings in `'…'` or `"…"`) |
-| `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes; integer constants exactly up to 64 bits, expressions up to 2^53) and ten-byte values (FPU) |
+| `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes; integers and expressions exactly up to 64 bits) and ten-byte values (FPU) |
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
@@ -110,6 +110,11 @@ also `%` (modulo), `//` (signed division), `& | ^ ~ << >>`. FASM writes `mod and
 
 The two dialects order the operators differently: in NASM `1 + 2 << 3` is `(1 + 2) << 3`, as in C; in FASM `shl` binds
 tighter than `+`. When PocketASM converts NASM code to FASM, it adds parentheses so the meaning stays the same.
+
+Expressions are exact up to 64 bits (`dq 1 << 63`, `0xFEDCBA9876543210 & 0xFFFF0000FFFF`, a constant `big equ 1 << 40`
+used in `dq big * 3`). NASM wraps them at 64 bits like nasm does (`0x8000000000000000 * 2` is 0; `>>` of a value from
+2^63 up is a logical shift); FASM keeps them exact (a value too big for its place is an error) and its `shr` divides by
+2^n rounding toward zero (`-1 shr 1` is 0).
 
 ## Memory operands
 
