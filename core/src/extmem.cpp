@@ -2,7 +2,7 @@
 // an EMS 4.0 driver (like EMM386: INT 67h, a 64 KB page frame at E000h) and INT 15h AH=87h/88h.
 //
 // Extended memory is part of mem[] at its physical addresses: the XMS blocks from 110000h (after the HMA, which
-// isn't offered), the EMS pages after them. EMS mapping copies a 16 KB page between the frame and its place in
+// a program can request: XMS 01h), the EMS pages after them. EMS mapping copies a 16 KB page between the frame and its place in
 // extended memory, so normal memory accesses stay exactly as fast as without EMS.
 #include "machine.h"
 #include <cstring>
@@ -29,6 +29,7 @@ void Machine::setExtMemory(uint32_t xmsKb, uint32_t emsKb) {
 
 void Machine::extInit() {
   std::memset(xmsH, 0, sizeof xmsH);
+  umbCount = 0; hmaUsed = 0;
   std::memset(emsH, 0, sizeof emsH);
   for (auto &o : emsOwner) o = 0xffff;
   for (auto &c : emsCur) c = -1;
@@ -63,6 +64,22 @@ uint32_t Machine::xmsFreeKb(uint32_t &largest) const {
   return total;
 }
 
+/** First fit in upper memory: the segment of a gap of `paras` (or -1); `largest` = the largest gap. */
+int32_t Machine::umbFind(uint32_t paras, int skip, uint32_t &largest) const {
+  largest = 0;
+  int32_t found = -1;
+  for (uint32_t pos = UMB_START; pos < UMB_END;) {
+    uint32_t next = UMB_END; int nb = -1;
+    for (uint32_t i = 0; i < umbCount; i++) if (int(i) != skip && umbs[i].seg >= pos && umbs[i].seg < next) { next = umbs[i].seg; nb = int(i); }
+    const uint32_t gap = next - pos;
+    if (gap > largest) largest = gap;
+    if (found < 0 && gap >= paras) found = int32_t(pos);
+    if (nb < 0) break;
+    pos = umbs[nb].seg + umbs[nb].paras;
+  }
+  return found;
+}
+
 /** First fit: the start (in KB from XMS_BASE) of a gap of `kb`, ignoring block `skip`; or -1. */
 int32_t Machine::xmsFind(uint32_t kb, int skip) const {
   uint32_t pos = 0;
@@ -83,8 +100,9 @@ void Machine::xmsCall() {
   auto fail = [&](uint32_t bl) { cpu.setReg(0, 2, 0); cpu.setReg(3, 1, bl); };
   auto handle = [&](uint32_t h) -> XmsBlock * { return h >= 1 && h <= XMS_HANDLES && xmsH[h - 1].used ? &xmsH[h - 1] : nullptr; };
   switch (ah) {
-    case 0x00: cpu.setReg(0, 2, 0x0300); cpu.setReg(3, 2, 0x0300); cpu.setReg(2, 2, 0); return; // XMS 3.0, no HMA
-    case 0x01: case 0x02: fail(0x90); return;                         // the HMA doesn't exist
+    case 0x00: cpu.setReg(0, 2, 0x0300); cpu.setReg(3, 2, 0x0300); cpu.setReg(2, 2, 1); return; // XMS 3.0, the HMA exists
+    case 0x01: if (hmaUsed) fail(0x91); else { hmaUsed = 1; ok(); } return; // request the HMA (DX = bytes wanted: all of it)
+    case 0x02: if (!hmaUsed) fail(0x93); else { hmaUsed = 0; ok(); } return; // release it
     case 0x03: case 0x05: cpu.setA20(true); ok(); return;            // A20 on (global / local)
     case 0x04: case 0x06: cpu.setA20(false); ok(); return;           // A20 off
     case 0x07: cpu.setReg(0, 2, cpu.a20 ? 1 : 0); cpu.setReg(3, 1, 0); return;
@@ -178,8 +196,29 @@ void Machine::xmsCall() {
       b->size = kb; ok();
       return;
     }
-    case 0x10: fail(0xb1); cpu.setReg(2, 2, 0); return; // no upper memory blocks
-    case 0x11: case 0x12: fail(0xb2); return;
+    case 0x10: { // request an upper memory block: DX paragraphs -> BX segment, DX size; else BL=B0h and DX the largest
+      uint32_t largest;
+      const int32_t seg = umbCount < UMB_MAX ? umbFind(dx, -1, largest) : (umbFind(0xffff, -1, largest), -1);
+      if (seg < 0 || !dx) { fail(largest ? 0xb0 : 0xb1); cpu.setReg(2, 2, largest); return; }
+      umbs[umbCount++] = { uint32_t(seg), dx };
+      ok(); cpu.setReg(3, 2, uint32_t(seg)); cpu.setReg(2, 2, dx);
+      return;
+    }
+    case 0x11: { // release the block at segment DX
+      for (uint32_t i = 0; i < umbCount; i++) if (umbs[i].seg == dx) { umbs[i] = umbs[--umbCount]; ok(); return; }
+      fail(0xb2); return;
+    }
+    case 0x12: { // resize the block at segment DX to BX paragraphs (in place)
+      const uint32_t bx = r[3] & 0xffff;
+      for (uint32_t i = 0; i < umbCount; i++) {
+        if (umbs[i].seg != dx) continue;
+        uint32_t next = UMB_END;
+        for (uint32_t k = 0; k < umbCount; k++) if (umbs[k].seg > dx && umbs[k].seg < next) next = umbs[k].seg;
+        if (dx + bx > next) { fail(0xb0); cpu.setReg(2, 2, next - dx); return; }
+        umbs[i].paras = bx; ok(); return;
+      }
+      fail(0xb2); return;
+    }
     default: fail(0x80); return;
   }
 }

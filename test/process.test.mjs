@@ -349,3 +349,122 @@ psp dw 0`;
     assert.throws(() => m.load(r.bytes, r.org, { autoexec: [{ bytes: loop, path: 'C:\\LOOP.COM' }] }), /still running after 2 million/);
   });
 });
+
+describe('EXEC: each program its own handle table (round 7)', () => {
+  // the parent opens DATA.TXT (inherited) and PRIV.TXT with bit 7 (private), starts CHILD.COM, which reads from
+  // handle 5 (inherited: works) and closes it, tries handle 6 (private: not there); back in the parent, its handle 5
+  // is still open (the child closed only its copy) and reads on from where the child left it (shared position)
+  const PARENT = `org 100h
+  mov ah, 4Ah
+  mov bx, 1000h
+  int 21h
+  mov ax, 3D00h
+  mov dx, data
+  int 21h
+  mov [h1], ax
+  mov ax, 3D80h
+  mov dx, priv
+  int 21h
+  mov [h2], ax
+  mov [params + 4], cs
+  mov ax, 4B00h
+  mov dx, fname
+  mov bx, params
+  int 21h
+  mov ah, 3Fh
+  mov bx, [h1]
+  mov cx, 1
+  mov dx, buf
+  int 21h
+  setc [cf]
+  mov ah, 2
+  mov dl, [buf]
+  int 21h
+  ret
+fname db 'CHILD.COM', 0
+data db 'DATA.TXT', 0
+priv db 'PRIV.TXT', 0
+params dw 0, tail, 0, 0, 0, 0, 0
+tail db 0, 13
+h1 dw 0
+h2 dw 0
+buf db 0
+cf db 0`;
+  const CHILD2 = asm(`org 100h
+  mov ah, 3Fh
+  mov bx, 5
+  mov cx, 2
+  mov dx, buf
+  int 21h
+  mov ah, 40h
+  mov bx, 1
+  mov cx, 2
+  mov dx, buf
+  int 21h
+  mov ah, 3Fh
+  mov bx, 6
+  mov cx, 1
+  mov dx, buf
+  int 21h
+  mov dl, 'P'
+  jnc .r
+  mov dl, '-'
+.r: mov ah, 2
+  int 21h
+  ret
+buf db 0, 0`).bytes;
+
+  it('a child gets the parent\'s files (not private ones); its files close when it ends, the parent\'s stay open', () => {
+    const { m, res, word, byte } = run(PARENT, { files: { 'CHILD.COM': CHILD2, 'DATA.TXT': enc('ABC'), 'PRIV.TXT': enc('x') } });
+    assert.equal(res, 'exit');
+    assert.equal(word('h1'), 5);
+    assert.equal(word('h2'), 6);
+    assert.equal(m.output, 'AB-C', 'child read AB, had no handle 6; the parent read on: C');
+    assert.equal(byte('cf'), 0);
+    assert.equal(m.dos.handles[5].refs, 1, 'the child\'s copy was closed');
+  });
+
+  it('INT 21h/4B01h loads a program without running it: SS:SP and CS:IP in the parameter block, its PSP current', () => {
+    const { m, res, word } = run(`org 100h
+  mov ah, 4Ah
+  mov bx, 1000h
+  int 21h
+  mov [params + 4], cs
+  mov ax, 4B01h
+  mov dx, fname
+  mov bx, params
+  int 21h
+  cmp byte [ran], 0       ; the child ended: DOS continues here again
+  jne .done
+  setc [cf]
+  mov ah, 51h
+  int 21h
+  mov [psp], bx
+  mov byte [ran], 1
+  ; jump into it like a debugger: its stack, then far to CS:IP; it ends with INT 20h and we come back after the 4B01h
+  cli
+  mov ss, [params + 10h]
+  mov sp, [params + 0Eh]
+  sti
+  pop ax                  ; the initial AX on its stack
+  mov ds, [psp]
+  mov es, [cs:psp]
+  jmp far [cs:params + 12h]
+.done:
+  mov ah, 51h
+  int 21h
+  mov [back], bx
+  ret
+fname db 'CHILD.COM', 0
+params dw 0, tail, 0, 0, 0, 0, 0, 0, 0, 0, 0
+tail db 0, 13
+psp dw 0
+back dw 0
+ran db 0
+cf db 0`, { files: { 'CHILD.COM': CHILD } });
+    assert.equal(res, 'exit');
+    assert.match(m.output, /^child:/, 'the loaded program ran once jumped to');
+    assert.ok(word('psp') > 0x1000, 'its PSP was the current one');
+    assert.equal(word('back'), 0x1000, 'after it ended, the parent is the current program again');
+  });
+});

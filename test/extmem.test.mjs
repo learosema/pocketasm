@@ -476,3 +476,88 @@ ax_after dw 0`, { memory: { ems: 0 } });
     assert.equal(word('ax_after'), 0x4000);
   });
 });
+
+describe('XMS: the HMA and upper memory blocks (round 7)', () => {
+  it('the HMA can be requested once and released; 00h says it exists', () => {
+    const { word } = run(XMS_FIND + `
+  mov ah, 0
+  call far [xms]
+  mov [hma], dx
+  mov ah, 1
+  mov dx, 0FFFFh
+  call far [xms]
+  mov [r1], ax
+  mov ah, 1
+  call far [xms]
+  mov [r2], ax
+  mov [e2], bl
+  mov ah, 2
+  call far [xms]
+  mov [r3], ax
+  ret
+hma dw 0
+r1 dw 0
+r2 dw 0
+e2 db 0
+r3 dw 0` + XMS_DATA);
+    assert.equal(word('hma'), 1);
+    assert.equal(word('r1'), 1);
+    assert.equal(word('r2'), 0, 'in use');
+    assert.equal(word('e2') & 0xff, 0x91);
+    assert.equal(word('r3'), 1);
+  });
+
+  it('upper memory blocks: allocated from C800h, released, resized; too big: BL=B0h and the largest in DX', () => {
+    const { word } = run(XMS_FIND + `
+  mov ah, 10h
+  mov dx, 100h
+  call far [xms]
+  mov [s1], bx
+  mov ah, 10h
+  mov dx, 200h
+  call far [xms]
+  mov [s2], bx
+  mov ah, 10h
+  mov dx, 0FFFFh
+  call far [xms]
+  mov [big], ax
+  mov [bigbl], bl
+  mov [largest], dx
+  mov ah, 11h
+  mov dx, [s1]
+  call far [xms]
+  mov ah, 12h
+  mov dx, [s2]
+  mov bx, 80h
+  call far [xms]
+  mov [rs], ax
+  mov ah, 10h
+  mov dx, 180h
+  call far [xms]
+  mov [s3], bx
+  ; it's memory: write and read back
+  push ds
+  mov ds, [s3]
+  mov word [0], 1234h
+  mov ax, [0]
+  pop ds
+  mov [val], ax
+  ret
+s1 dw 0
+s2 dw 0
+s3 dw 0
+big dw 0
+bigbl db 0, 0
+largest dw 0
+rs dw 0
+val dw 0` + XMS_DATA);
+    assert.equal(word('s1'), 0xc800);
+    assert.equal(word('s2'), 0xc900);
+    assert.equal(word('big'), 0);
+    assert.equal(word('bigbl') & 0xff, 0xb0);
+    assert.equal(word('largest'), 0xe000 - 0xcb00);
+    assert.equal(word('rs'), 1);
+    assert.equal(word('s3'), 0xc980, 'after the shrunk block (C900h + 80h); C800h only had 100h');
+    assert.equal(word('val'), 0x1234);
+  });
+});

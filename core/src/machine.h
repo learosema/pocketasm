@@ -94,7 +94,8 @@ public:
   uint32_t curPsp = 0;      // the running program's PSP
   uint32_t lastReturn = 0;  // INT 21h/4Dh: the last program's return code (AL) and how it ended (AH: 0 normal, 3 resident)
   void dosInit();
-  uint32_t startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest);
+  uint32_t startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest, bool loadOnly = false);
+  uint32_t loadedRegs[4] = {}; // INT 21h/4B01h: the loaded program's SS, SP, CS, IP
   uint32_t loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t seg, uint32_t reloc);
   void endProgram(uint32_t code, bool resident, uint32_t keep, const char *reason);
   bool atTopLevel() const { return execDepth == 0; }
@@ -207,6 +208,13 @@ private:
   static constexpr int XMS_HANDLES = 64;
   struct XmsBlock { uint32_t start, size; uint8_t lock, used; };
   XmsBlock xmsH[XMS_HANDLES];
+  // the HMA (FFFF:0010-FFFF:FFFF, XMS 01h/02h) and upper memory blocks (XMS 10h-12h) in C800h-DFFFh
+  static constexpr uint32_t UMB_START = 0xc800, UMB_END = 0xe000, UMB_MAX = 16;
+  struct Umb { uint32_t seg, paras; };
+  Umb umbs[UMB_MAX];
+  uint32_t umbCount = 0;
+  uint8_t hmaUsed = 0;
+  int32_t umbFind(uint32_t paras, int skip, uint32_t &largest) const;
   // EMS: 16 KB pages after the XMS pool; each has an owner (handle, 0xffff = free) and a logical page number
   static constexpr int EMS_HANDLES = 255;
   static constexpr uint32_t EMS_MAX_PAGES = (MEM_TOTAL - 0x110000) / 16384;

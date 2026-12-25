@@ -192,6 +192,7 @@ DOS functions read standard input and write standard output: see [Standard input
 | 49h | free memory | ES = segment | CF = 1, AX = 9: not a block |
 | 4Ah | resize memory | ES = segment, BX = paragraphs | CF = 1, AX = 8 and BX = the most it can have |
 | 4Bh | run a program (EXEC) | AL = 00h, DS:DX = file name, ES:BX = parameter block | returns when the program ends; CF = 1, AX = 2 (not found), 8 (not enough memory), 0Bh (bad format) |
+| 4Bh | load a program without running it (debuggers) | AL = 01h, DS:DX = file name, ES:BX = parameter block | its SS:SP at ES:BX+0Eh, CS:IP at +12h; its PSP is the current one |
 | 4Bh | load an overlay | AL = 03h, DS:DX = file name, ES:BX = load segment, relocation factor | |
 | 4Ch | end the program | AL = exit code | |
 | 4Dh | return code of the last program | | AL = its exit code, AH = 0 (ended) or 3 (stayed resident) |
@@ -265,8 +266,15 @@ everything). To allocate memory with 48h, a program first shrinks its own block 
 
 **EXEC (4Bh, AL = 00h)** runs another program and returns when it ends. The parameter block at ES:BX: the environment
 segment (0 = a copy of yours), a far pointer to the command line (length byte, text, CR), and two FCB pointers (not
-used). The new program gets a copy of the environment with its own path, the DTA at its PSP:80h, and the open files.
+used). The new program gets a copy of the environment with its own path, the DTA at its PSP:80h, and its own handle
+table: a copy of yours (the files share their position), without the files you opened with bit 7 of the open mode set
+(private). When it ends, its files are closed; yours stay open. A program that stays resident keeps its files.
 Memory for it must be free, so shrink your block first. After it ends, 4Dh gives its exit code.
+
+**4Bh with AL = 01h** loads the program the same way but doesn't start it: the parameter block gets its SS:SP (at
+0Eh, with the initial AX on its stack) and CS:IP (at 12h), and its PSP becomes the current one (51h). A debugger then
+switches to its stack and jumps to CS:IP; when the program ends, your program continues after the INT 21h, as with
+AL = 00h.
 
 **TSRs:** 31h (or INT 27h with DX = bytes from the PSP) ends a program but keeps DX paragraphs of it in memory, with the
 interrupt vectors it hooked. The `autoexec` setting of the [project](projects.md#pasmjson) runs programs like
@@ -275,7 +283,7 @@ interrupt vectors it hooked. The `autoexec` setting of the [project](projects.md
 ### XMS and EMS
 
 The machine has 16 MB of RAM: 15 MB above the first MB. Two drivers hand it out, as HIMEM.SYS and EMM386 did: by
-default **XMS** with 11,200 KB and **EMS** with 4 MB (after the 64 KB HMA, which isn't offered); `pasm.json`
+default **XMS** with 11,200 KB and **EMS** with 4 MB (after the 64 KB HMA); `pasm.json`
 `"memory": { "xms": 8192, "ems": 4096 }` (KB, together at most 15,296;
 0 = no driver) changes that.
 
@@ -284,7 +292,8 @@ default **XMS** with 11,200 KB and **EMS** with 4 MB (after the 64 KB HMA, which
 
 | AH | Function | Input | Result (AX = 1: done; AX = 0: error in BL) |
 |----|----------|-------|--------|
-| 00h | version | | AX = 0300h, DX = 0 (no HMA) |
+| 00h | version | | AX = 0300h, DX = 1 (the HMA exists) |
+| 01h / 02h | request / release the HMA (FFFF:0010–FFFF:FFFF) | DX = bytes wanted | BL = 91h: in use; 93h: not requested |
 | 03h–07h | A20 line | | AX = 1 (addresses above 1 MB go through the driver) |
 | 08h / 88h | free memory | | AX (EAX) = largest block, DX (EDX) = all free, in KB |
 | 09h / 89h | allocate a block | DX (EDX) = KB | DX = handle |
@@ -294,7 +303,12 @@ default **XMS** with 11,200 KB and **EMS** with 4 MB (after the 64 KB HMA, which
 | 0Eh / 8Eh | handle info | DX = handle | BH = lock count, BL (CX) = free handles, DX (EDX) = size in KB |
 | 0Fh / 8Fh | resize | DX = handle, BX (EBX) = KB | an unlocked block may move |
 
-The HMA and upper memory blocks (01h, 02h, 10h–12h) aren't offered.
+| 10h | request an upper memory block | DX = paragraphs | BX = segment, DX = size; BL = B0h: too big (DX = the largest), B1h: none left |
+| 11h | release an upper memory block | DX = segment | BL = B2h: not a block |
+| 12h | resize an upper memory block (in place) | DX = segment, BX = paragraphs | BL = B0h: too big (DX = the most it can get) |
+
+Upper memory blocks come from C800h–DFFFh (96 KB, between the video BIOS and the EMS page frame). The HMA is reached
+with the A20 line on (03h).
 
 **EMS 4.0:** INT 67h with AH = the function; AH = 0 on return means done, otherwise it's the error (80h–A4h). Programs
 find the driver by its name `EMMXXXX0` at offset 0Ah of INT 67h's segment, or by opening the device `EMMXXXX0`.
