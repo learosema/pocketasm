@@ -107,7 +107,18 @@ void CPU::farTransfer(uint32_t sel, uint32_t off, bool call, int osz) {
     return;
   }
   const uint32_t type = dAccess(d) & 0x1f;
-  if (type == 0x05 || type == 0x01 || type == 0x09 || type == 0x03 || type == 0x0b) { fault("Task switches (a far jump or call to a TSS or a task gate) are not supported yet"); return; }
+  if (type == 0x01 || type == 0x09 || type == 0x03 || type == 0x0b) { // a TSS: a task switch
+    if (dDpl(d) < cpl || dDpl(d) < rpl) { raise(13, int(err), "General protection: the TSS's DPL is below CPL or RPL"); return; }
+    if (type & 2) { raise(13, int(err), "General protection: a jump or call to a busy task"); return; }
+    taskSwitch(sel, d, call ? TS_CALL : TS_JMP, -1);
+    return;
+  }
+  if (type == 0x05) { // a task gate: its TSS (in the GDT)
+    if (dDpl(d) < cpl || dDpl(d) < rpl) { raise(13, int(err), "General protection: the task gate's DPL is below CPL or RPL"); return; }
+    if (!dPresent(d)) { raise(11, int(err), "Task gate not present"); return; }
+    taskViaGate(uint32_t(d >> 16) & 0xffff, call ? TS_CALL : TS_JMP, -1);
+    return;
+  }
   if (type != 0x04 && type != 0x0c) { raise(13, int(err), "General protection: a far jump or call to a system descriptor that isn't a call gate"); return; }
   // a call gate
   if (dDpl(d) < cpl || dDpl(d) < rpl) { raise(13, int(err), "General protection: the call gate's DPL is below CPL or RPL"); return; }
@@ -196,7 +207,16 @@ bool CPU::outerSS(uint32_t ss, uint32_t level) {
 
 /** IRET in protected mode: to the same ring, or to an outer one (with its SS:ESP). IOPL changes in ring 0 only, IF when CPL <= IOPL. */
 void CPU::pmIret(int sz) {
-  if (fl & NT) { fault("Task switches (IRET with NT set) are not supported yet"); return; }
+  if (fl & NT) { // back to the task that called this one (the back link of the current TSS)
+    const uint32_t back = uint32_t(mem[trBase & (MEM_TOTAL - 1)]) | (uint32_t(mem[(trBase + 1) & (MEM_TOTAL - 1)]) << 8);
+    if (back & 4) { raise(10, int(back & 0xfffc), "Invalid TSS: the back link points into the LDT"); return; }
+    const uint64_t d = descriptor(back);
+    if (exc) return;
+    const uint32_t t = dAccess(d) & 0x1f;
+    if (t != 0x03 && t != 0x0b) { raise(10, int(back & 0xfffc), "Invalid TSS: the back link isn't a busy TSS"); return; }
+    taskSwitch(back, d, TS_IRET, -1);
+    return;
+  }
   const uint32_t nip = pop(sz), sel = pop(sz) & 0xffff, f = pop(sz), rpl = sel & 3, err = sel & 0xfffc;
   if (exc) return;
   if (sz == 4 && (f & VM)) { fault("V86 mode (IRET to a VM86 task) is not supported"); return; }
@@ -243,7 +263,12 @@ void CPU::pmIntr(int n, int err) {
   auto byte = [&](uint32_t i) { return uint32_t(mem[(a + i) & (MEM_TOTAL - 1)]); };
   const uint32_t off = byte(0) | (byte(1) << 8) | (byte(6) << 16) | (byte(7) << 24), sel = byte(2) | (byte(3) << 8), type = byte(5);
   const uint32_t kind = type & 0x1f;
-  if (kind == 0x05) { fault("Task gates are not supported yet"); return; }
+  if (kind == 0x05) { // a task gate: the handler is a task of its own
+    if (soft && ((type >> 5) & 3) < cpl) { raise(13, int(gerr), "General protection: INT n to a gate with a DPL below CPL"); return; }
+    if (!(type & 0x80)) { raise(11, int(gerr), "Task gate not present"); return; }
+    taskViaGate(sel, TS_INT, err);
+    return;
+  }
   if (kind != 0x0e && kind != 0x0f && kind != 0x06 && kind != 0x07) { raise(13, int(gerr), "General protection: not an interrupt or trap gate in the IDT"); return; }
   if (soft && ((type >> 5) & 3) < cpl) { raise(13, int(gerr), "General protection: INT n to a gate with a DPL below CPL"); return; }
   if (!(type & 0x80)) { raise(11, int(gerr), "Interrupt gate not present"); return; }
@@ -368,6 +393,90 @@ bool CPU::ring0(const char *what) {
   Str(m, sizeof m).add("General protection: ").add(what).add(" outside ring 0");
   raise(13, 0, m);
   return false;
+}
+
+/**
+ * A task switch (to the TSS selected by `sel`, descriptor `d`): JMP and IRET leave the old task (its busy bit
+ * cleared), CALL and an interrupt through a task gate nest (the new TSS's back link = the old TR, NT set). The old
+ * task's registers go into its TSS (EIP: where it continues), the new one's come from its TSS: EFLAGS, EIP, the general
+ * registers, the LDT, the segment registers (CPL = its CS's RPL), CR3 (386 TSS). CR0.TS is set. err >= 0: an
+ * exception's error code, pushed on the new task's stack.
+ */
+void CPU::taskSwitch(uint32_t sel, uint64_t d, int reason, int err) {
+  const uint32_t type = dAccess(d) & 0x1f, terr = sel & 0xfffc;
+  const bool big = type & 8;
+  if (dLimit(d) < (big ? 0x67u : 0x2bu)) { raise(10, int(terr), "Invalid TSS: too small"); return; }
+  if (!dPresent(d)) { raise(11, int(terr), "Segment not present (TSS)"); return; }
+  if (!(tr & ~3u)) { raise(10, 0, "Invalid TSS: no current task (ltr first)"); return; }
+  const uint32_t nb = dBase(d), ob = trBase;
+  auto w8 = [&](uint32_t a, uint32_t v) { mem[a & (MEM_TOTAL - 1)] = uint8_t(v); };
+  auto w16 = [&](uint32_t a, uint32_t v) { w8(a, v); w8(a + 1, v >> 8); };
+  auto w32 = [&](uint32_t a, uint32_t v) { w16(a, v); w16(a + 2, v >> 16); };
+  auto r16 = [&](uint32_t a) { return uint32_t(mem[a & (MEM_TOTAL - 1)]) | (uint32_t(mem[(a + 1) & (MEM_TOTAL - 1)]) << 8); };
+  auto r32 = [&](uint32_t a) { return r16(a) | (r16(a + 2) << 16); };
+  auto setBusy = [&](uint32_t s, bool busy) {
+    uint32_t a;
+    if (!descAddr(s, a)) return;
+    uint8_t &t = mem[(a + 5) & (MEM_TOTAL - 1)];
+    t = busy ? uint8_t(t | 2) : uint8_t(t & ~2);
+  };
+  // the old task's state
+  uint32_t ofl = fl;
+  if (reason == TS_IRET) ofl &= ~NT;
+  if (trType & 8) {
+    w32(ob + 0x20, ip); w32(ob + 0x24, ofl);
+    for (int i = 0; i < 8; i++) w32(ob + 0x28 + 4 * i, r[i]);
+    for (int i = 0; i < 6; i++) w16(ob + 0x48 + 4 * i, s[i]);
+  } else {
+    w16(ob + 0x0e, ip); w16(ob + 0x10, ofl);
+    for (int i = 0; i < 8; i++) w16(ob + 0x12 + 2 * i, r[i]);
+    for (int i = 0; i < 4; i++) w16(ob + 0x22 + 2 * i, s[i]);
+  }
+  if (reason == TS_JMP || reason == TS_IRET) setBusy(tr, false);
+  if (reason != TS_IRET) setBusy(sel, true);
+  if (reason == TS_CALL || reason == TS_INT) w16(nb, tr); // the back link
+  // the new task
+  tr = uint16_t(sel); trBase = nb; trLimit = dLimit(d); trType = uint8_t(type | 2);
+  cr[0] |= 8; // TS: the FPU's state belongs to the old task now
+  uint32_t nfl, nip, segs[6] = {}, nldt;
+  if (big) {
+    cr[3] = r32(nb + 0x1c); tlbFlush();
+    nip = r32(nb + 0x20); nfl = r32(nb + 0x24);
+    for (int i = 0; i < 8; i++) r[i] = r32(nb + 0x28 + 4 * i);
+    for (int i = 0; i < 6; i++) segs[i] = r16(nb + 0x48 + 4 * i);
+    nldt = r16(nb + 0x60);
+  } else {
+    nip = r16(nb + 0x0e); nfl = (fl & 0xffff0000u) | r16(nb + 0x10);
+    for (int i = 0; i < 8; i++) r[i] = (r[i] & 0xffff0000u) | r16(nb + 0x12 + 2 * i);
+    for (int i = 0; i < 4; i++) segs[i] = r16(nb + 0x22 + 2 * i);
+    nldt = r16(nb + 0x2a);
+  }
+  if (reason == TS_CALL || reason == TS_INT) nfl |= NT;
+  if (nfl & VM) { fault("V86 mode (a task with VM set) is not supported"); return; }
+  fl = (nfl & ~VM) | 2;
+  ip = nip;
+  // its LDT, then its segments (faults there belong to the new task, as on a 386: #TS for most)
+  loadLdtr(nldt);
+  if (exc) { exc = 0; raise(10, int(nldt & 0xfffc), "Invalid TSS: the task's LDT"); return; }
+  cpl = uint8_t(segs[CS] & 3);
+  const int order[] = {CS, SS, DS, ES, FS, GS};
+  for (int seg : order) {
+    if (!big && seg >= FS) { s[seg] = 0; continue; }
+    loadSeg(seg, segs[seg]);
+    if (exc) { const int v = exc - 1; exc = 0; raise(v == 13 ? 10 : v, int(segs[seg] & 0xfffc), "Invalid TSS: a segment of the new task"); return; }
+  }
+  ip &= ipMask;
+  if (err >= 0) push(uint32_t(err), big ? 4 : 2);
+}
+
+/** Through a task gate: its TSS selector must be an available TSS in the GDT. */
+void CPU::taskViaGate(uint32_t tsel, int reason, int err) {
+  if ((tsel & 4) || !(tsel & ~3u)) { raise(13, int(tsel & 0xfffc), "General protection: a task gate's TSS must be in the GDT"); return; }
+  const uint64_t t = descriptor(tsel);
+  if (exc) return;
+  const uint32_t type = dAccess(t) & 0x1f;
+  if (type != 0x01 && type != 0x09) { raise(13, int(tsel & 0xfffc), "General protection: a task gate to a busy task or not a TSS"); return; }
+  taskSwitch(tsel, t, reason, err);
 }
 
 /** cli/sti from a ring above IOPL: #GP(0). */

@@ -135,8 +135,12 @@ The CPU can switch to **protected mode** like a 386, for learning how operating 
   Above IOPL: `cli`/`sti` raise #GP, `popf`/`iret` leave IF (and outside ring 0 IOPL) alone, and `in`/`out`/`ins`/`outs`
   need the TSS's **I/O permission bitmap** (386 TSS). `lar`, `lsl`, `verr`, `verw`, `arpl` look at descriptors.
 - The **LDT** (`lldt`: an LDT descriptor in the GDT): selectors with TI = 1 use it.
-- Not (yet): task switches (a far jump/call to a TSS or task gate, or `iret` with NT, stops with a message), paging,
-  V86 mode.
+- **Task switches** (286 and 386 TSS): a far `jmp` or `call` to a TSS or a task gate, an interrupt or exception
+  through a task gate (an error code goes onto the new task's stack), and `iret` with NT set (back along the back link).
+  The old task's registers go into its TSS, the new one's come from its TSS (with CR3 and the LDT); `call` and
+  interrupts nest (the back link, NT), and the busy bits follow. CR0.TS is set: the next FPU instruction raises #NM
+  (7), so a system can switch the FPU's state when it's needed (`clts`).
+- Not (yet): paging, V86 mode.
 
 ```nasm
         cli

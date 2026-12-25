@@ -459,3 +459,117 @@ idtr:   dw idt_end - idt - 1
     assert.equal(w('arplv'), 0x13);
   });
 });
+
+describe('protected mode: task switches (round 7)', () => {
+  // a 386 TSS: back link, ESP0/SS0 .. CR3, EIP, EFLAGS, the general registers, the segments, LDT, I/O map base
+  const tss = (name, eip, esp) => `${name}: dd 0, 0, 0, 0, 0, 0, 0, 0, ${eip}, 2, 0, 0, 0, 0, ${esp}, 0, 0, 0, 10h, 08h, 10h, 10h, 10h, 10h, 0, 0`;
+  const SRC = `org 100h
+        cli
+        lgdt [gdtr]
+        lidt [idtr]
+        mov eax, cr0
+        or al, 1
+        mov cr0, eax
+        jmp dword 08h:10000h + pm32
+bits 32
+pm32:   mov ax, 10h
+        mov ds, ax
+        mov es, ax
+        mov fs, ax                ; (the real-mode values would go into the TSS and fail to load back)
+        mov gs, ax
+        mov ss, ax
+        mov esp, 90000h
+        mov ax, 18h
+        ltr ax
+        jmp 20h:0                 ; a task switch to task B (JMP: not nested)
+        mov dword [10000h + back1], 1
+        call 38h:0                ; through a task gate to task B again (CALL: nested)
+        mov dword [10000h + back2], 1
+        int 50h                   ; an interrupt task
+        mov dword [10000h + skip], here_end - here
+        mov ax, 0Ch
+here:   mov ds, ax                ; #GP(000Ch): handled by a task
+here_end:
+        mov eax, cr0
+        mov [10000h + cr0v], eax  ; TS set by the switches
+        mov dword [10000h + skip], 2
+        fld1                      ; #NM (CR0.TS): its handler does clts
+        fld1
+        mov dword [10000h + done], 1
+        hlt
+taskB:  str word [10000h + trB]
+        pushfd
+        pop dword [10000h + flB1]
+        jmp 18h:0                 ; back to the first task
+        pushfd                    ; (the CALL came in here)
+        pop dword [10000h + flB2]
+        mov ax, [10000h + tss1]   ; the back link
+        mov [10000h + linkB], ax
+        iretd                     ; NT: back to the caller
+isr50:  inc dword [10000h + hits50]
+        iretd
+        jmp isr50
+gptask: pop eax                   ; the error code, on this task's stack
+        mov [10000h + gperr], eax
+        mov eax, [10000h + skip]
+        add [10000h + tss0 + 20h], eax   ; the faulting task continues after the instruction
+        iretd
+isr7:   clts
+        inc dword [10000h + nmhits]
+        iretd
+back1   dd 0
+back2   dd 0
+trB     dw 0
+flB1    dd 0
+flB2    dd 0
+linkB   dw 0
+hits50  dd 0
+gperr   dd -1
+skip    dd 0
+cr0v    dd 0
+nmhits  dd 0
+done    dd 0
+align 4
+${tss('tss0', 0, 0)}
+${tss('tss1', '10000h + taskB', '80000h')}
+${tss('tss2', '10000h + isr50', '7F000h')}
+${tss('tss3', '10000h + gptask', '7E000h')}
+align 8
+gdt:    dq 0
+        dw 0FFFFh, 0, 9A00h, 0CFh                          ; 08h: code
+        dw 0FFFFh, 0, 9200h, 0CFh                          ; 10h: data
+        dw 67h, (10000h + tss0) & 0FFFFh, 8901h, 0         ; 18h: TSS 0
+        dw 67h, (10000h + tss1) & 0FFFFh, 8901h, 0         ; 20h: TSS 1 (task B)
+        dw 67h, (10000h + tss2) & 0FFFFh, 8901h, 0         ; 28h: TSS 2 (INT 50h)
+        dw 67h, (10000h + tss3) & 0FFFFh, 8901h, 0         ; 30h: TSS 3 (#GP)
+        dw 0, 20h, 8500h, 0                                ; 38h: task gate to TSS 1
+gdt_end:
+gdtr:   dw gdt_end - gdt - 1
+        dd 10000h + gdt
+idt:    times 7 dq 0
+        dw (10000h + isr7) & 0FFFFh, 08h, 8E00h, (10000h + isr7) >> 16
+        times 5 dq 0
+        dw 0, 30h, 8500h, 0                                ; 13: a task gate
+        times 50h - 14 dq 0
+        dw 0, 28h, 8500h, 0                                ; 50h: a task gate
+idt_end:
+idtr:   dw idt_end - idt - 1
+        dd 10000h + idt`;
+
+  it('JMP to a task and back, CALL through a task gate (nested: NT, back link) and IRET back, an interrupt task, #GP in a task of its own, #NM after the switch', () => {
+    const { m, r, res } = run(SRC, { budget: 200000 });
+    const v = (n) => dword(m, at(m, r, n)), w = (n) => v(n) & 0xffff;
+    assert.equal(res, 'halt', m.cpu.error);
+    assert.equal(v('done'), 1);
+    assert.equal(w('trB'), 0x20, 'task B runs with TR = 20h');
+    assert.equal(v('back1'), 1, 'JMP back went on after the first task\'s jmp');
+    assert.equal(v('flB1') & 0x4000, 0, 'JMP: not nested (NT = 0)');
+    assert.equal(v('flB2') & 0x4000, 0x4000, 'CALL: nested (NT = 1)');
+    assert.equal(w('linkB'), 0x18, 'the back link is the caller\'s TSS');
+    assert.equal(v('back2'), 1, 'IRET went back to the caller');
+    assert.equal(v('hits50'), 1, 'the interrupt task ran');
+    assert.equal(v('gperr'), 0x0c, '#GP\'s error code on the handler task\'s stack');
+    assert.equal(v('cr0v') & 8, 8, 'CR0.TS after a task switch');
+    assert.equal(v('nmhits'), 1, '#NM once, then clts');
+  });
+});
