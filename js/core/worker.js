@@ -198,6 +198,7 @@ const COMMANDS = {
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
     written.clear();
+    return { autoexec: m.autoexecInfo };
   },
   /**
    * The whole machine, for a saved state: { coreId, mem (a copy of the core's memory, transferred), dos, output, files

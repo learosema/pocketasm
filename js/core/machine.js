@@ -168,10 +168,12 @@ export class Machine {
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
     this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
     const dosProgram = org === 0x100 || exe;
+    /** Where the autoexec programs ended up: [{ psp, resident }] (a resident program's code stays at its PSP). */
+    this.autoexecInfo = [];
     if (dosProgram && autoexec.length) {
       this.x.pa_reset();
       this.dos.reset(0);
-      for (const a of autoexec) this._runFirst(a);
+      for (const a of autoexec) this.autoexecInfo.push(this._runFirst(a));
       this.dos.chdir('C:\\');
       const e = this._exec(bytes, exe);
       if (e) throw new Error(e === 8 ? 'Program does not fit into the memory the autoexec programs left' : `Program: ${DOS_ERRORS[e] || 'error ' + e}`);
@@ -203,7 +205,7 @@ export class Machine {
     return this.x.pa_exec_top(bytes.length, exe ? 1 : 0);
   }
 
-  /** Runs an autoexec program until it ends or stays resident; throws if it doesn't. */
+  /** Runs an autoexec program until it ends or stays resident ({ psp, resident }); throws if it doesn't. */
   _runFirst({ bytes, cmdline = '', path = '', cwd = '' }) {
     const name = path || 'autoexec program';
     const e = this._exec(bytes);
@@ -215,7 +217,12 @@ export class Machine {
     this.dos.chdir(cwd || 'C:\\');
     let res = 'ok';
     for (let done = 0; (res === 'ok' || res === 'breakpoint') && done < this.autoexecBudget; done += 1e6) res = this.run(1e6);
-    if (res === 'exit') { this.x.pa_continue(); return; }
+    if (res === 'exit') {
+      this.x.pa_continue();
+      // stayed resident: its memory block still belongs to it
+      const mcb = (psp - 1) << 4;
+      return { psp, resident: (this.mem[mcb + 1] | (this.mem[mcb + 2] << 8)) === psp };
+    }
     if (res === 'error') throw new Error(`${name}: ${this.cpu.error}`);
     if (res === 'wait') throw new Error(`${name} waits for a key (autoexec programs must end or stay resident by themselves)`);
     throw new Error(`${name} is still running after ${this.autoexecBudget / 1e6} million instructions (autoexec programs must end or stay resident)`);

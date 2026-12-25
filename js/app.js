@@ -1016,11 +1016,22 @@ function linOf(cs, ip) {
 }
 const ipText = (ip) => (codeView().bits === 32 ? hex(ip >>> 0, 8) : hex4(ip));
 
-/** The statement at CS:IP, if it's in the loaded program. */
+/**
+ * Resident autoexec programs assembled from source: [{ file, r (their assembly), base (linear address of address 0) }].
+ * Their code is debugged like the program's: breakpoints, the current line, step over.
+ */
+let autoexecProgs = [];
+/** The statement at CS:IP, if it's in the loaded program (or in a resident autoexec program made from source: then a copy with `file`). */
 function stmtAt(cs, ip) {
   if (!loaded || !result || machine.exited) return null;
   const lin = linOf(cs, ip);
-  return result.stmts.find((s) => s.bytes.length && stmtLin(s) === lin) || null;
+  const s = result.stmts.find((st) => st.bytes.length && stmtLin(st) === lin);
+  if (s) return s;
+  for (const a of autoexecProgs) {
+    const t = a.r.stmts.find((st) => st.bytes.length && a.base + (st.lin ?? st.addr) === lin);
+    if (t) return { ...t, file: t.file || a.file };
+  }
+  return null;
 }
 
 const addrBps = new Set(); // breakpoints set in the disassembly (linear addresses)
@@ -1032,6 +1043,10 @@ function applyBreakpoints() {
     for (const line of lines) {
       const s = result.stmts.find((st) => st.line === line && st.bytes.length && fileOf(st) === file);
       if (s) machine.breakpoints.add(stmtLin(s));
+      for (const a of autoexecProgs) {
+        const t = a.r.stmts.find((st) => st.line === line && st.bytes.length && (st.file || a.file) === file);
+        if (t) machine.breakpoints.add(a.base + (t.lin ?? t.addr));
+      }
     }
   }
 }
@@ -1058,9 +1073,14 @@ async function start() {
   const autoexec = autoexecPrograms();
   if (autoexec.error) { status(autoexec.error, 'err'); return false; }
   try {
-    await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path, autoexec: autoexec.list,
-      memory: extMemory() });
+    await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path,
+      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory() });
   } catch (e) { status(e.message, 'err'); return false; }
+  // resident autoexec programs made from source: where their code is (for breakpoints and source lines)
+  autoexecProgs = autoexec.list.flatMap((a, i) => {
+    const at = machine.autoexecInfo?.[i];
+    return a.src && at?.resident ? [{ file: a.src.file, r: a.src.r, base: (at.psp + (a.src.r.format === 'mz' ? 0x10 : 0)) << 4 }] : [];
+  });
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
@@ -1113,7 +1133,18 @@ function autoexecPrograms() {
     const [name = '', ...args] = String(entry).trim().split(/\s+/);
     const file = project.findPath(normalize(name.replace(/\\/g, '/')));
     if (!file || !project.files.has(file)) return { error: `autoexec (pasm.json): “${name}” not found` };
-    if (!/\.(com|exe)$/i.test(file)) return { error: `autoexec (pasm.json): “${name}” is not a .COM or .EXE program` };
+    if (SOURCE_RE.test(file)) {
+      // a source file: assembled now; its code can be debugged while it stays resident (breakpoints, source lines)
+      const r = assembleFile(file);
+      if (!r.ok) return { error: `autoexec (pasm.json): ${baseOf(file)}, line ${r.errors[0].line}: ${r.errors[0].msg}` };
+      if (r.format !== 'mz' && r.org !== 0x100) return { error: `autoexec (pasm.json): ${baseOf(file)} must be a .COM (org 100h) or an .EXE program` };
+      const dir = project.dosPathOf(parentOf(file) || '') ?? 'C:\\';
+      const stem = baseOf(file).replace(/\.[^.]*$/, '').toUpperCase().replace(/[^A-Z0-9_$~!#%&\-{}()@'`^]/g, '').slice(0, 8) || 'PROGRAM';
+      const path = (dir.endsWith('\\') ? dir : dir + '\\') + stem + (r.format === 'mz' ? '.EXE' : '.COM');
+      list.push({ bytes: r.bytes, cmdline: args.join(' '), path, cwd: path.slice(0, path.lastIndexOf('\\') + 1), src: { file, r } });
+      continue;
+    }
+    if (!/\.(com|exe)$/i.test(file)) return { error: `autoexec (pasm.json): “${name}” is not a .COM or .EXE program (or a source file)` };
     const path = project.dosPathOf(file) ?? '';
     list.push({ bytes: project.read(file), cmdline: args.join(' '), path, cwd: path.slice(0, path.lastIndexOf('\\') + 1) });
   }
@@ -1317,7 +1348,8 @@ let saving = null; // the save in progress (one at a time)
 async function saveState(slot) {
   if (!project || !loaded || machine.exited || machine.cpu.error) return false;
   await saving;
-  const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes };
+  const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes,
+    autoexec: autoexecProgs.map(({ file, base }) => ({ file, base })) };
   const job = (async () => {
     // the worker copies the machine between two time slices (a running program goes on); compressed here
     const state = await machine.saveState();
@@ -1335,6 +1367,7 @@ async function loadState(rec) {
   try { await machine.loadState({ ...rec.state, mem: await gunzip(rec.state.mem) }); } catch (e) { status(e.message, 'err'); return false; }
   loaded = true;
   loadedBytes = rec.program.bytes; loadedOrg = rec.program.org; loadedMain = rec.program.main; loadedFormat = rec.program.format || null;
+  autoexecProgs = (rec.program.autoexec || []).flatMap(({ file, base }) => { const r = project.files.has(file) && assembleFile(file); return r?.ok ? [{ file, r, base }] : []; });
   knownStarts.clear();
   knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip));
   applySpeed(); applyBreakpoints();
