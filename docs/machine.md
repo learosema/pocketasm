@@ -111,7 +111,11 @@ The CPU can switch to **protected mode** like a 386, for learning how operating 
 
 - Segments from the **GDT**: base, limit (byte or 4 KB granularity) and size: a code segment with the D bit runs
   **32-bit code** (`bits 32`), a stack segment with the B bit uses ESP. Back in real mode (clear bit 0 of `cr0`, then
-  a far jump), data segments keep their limit: **unreal mode** reaches all 16 MB from real mode.
+  a far jump), a segment register load changes only the selector and the base, like on a 386: data segments keep
+  their limit (**unreal mode** reaches all 16 MB from real mode), and a program that leaves protected mode from a
+  32-bit code segment keeps running **32-bit code in real mode** until it loads a 16-bit code segment again (FASM's
+  DOS version without DPMI works that way). Real-mode interrupts use the table that IDTR points to: at 0, unless
+  the program moves it with `lidt`.
 - Interrupts and exceptions through the **IDT**: 16- and 32-bit interrupt and trap gates (hardware interrupts too,
   with the PIC's vectors). The BIOS and DOS don't work in protected mode.
 - The **A20** gate: off at the start (addresses wrap at 1 MB, as DOS programs expect); port `92h` bit 1, the keyboard

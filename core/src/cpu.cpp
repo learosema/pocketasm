@@ -104,7 +104,8 @@ void CPU::deliverException() {
   if (spIc == icount) r[4] = spStart; // the instruction changed SP: back to where it was
   if (!pe()) {
     // real mode: the program's handler if it hooked the vector (e.g. INT 6 to detect the CPU), else stop with the message
-    const uint32_t off = mem[vec * 4] | (mem[vec * 4 + 1] << 8), seg = mem[vec * 4 + 2] | (mem[vec * 4 + 3] << 8);
+    const uint32_t a = (idtBase + vec * 4) & addrMask; // (the interrupt table: at 0 unless the program moved it with lidt)
+    const uint32_t off = mem[a] | (mem[a + 1] << 8), seg = mem[a + 2] | (mem[a + 3] << 8);
     if (!(seg == BIOS_SEG && off == BIOS_BASE + uint32_t(vec))) { intr(vec); return; }
     fault(msg);
     return;
@@ -199,8 +200,8 @@ void CPU::loadSeg(int seg, uint32_t sel) {
   if (!pe()) {
     s[seg] = uint16_t(sel);
     cached &= uint8_t(~(1 << seg));
-    if (seg == CS) csD = 0;
-    else if (seg == SS) ssB = 0;
+    // (like a 386: only the selector and the base change; the limit and CS's/SS's 32-bit attribute stay, so a program
+    // that leaves protected mode from a 32-bit code segment runs on in "32-bit real mode")
     updateModes();
     return;
   }
@@ -437,7 +438,7 @@ void CPU::intr(int n) {
   push(s[CS], 2);
   push(ip, 2);
   fl &= ~(IF | TF);
-  uint32_t a = n * 4;
+  const uint32_t a = (idtBase + uint32_t(n) * 4) & addrMask; // real mode: IDTR's base too (0 unless moved with lidt)
   ip = mem[a] | (mem[a + 1] << 8);
   loadSeg(CS, mem[a + 2] | (mem[a + 3] << 8));
 }
@@ -643,7 +644,7 @@ void CPU::exec() {
       loadSeg(regf, readRM(2));
       return;
     }
-    case 0x8f: { modrm(); writeRM(osz, pop(osz)); return; }
+    case 0x8f: { const uint32_t v = pop(osz); modrm(); writeRM(osz, v); return; } // (the address after the pop: pop [esp+4] sees the new ESP)
     case 0x90: return;
     case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97: {
       int n = op & 7;
@@ -885,10 +886,10 @@ void CPU::groupFF(int osz) {
     case 2: { uint32_t t = readRM(osz) & ipMask; push(ip, osz); ip = t; return; }
     case 3: case 5: {
       if (mod == 3) { ud("Invalid far indirect operand"); return; }
-      uint32_t off = rdm(eaSeg, eaOff, osz) & 0xffff;
+      const uint32_t off = rdm(eaSeg, eaOff, osz); // (a 32-bit operand: a 32-bit offset, also in 32-bit real mode)
       uint32_t seg = rw(eaSeg, eaOff + osz);
       if (exc) return;
-      if (pe()) { farTransfer(seg, osz == 4 ? rd(eaSeg, eaOff) : off, regf == 3, osz); return; }
+      if (pe()) { farTransfer(seg, off, regf == 3, osz); return; }
       if (regf == 3) { push(s[CS], osz); push(ip, osz); }
       farJump(seg, off); return;
     }
@@ -1039,7 +1040,7 @@ void CPU::exec0f(int osz) {
         // bit offset can address memory beyond the operand
         int64_t sbit = osz == 2 ? int64_t(sx(bit, 2)) : int64_t(int32_t(bit));
         int64_t byteOff = int64_t(eaOff) + (osz == 2 ? 2 : 4) * floorDiv(sbit, nbits);
-        eaOff = uint32_t(byteOff) & 0xffff;
+        eaOff = a32 ? uint32_t(byteOff) : uint32_t(byteOff) & 0xffff; // (16-bit addresses wrap at 64 KB, 32-bit ones don't)
         bit = uint32_t(((sbit % nbits) + nbits) % nbits);
         v = rdm(eaSeg, eaOff, osz);
       }

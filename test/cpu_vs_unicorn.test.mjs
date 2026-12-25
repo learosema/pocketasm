@@ -133,6 +133,8 @@ for (let n = 0; n < 6; n++) {
   for (const cc of ['o', 'no', 'b', 'ae', 'e', 'ne', 'be', 'a', 's', 'ns', 'p', 'np', 'l', 'ge', 'le', 'g']) { add(`j${cc} $+8`, {}); add(`set${cc} bl`); add(`cmov${cc} ax, cx`); }
   add('loop $-2'); add('loope $-2'); add('loopne $-2'); add('jcxz $+5');
   add('push 0x1234'); add('push -2'); add('push word [bx]', { mem: '[bx]' }); add('pop word [bx]', { mem: '[bx]' }); add('push es'); add('pop es'); add('push ds'); add('push ss'); add('push fs'); add('pop gs');
+  // pop to memory addressed with ESP: the address is computed after ESP went up (FASMLITE's interrupt thunks rely on it)
+  for (const m of ['[esp]', '[esp+2]', '[esp+4]', '[esp-2]']) { add(`pop word ${m}`, { mem: m, regs: { esp: 0x8000 } }); add(`pop dword ${m}`, { mem: m, regs: { esp: 0x8000 } }); add(`push word ${m}`, { mem: m, regs: { esp: 0x8000 } }); }
   add('call $+10'); add('jmp $+20');
   add('mov ax, ds'); add('mov es, ax'); add('mov ds, bx'); add('mov fs, cx');
 }

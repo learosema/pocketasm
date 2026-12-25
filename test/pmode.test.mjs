@@ -688,3 +688,105 @@ idtr:   dw idt_end - idt - 1
     assert.equal(m.mem[at(m, r, 'kept')], 0xaa, 'the borrowed bytes are back');
   });
 });
+
+// "32-bit real mode" (round 7): a 386 changes only the selector and the base of a segment register loaded in real
+// mode, so CS stays 32-bit when a program leaves protected mode from 32-bit code (FASMLITE.EXE relies on it), and the
+// real-mode interrupt table is where IDTR points (lidt moves it).
+describe('32-bit real mode', () => {
+  it('keeps CS 32-bit through a far jump in real mode, until a 16-bit code segment is loaded again', () => {
+    const { m, r, res } = run(`org 100h
+        cli
+        lgdt [gdtr]
+        mov eax, cr0
+        or al, 1
+        mov cr0, eax
+        jmp dword 08h:10000h + pm32
+bits 32
+pm32:   mov eax, cr0
+        and al, 0FEh
+        mov cr0, eax             ; real mode, still in 32-bit code
+        jmp dword 1000h:rm32     ; real mode: CS = 1000h, its 32-bit attribute stays
+rm32:   mov ebx, 0FFFFh
+        inc ebx                  ; 32-bit code: 10000h (16-bit code would wrap bx to 0)
+        mov [result], ebx
+        mov eax, cr0             ; back to 16-bit code through a 16-bit code segment
+        or al, 1
+        mov cr0, eax
+        jmp dword 18h:pm16
+bits 16
+pm16:   mov eax, cr0
+        and al, 0FEh
+        mov cr0, eax
+        jmp 1000h:rm16
+rm16:   mov bx, 0FFFFh
+        inc bx                   ; 16-bit again: 0
+        mov [result16], bx
+        ret
+result   dd 0
+result16 dw 1
+${GDT}`);
+    assert.equal(res, 'exit', m.cpu.error);
+    assert.equal(dword(m, at(m, r, 'result')), 0x10000, '32-bit code in real mode');
+    assert.equal(m.mem[at(m, r, 'result16')] | (m.mem[at(m, r, 'result16') + 1] << 8), 0, '16-bit code again');
+  });
+
+  it('takes real-mode interrupts from where lidt put the table', () => {
+    const { m, r, res } = run(`org 100h
+        cli
+        mov ax, cs
+        movzx eax, ax
+        shl eax, 4
+        add eax, table
+        mov dword [idtr + 2], eax
+        mov word [table + 60h * 4], handler
+        mov [table + 60h * 4 + 2], cs
+        lidt [idtr]
+        int 60h
+        lidt [idtr0]
+        int 60h                  ; the table at 0 again: the BIOS's default handler
+        sti
+        ret
+handler: inc byte [hit]
+        iret
+hit     db 0
+idtr    dw 3FFh
+        dd 0
+idtr0   dw 3FFh
+        dd 0
+align 4
+table:  times 1024 db 0`);
+    assert.equal(res, 'exit', m.cpu.error);
+    assert.equal(m.mem[at(m, r, 'hit')], 1);
+  });
+});
+
+describe('bit tests on memory above 64 KB', () => {
+  it('bt/bts/btr/btc with a register bit offset address 32-bit memory without wrapping at 64 KB', () => {
+    const { m, res } = run(`org 100h
+        cli
+        lgdt [gdtr]
+        mov eax, cr0
+        or al, 1
+        mov cr0, eax
+        jmp dword 08h:10000h + pm32
+bits 32
+pm32:   mov ax, 10h
+        mov ds, ax
+        mov ebx, 123450h
+        mov dword [ebx], 0
+        mov dword [ebx + 4], 0
+        mov eax, 37              ; dword 1, bit 5
+        bts [ebx], eax
+        mov eax, 2
+        bts dword [ebx], eax
+        bt dword [ebx], eax      ; CF = 1
+        setc byte [ebx + 8]
+        jmp $
+${GDT}`, { budget: 20000 });
+    assert.notEqual(res, 'error', m.cpu.error);
+    const d = (a) => (m.physMem[a] | (m.physMem[a + 1] << 8) | (m.physMem[a + 2] << 16) | (m.physMem[a + 3] << 24)) >>> 0;
+    assert.equal(d(0x123450), 4, 'bit 2 of the first dword');
+    assert.equal(d(0x123454), 32, 'bit 37: bit 5 of the next dword');
+    assert.equal(m.physMem[0x123458], 1);
+  });
+});

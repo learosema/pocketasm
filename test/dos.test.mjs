@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Machine } from '../js/core/machine.js';
-import { ok } from './helpers.mjs';
+import { ok, run } from './helpers.mjs';
 import { EXAMPLES } from '../js/examples.js';
 
 const enc = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -452,5 +452,27 @@ describe('file examples', () => {
     const { m, res } = dos(example('upper'), { syntax: 'nasm', setup: (mm) => mm.setStdin('Hello, World!\r\nline 2') });
     assert.equal(res, 'exit');
     assert.equal(m.output, 'HELLO, WORLD!\r\nLINE 2');
+  });
+});
+
+describe('long file names (INT 21h AH=71h)', () => {
+  it('answers AX = 7100h with CF set, like DOS without long file name support (programs fall back to 3Dh/3Ch)', () => {
+    const { m, r, res } = run(`org 100h
+  mov ax, 716Ch
+  mov bx, 0
+  mov dx, 1
+  mov si, name
+  int 21h
+  mov [result], ax
+  sbb ax, ax
+  mov [carry], ax
+  ret
+name db 'TEST.TXT', 0
+result dw 0
+carry dw 0`);
+    assert.equal(res, 'exit', m.cpu.error);
+    const w = (n) => { const a = (m.loadSeg << 4) + r.symbols.get(n).v; return m.mem[a] | (m.mem[a + 1] << 8); };
+    assert.equal(w('result'), 0x7100);
+    assert.equal(w('carry'), 0xffff);
   });
 });
