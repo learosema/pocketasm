@@ -77,10 +77,18 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
 
 - **No source:** **Create HELLO.ASM from it** disassembles the file into source that assembles back to exactly the same
   bytes (checked before it's written). Code PocketASM can follow from the entry point becomes instructions, with labels
-  for jump targets (`loc_0123`) and for data the code points at (`dat_0456`); everything else stays `db` (data, or code
-  reached in ways it can't see, like jump tables). An instruction that assembles to other bytes than the file has (the
-  same instruction can often be encoded in two ways) is written as `db` with the instruction in a comment. In a FASM
-  project the file is called *HELLO.nasm*, as the disassembly is NASM syntax. `.EXE` files can't be turned into source yet.
+  for jump targets (`loc_0123`) and for data the code points at (`dat_0456`); jump tables (`jmp [bx+table]`, a
+  `cmp` before it gives their size) become `dw` lists of labels (`tab_0130`), and the code they point at is followed
+  too. Everything else stays `db` (data, or code reached in ways it can't see). An instruction that assembles to other
+  bytes than the file has (the same instruction can often be encoded in two ways) is written as `db` with the
+  instruction in a comment. In a FASM project the file is called *HELLO.nasm*, as the disassembly is NASM syntax.
+- **An .EXE** becomes a flat source that writes the whole file: the MZ header (sizes, header length, entry point and
+  stack computed from labels where they match), the relocation table, the program's segments and whatever follows the
+  program in the file. Segments start where the program's segment values point (`s_0012:`); `seg_0012` is that
+  segment's paragraph in the program, and the words the loader fixes up are written that way (`mov ax, seg_0012`,
+  `call seg_0012:loc_0012_0040 - s_0012`). Labels are named by segment and offset (`loc_0012_0040`). A source like that
+  assembles to a file that starts with an MZ header, and PocketASM runs it as an `.EXE` (as DOS does with any program
+  file that starts with "MZ"). Packed programs (EXEPACK, LZEXE, PKLITE) show only their unpacker as code.
 - **Builds exactly this file:** the source and the executable match; **Open HELLO.ASM** opens it.
 - **Doesn't build it:** how many bytes differ and where the first one is. **Build HELLO.COM from the source** writes the
   assembled source over the executable; **Run HELLO.COM as it is** runs the file (it becomes the main file);

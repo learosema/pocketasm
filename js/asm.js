@@ -228,6 +228,34 @@ function evalExpr(text, ctx) {
   return r;
 }
 
+/**
+ * A flat binary (org 0) that begins with an MZ header describing it: { headerSize, imageSize, entry, ss, sp, relocs,
+ * minalloc, maxalloc, flat: true }, else null.
+ */
+function flatMz(b, org) {
+  if (org !== 0 || b.length < 0x1c || !((b[0] === 0x4d && b[1] === 0x5a) || (b[0] === 0x5a && b[1] === 0x4d))) return null;
+  const w = (o) => b[o] | (b[o + 1] << 8);
+  const headerSize = w(8) * 16, pages = w(4), last = w(2), relocs = w(6), relAt = w(0x18);
+  const end = pages * 512 - (last ? 512 - last : 0);
+  if (!pages || headerSize < 0x1c || end > b.length || end <= headerSize || (relocs && relAt + 4 * relocs > headerSize)) return null;
+  return { headerSize, imageSize: end - headerSize, entry: { cs: w(0x16), ip: w(0x14) }, ss: w(0x0e), sp: w(0x10), relocs, minalloc: w(0x0a), maxalloc: w(0x0c), flat: true };
+}
+
+/** `count dup value`: [, count, value] when `dup` stands outside quotes (db ' duplicate' is a string), else null. */
+function dupSplit(it) {
+  let q = null;
+  for (let i = 0; i < it.length; i++) {
+    const c = it[i];
+    if (q) { if (c === q) q = null; continue; }
+    if (c === "'" || c === '"' || c === '`') { q = c; continue; }
+    if (/\s/.test(c) && /^\s+dup\b/i.test(it.slice(i))) {
+      const rest = it.slice(i).replace(/^\s+dup\s*/i, '');
+      return [it, it.slice(0, i), rest];
+    }
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ encoder helpers */
 
 let fasmPrefixOrder = false;
@@ -475,7 +503,12 @@ class Assembler {
         if (!(e instanceof AsmError)) throw e;
         this.errors.push({ line: this.lines.length ? this.lines[this.lines.length - 1].no : 1, msg: e.message });
       }
-    } else for (const s of this.stmts) for (const b of s.bytes) bytes.push(b);
+    } else {
+      for (const s of this.stmts) for (const b of s.bytes) bytes.push(b);
+      mz = flatMz(bytes, org);
+      // a flat file that starts with an MZ header is an .exe (DOS runs it as one): statements count from the image
+      if (mz) for (const s of this.stmts) s.lin = s.addr - org - mz.headerSize;
+    }
     const listing = this.makeListing();
     const res = this.locate({
       ok: this.errors.length === 0,
@@ -487,7 +520,7 @@ class Assembler {
       addrLine: null,
       passes: pass,
       listing,
-      ...(this.mz ? { format: 'mz', mz } : {}),
+      ...(mz ? { format: 'mz', mz } : {}),
     });
     // address -> line (of the main file; statements from included files carry `file`)
     res.addrLine = new Map();
@@ -931,7 +964,7 @@ class Assembler {
       if (!it) { if (text.trim()) err('missing data value'); continue; }
       if (it === '?') { out.push(...new Array(size).fill(0)); continue; }
       let m;
-      if ((m = /^(.*?)\s+dup\s*(.*)$/is.exec(it))) {
+      if ((m = dupSplit(it))) {
         const n = this.value(m[1]).v;
         let body = m[2].trim();
         if (body.startsWith('(') && body.endsWith(')')) body = body.slice(1, -1);

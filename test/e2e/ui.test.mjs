@@ -1000,6 +1000,43 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('an .EXE and its source: create it (the MZ header, segments, seg_XXXX), it matches, and the source runs as an .EXE', async () => {
+    const page = await openApp(browser, server.url);
+    const exe = assemble(`format MZ
+entry main:start
+stack 100h
+segment main
+start:  mov ax, text
+        mov ds, ax
+        mov dx, msg
+        mov ah, 9
+        int 21h
+        mov ax, 4c00h
+        int 21h
+segment text
+msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
+    await app(page, `(p) => { p.project.write('MTV.EXE', new Uint8Array(${JSON.stringify([...exe.bytes])})); p.explorer.render(); p.openFile('MTV.EXE'); }`);
+    await page.waitForSelector('#pairbar:not([hidden])');
+    assert.match(await page.textContent('#pairbar'), /No source for MTV\.EXE/);
+    await page.click('#pairbar [data-pair=create]');
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'MTV.ASM');
+    assert.match(await page.textContent('#status'), /assembles to exactly MTV\.EXE/);
+    const text = await app(page, (p) => p.editor.value);
+    assert.match(text, /db 'MZ'/);
+    assert.match(text, /mov {5}ax, seg_0002\n/);
+    await app(page, (p) => p.openFile('MTV.EXE'));
+    await page.waitForFunction(() => /builds exactly this file/.test(document.getElementById('pairbar').textContent));
+    // the source runs as an .exe
+    await app(page, (p) => p.openFile('MTV.ASM'));
+    await settings(page, () => page.selectOption('#set-main', 'MTV.ASM'));
+    await page.waitForFunction(() => window.__pocketasm.result?.main === 'MTV.ASM' && window.__pocketasm.result.format === 'mz');
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.exited);
+    assert.match(await app(page, (p) => p.machine.output), /Hi from an EXE/);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   describe('phone without the File System Access API', () => {
     let page, dir;
     before(async () => {
