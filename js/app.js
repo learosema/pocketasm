@@ -13,6 +13,7 @@ import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
 import { Display } from './display.js';
+import { disassembleToSource } from './disasm-source.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
 import { openUrl, pickMain } from './openurl.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
@@ -509,6 +510,7 @@ function renderTabs() {
   $('win-title').textContent = project ? `${project.name}${activePath ? ' · ' + baseOf(activePath) : ''}` : '';
   $('proj-name').textContent = project ? project.name : '';
   $('proj-menu').hidden = !project;
+  renderPairBar();
 }
 
 /** The syntax is the one of the file Run assembles. */
@@ -907,6 +909,7 @@ function doAssemble(toast = true, refresh = true) {
     r.main = src.main;
   }
   result = r;
+  if (refresh) renderPairBar(); // the source changed: does it still build its executable?
   $('run-file').textContent = r.main ? baseOf(r.main) : '';
   const where = (er) => er.file || r.main;
   editor.setErrors(r.errors.filter((er) => where(er) === activePath));
@@ -1899,6 +1902,137 @@ function disasmRow(d, cs, cls = '') {
   return `<button type="button" class="dl${c}" data-lin="${d.lin}" aria-label="${hex4(cs)}:${ipText(d.ip)} ${esc(d.text)}${c.includes('ret') ? ', returns here' : ''}${addrBps.has(d.lin) ? ', breakpoint' : ''}"><span class="ad">${hex4(cs)}:${ipText(d.ip)}</span><span class="hx">${hexBytes(d.bytes)}</span><span class="tx">${esc(d.text)}</span></button>`;
 }
 const dnote = (cls, ic, html, act = '') => `<div class="dnote${cls}">${icon(ic, 14)}<span>${html}</span>${act}</div>`;
+
+/*
+ * An executable and its source: MTV.COM and MTV.ASM (.nasm, .fasm, .s) in the same folder belong together. The bar above
+ * the executable's tab says whether the source builds exactly this file, and offers what to do: create the source from
+ * the executable (disassembled, guaranteed to assemble back to the same bytes), build the executable from the source,
+ * run the executable as it is, disassemble again, or list the differences. Above a source's editor it appears only
+ * when they differ.
+ */
+const stemOf = (p) => baseOf(p).replace(/\.[^.]*$/, '').toLowerCase();
+const pairable = (p) => /\.(com|exe|bin|img)$/i.test(p);
+function sourceFor(exe) {
+  const dir = parentOf(exe), stem = stemOf(exe);
+  return project?.allFiles().find((f) => parentOf(f) === dir && stemOf(f) === stem && SOURCE_RE.test(f)) || null;
+}
+function exeFor(src) {
+  const dir = parentOf(src), stem = stemOf(src);
+  return project?.allFiles().find((f) => parentOf(f) === dir && stemOf(f) === stem && pairable(f)) || null;
+}
+/** Assembles a source file of the project (the editor's text if it's open). */
+function assembleFile(path) {
+  const text = path === activePath ? editor.value : project.readText(path) ?? '';
+  const include = (name, from) => { const got = project.resolveInclude(name, from, path); if (got && got.file === activePath) got.text = editor.value; return got; };
+  try { return assemble(text, { syntax: project.syntaxOf(path, syntax), include, format: project.formatOf(path) }); } catch (e) { return { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0), stmts: [] }; }
+}
+const pairCache = { key: null, value: null };
+/** { exe, src, state: 'none' | 'match' | 'differs' | 'errors', r (the assembled source), diffs: [offsets], org } */
+function pairCheck(exe) {
+  const src = sourceFor(exe), data = project.read(exe) || new Uint8Array(0);
+  const isExe = data.length >= 2 && ((data[0] === 0x4d && data[1] === 0x5a) || (data[0] === 0x5a && data[1] === 0x4d));
+  const org = isExe ? 0 : /\.img$/i.test(exe) ? 0x7c00 : /\.bin$/i.test(exe) ? 0 : 0x100;
+  if (!src) return { exe, src, state: 'none', isExe, org, data };
+  const text = src === activePath ? editor.value : project.readText(src);
+  if (pairCache.key && pairCache.key.exe === exe && pairCache.key.data === data && pairCache.key.text === text && pairCache.key.src === src) return pairCache.value;
+  const r = assembleFile(src);
+  let state = 'errors';
+  const diffs = [];
+  if (r.ok) {
+    const n = Math.max(r.bytes.length, data.length);
+    for (let i = 0; i < n; i++) if (r.bytes[i] !== data[i]) diffs.push(i);
+    state = diffs.length ? 'differs' : 'match';
+  }
+  const value = { exe, src, state, r, diffs, isExe, org, data };
+  pairCache.key = { exe, data, text, src }; pairCache.value = value;
+  return value;
+}
+let pairShowDiffs = false, pairConfirm = null, pairExe = null; // the list of differences is open; 'replace' asks before replacing the source
+function renderPairBar() {
+  const bar = $('pairbar');
+  const pane = $('codemain').dataset.pane;
+  let exe = null;
+  if (pane === 'disasm' && disasmKey && disasmKey !== RUN_TAB && pairable(disasmKey) && project?.files.has(disasmKey)) exe = disasmKey;
+  else if (pane === 'editor' && activePath && SOURCE_RE.test(activePath)) { const e = exeFor(activePath); if (e && pairCheck(e).state === 'differs') exe = e; }
+  if (exe !== pairExe) { pairExe = exe; pairShowDiffs = false; pairConfirm = null; }
+  if (!exe) { bar.hidden = true; bar.textContent = ''; return; }
+  const c = pairCheck(exe), name = baseOf(exe), srcName = c.src && baseOf(c.src);
+  const btn = (act, label, primary = false) => `<button type="button" data-pair="${act}"${primary ? ' class="primary"' : ''}>${esc(label)}</button>`;
+  let msg = '', acts = '', cls = '', extra = '';
+  if (c.state === 'none') {
+    const want = newSourceName(exe);
+    msg = c.isExe ? `No source for <b>${esc(name)}</b> next to it. (Creating one from an .EXE isn’t possible yet.)` : `No source for <b>${esc(name)}</b> next to it.`;
+    if (!c.isExe) acts = btn('create', `Create ${want} from it`, true);
+  } else if (c.state === 'match') {
+    cls = ' ok';
+    msg = `<b>${esc(srcName)}</b> builds exactly this file.`; acts = btn('open', `Open ${srcName}`);
+  } else if (c.state === 'errors') {
+    cls = ' warn';
+    const e = c.r.errors[0];
+    msg = `<b>${esc(srcName)}</b> doesn’t assemble (line ${e.line}: ${esc(e.msg)}), so it can’t be compared with <b>${esc(name)}</b>.`; acts = btn('open', `Open ${srcName}`);
+  } else {
+    cls = ' warn';
+    const sizes = c.r.bytes.length !== c.data.length ? ` It builds ${c.r.bytes.length.toLocaleString('en')} bytes, the file has ${c.data.length.toLocaleString('en')}.` : '';
+    const first = c.diffs[0];
+    msg = `<b>${esc(srcName)}</b> doesn’t build <b>${esc(name)}</b>: ${c.diffs.length.toLocaleString('en')} ${c.diffs.length > 1 ? 'bytes differ' : 'byte differs'}, the first at ${hex4(c.org + first)}h.${sizes}`;
+    if (pairConfirm === 'replace') { msg += ` Replace ${esc(srcName)} with a new disassembly of ${esc(name)}?`; acts = btn('replace-yes', 'Replace', true) + btn('replace-no', 'Cancel'); }
+    else acts = btn('build', `Build ${name} from the source`) + btn('runexe', `Run ${name} as it is`) + (c.isExe ? '' : btn('replace', 'Disassemble again')) + btn('diffs', pairShowDiffs ? 'Hide the differences' : 'Show the differences')
+      + (pane === 'disasm' ? btn('open', `Open ${srcName}`) : btn('openexe', `Open ${name}`));
+    if (pairShowDiffs) extra = diffList(c);
+  }
+  bar.className = 'pairbar' + cls;
+  bar.innerHTML = `<span class="msg">${msg}</span>${acts ? `<span class="acts">${acts}</span>` : ''}${extra}`;
+  bar.hidden = false;
+}
+/** The differences: address, the file's byte, the source's byte, the source line that made it. */
+function diffList(c) {
+  const lineAt = (off) => { const a = c.org + off; let best = null; for (const st of c.r.stmts) if (!st.file && st.bytes.length && (st.lin ?? st.addr) <= a && a < (st.lin ?? st.addr) + st.bytes.length) best = st; return best?.line; };
+  const fmt = (b) => (b === undefined ? '—' : hex(b, 2));
+  const rows = c.diffs.slice(0, 50).map((o) => { const ln = lineAt(o); return `<tr><td>${hex4(c.org + o)}h</td><td>${fmt(c.data[o])}</td><td>${fmt(c.r.bytes[o])}</td><td>${ln ? `<button type="button" class="link" data-pair="line" data-line="${ln}">line ${ln}</button>` : ''}</td></tr>`; }).join('');
+  const more = c.diffs.length > 50 ? `<p class="hint">and ${(c.diffs.length - 50).toLocaleString('en')} more</p>` : '';
+  return `<div class="pairdiffs"><table><thead><tr><th>Address</th><th>File</th><th>Source</th><th></th></tr></thead><tbody>${rows}</tbody></table>${more}</div>`;
+}
+/** MTV.COM -> MTV.ASM (the extension in the executable's case); .nasm in a FASM project (the disassembly is NASM syntax). */
+function newSourceName(exe) {
+  const base = baseOf(exe), stem = base.replace(/\.[^.]*$/, ''), upper = /\.[A-Z]+$/.test(base);
+  const ext = project.syntaxOf('', syntax) === 'fasm' ? 'nasm' : 'asm';
+  return stem + '.' + (upper ? ext.toUpperCase() : ext);
+}
+function writeDisassembly(exe, path) {
+  const c = pairCheck(exe);
+  const out = disassembleToSource(c.data, { org: c.org, name: baseOf(exe) });
+  if (!out.ok) { status(`Couldn’t disassemble ${baseOf(exe)} into source that builds the same bytes`, 'err'); return; }
+  project.write(path, out.text, 'ui');
+  if (path === activePath) { editor.value = out.text; editor.setErrors([]); doAssemble(false); } // open already: show the new text
+  explorer.render();
+  openFile(path);
+  status(`${baseOf(path)}: ${out.code.toLocaleString('en')} bytes as instructions, ${out.data.toLocaleString('en')} as data · assembles to exactly ${baseOf(exe)}`, 'ok');
+}
+$('pairbar').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-pair]');
+  if (!b || !project) return;
+  const pane = $('codemain').dataset.pane;
+  const exe = pane === 'disasm' ? disasmKey : exeFor(activePath);
+  if (!exe) return;
+  const c = pairCheck(exe);
+  switch (b.dataset.pair) {
+    case 'create': writeDisassembly(exe, joinPath(parentOf(exe), newSourceName(exe))); return;
+    case 'open': openFile(c.src); return;
+    case 'openexe': showDisasmPane(exe); return;
+    case 'build':
+      if (!c.r?.ok) return;
+      project.write(exe, c.r.bytes, 'ui');
+      status(`${baseOf(exe)} built from ${baseOf(c.src)}`, 'ok');
+      break;
+    case 'runexe': project.setConfig({ main: exe }); explorer.render(); renderTabs(); runFresh(); return;
+    case 'replace': pairConfirm = 'replace'; break;
+    case 'replace-no': pairConfirm = null; break;
+    case 'replace-yes': pairConfirm = null; writeDisassembly(exe, c.src); return;
+    case 'diffs': pairShowDiffs = !pairShowDiffs; break;
+    case 'line': openFile(c.src, { line: +b.dataset.line }); return;
+  }
+  renderPairBar();
+});
 
 /** An executable that isn't running: its bytes as they'll be in memory, decoded from the entry point. */
 const staticCache = { path: null, data: null, view: null };
