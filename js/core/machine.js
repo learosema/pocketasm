@@ -290,10 +290,18 @@ export class Machine {
    * ({ base, limit }), csD, ssB, segs: [{ base, limit, big }] (ES CS SS DS FS GS) }.
    */
   get pm() {
-    const v = new Uint32Array(this.x.memory.buffer, this.x.pa_pm_state(), 26);
+    const v = new Uint32Array(this.x.memory.buffer, this.x.pa_pm_state(), 36);
     const segs = Array.from({ length: 6 }, (_, i) => ({ base: v[8 + 3 * i], limit: v[9 + 3 * i], big: v[10 + 3 * i] !== 0xffff }));
-    return { active: !!(v[0] & 1) || v[5] !== 0 || segs.some((s) => s.big), cr0: v[0], gdt: { base: v[1], limit: v[2] }, idt: { base: v[3], limit: v[4] },
-      csD: !!v[6], ssB: !!v[7], segs };
+    const active = !!(v[0] & 1) || v[5] !== 0 || segs.some((s) => s.big);
+    return { active, cr0: v[0], gdt: { base: v[1], limit: v[2] }, idt: { base: v[3], limit: v[4] },
+      csD: !!v[6], ssB: !!v[7], segs, cpl: v[26], tr: v[27], ldtr: v[28], cr2: v[29], cr3: v[30],
+      trBase: v[31], trLimit: v[32], ldt: { base: v[33], limit: v[34] }, iopl: (v[35] >> 12) & 3,
+      // the descriptor tables (8 bytes an entry, at most 256), only in protected mode
+      tables: v[0] & 1 ? { gdt: this._table(0), idt: this._table(1), ldt: this._table(2) } : null };
+  }
+  _table(kind) {
+    const n = this.x.pa_pm_table(kind, 256);
+    return new Uint8Array(this.x.memory.buffer, this.x.pa_pm_table_buf(), n * 8).slice();
   }
 
   /** Called by the UI on key events. `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */

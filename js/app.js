@@ -13,6 +13,7 @@ import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
 import { Display } from './display.js';
+import { decodeTable } from './descriptors.js';
 import { disassembleToSource } from './disasm-source.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
 import { openUrl, pickMain } from './openurl.js';
@@ -960,11 +961,30 @@ function renderPm() {
     const sg = pm.segs[i], big = (i === CS && pm.csD) || (i === SS && pm.ssB);
     return `<span><b>${segName[i]}</b> ${hex4(machine.cpu.s[i])} ${hex(sg.base >>> 0, 8)} ${hex(sg.limit >>> 0, 8)}${big ? ' 32' : ''}</span>`;
   });
-  $('pm').innerHTML = `<div class="fsw"><span class="val">cr0 ${hex(pm.cr0 >>> 0, 8)}</span>${bit('PE', pm.cr0 & 1)}${bit('TS', pm.cr0 & 8)}</div>`
-    + `<div class="fsw"><span class="val">gdt ${hex(pm.gdt.base >>> 0, 8)}  limit ${hex4(pm.gdt.limit)}</span></div>`
-    + `<div class="fsw"><span class="val">idt ${hex(pm.idt.base >>> 0, 8)}  limit ${hex4(pm.idt.limit)}</span></div>`
-    + `<div class="fst pmseg"><span class="empty">     sel  base     limit</span>${rows.join('')}</div>`;
+  const pe = pm.cr0 & 1, pg = (pm.cr0 >>> 31) & 1;
+  let html = `<div class="fsw"><span class="val">cr0 ${hex(pm.cr0 >>> 0, 8)}</span>${bit('PE', pe)}${bit('PG', pg)}${bit('TS', pm.cr0 & 8)}${bit('WP', (pm.cr0 >> 16) & 1)}</div>`;
+  if (pe) html += `<div class="fsw"><span class="val">cpl ${pm.cpl}  iopl ${pm.iopl}</span></div>`;
+  if (pg) html += `<div class="fsw"><span class="val">cr3 ${hex(pm.cr3 >>> 0, 8)}  cr2 ${hex(pm.cr2 >>> 0, 8)}</span></div>`;
+  html += `<div class="fsw"><span class="val">gdt ${hex(pm.gdt.base >>> 0, 8)}  limit ${hex4(pm.gdt.limit)}</span></div>`
+    + `<div class="fsw"><span class="val">idt ${hex(pm.idt.base >>> 0, 8)}  limit ${hex4(pm.idt.limit)}</span></div>`;
+  if (pe && (pm.tr & ~3)) html += `<div class="fsw"><span class="val">tr  ${hex4(pm.tr)} ${hex(pm.trBase >>> 0, 8)} ${hex(pm.trLimit >>> 0, 8)}</span></div>`;
+  if (pe && (pm.ldtr & ~3)) html += `<div class="fsw"><span class="val">ldt ${hex4(pm.ldtr)} ${hex(pm.ldt.base >>> 0, 8)} ${hex(pm.ldt.limit >>> 0, 8)}</span></div>`;
+  html += `<div class="fst pmseg"><span class="empty">     sel  base     limit</span>${rows.join('')}</div>`;
+  // the descriptor tables, each entry decoded (open ones stay open while the debugger updates)
+  if (pm.tables) {
+    for (const [key, name, idt] of [['gdt', 'GDT', false], ['ldt', 'LDT', false], ['idt', 'IDT', true]]) {
+      const bytes = pm.tables[key];
+      if (!bytes?.length) continue;
+      const list = decodeTable(bytes, { idt });
+      const label = (e) => (idt ? `${hex(e.index, 2)}h` : hex4(e.sel | (key === 'ldt' ? 4 : 0)));
+      const lines = list.map((e) => `<div class="pmd${e.empty ? ' empty' : ''}${e.present === false ? ' np' : ''}"><b>${label(e)}</b> ${esc(e.text)}</div>`).join('');
+      html += `<details class="pmtab" data-tab="${key}"${pmOpen.has(key) ? ' open' : ''}><summary>${name} · ${list.length} ${list.length === 1 ? 'entry' : 'entries'}</summary>${lines}</details>`;
+    }
+  }
+  $('pm').innerHTML = html;
 }
+const pmOpen = new Set(); // the descriptor tables shown open
+$('pm').addEventListener('toggle', (e) => { const t = e.target.closest?.('details.pmtab'); if (t) { if (t.open) pmOpen.add(t.dataset.tab); else pmOpen.delete(t.dataset.tab); } }, true);
 
 /** The FPU section of the debugger: shown once the program has used the FPU. */
 let prevFpu = null;
