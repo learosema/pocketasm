@@ -1,0 +1,25 @@
+{
+  // PocketASM's development environment (GitHub Codespaces, VS Code, JetBrains): Node, Claude Code, and the tools the
+  // tests and the core build need, in the versions CI uses (installed by setup.sh). See docs/dev/workflow.md.
+  "name": "PocketASM",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/python:1": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+  // the reference tools, Chromium for the browser tests, emsdk (~1 GB: the first start takes a few minutes)
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "remoteEnv": {
+    "PYTHON": "/opt/pocketasm/uc/bin/python",
+    "EMSDK": "/opt/pocketasm/emsdk",
+    "PATH": "/opt/pocketasm/tools/usr/bin:/opt/pocketasm/emsdk:/opt/pocketasm/emsdk/upstream/emscripten:${containerEnv:PATH}"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["anthropic.claude-code"]
+    }
+  },
+  "hostRequirements": { "cpus": 4, "memory": "8gb" }
+}
