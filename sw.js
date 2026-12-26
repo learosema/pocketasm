@@ -1,16 +1,20 @@
 // Cache-first app shell. Bump VERSION when files change so that clients pick up the update.
-const VERSION = 'pocketasm-v67';
+const VERSION = 'pocketasm-v68';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/asm.js', 'js/nasm.js', 'js/x86.js', 'js/remote.js', 'js/core/machine.js', 'js/core/worker.js', 'js/core/pace.js', 'js/core/dosfs.js',
   'js/core/jit/jit.js', 'js/core/jit/x86.js', 'js/core/jit/codegen.js', 'js/core/jit/wasm.js',
   'js/core/pocketasm-core.wasm', 'js/audio-worklet.js', 'js/midi.js', 'js/cp437.js', 'js/editor.js', 'js/export.js',
-  'js/examples.js', 'js/snippets.js', 'js/files.js', 'js/help.js', 'js/screen.js', 'js/theme.js', 'js/project.js', 'js/explorer.js', 'js/landing.js', 'js/zip.js', 'js/disasm.js', 'js/simd.js', 'js/display.js', 'js/states.js', 'js/disasm-source.js', 'js/descriptors.js', 'js/openurl.js', 'js/gamepad.js', 'js/icons.js', 'js/menubar.js',
+  'js/examples.js', 'js/snippets.js', 'js/files.js', 'js/help.js', 'js/screen.js', 'js/theme.js', 'js/project.js', 'js/explorer.js', 'js/landing.js', 'js/zip.js', 'js/disasm.js', 'js/simd.js', 'js/display.js', 'js/states.js', 'js/disasm-source.js', 'js/descriptors.js', 'js/openurl.js', 'js/gamepad.js', 'js/icons.js', 'js/menubar.js', 'js/sw-update.js',
   'docs/index.md', 'docs/getting-started.md', 'docs/projects.md', 'docs/assembler.md', 'docs/instructions.md', 'docs/machine.md', 'docs/bios-dos.md',
   'docs/debugger.md', 'docs/export.md', 'docs/snippets.md'];
 
+// A new version installs, then waits until the app takes it at its next start (js/sw-update.js): switching while it
+// runs would mix files of two versions. Its files come from the network, not the browser's HTTP cache (GitHub Pages
+// lets that keep files for 10 minutes: a new version could otherwise store old copies of some of them).
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(new URL(u, location).href, { cache: 'reload' })))));
 });
+self.addEventListener('message', (e) => { if (e.data?.type === 'skipWaiting') self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== SHARED_CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
