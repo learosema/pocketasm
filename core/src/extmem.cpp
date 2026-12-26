@@ -151,6 +151,7 @@ void Machine::xmsCall() {
         }
       }
       std::memmove(mem + addr[1], mem + addr[0], len);
+      jitWritten(addr[1], len);
       ok();
       return;
     }
@@ -242,6 +243,7 @@ void Machine::emsMap(int phys, int32_t page) {
   if (page >= 0) {
     for (int k = 0; k < 4; k++) if (k != phys && emsCur[k] == page) std::memcpy(mem + emsAddr(page), mem + (EMS_FRAME << 4) + k * EMS_PAGE, EMS_PAGE);
     std::memcpy(frame, mem + emsAddr(page), EMS_PAGE);
+    jitWritten((EMS_FRAME << 4) + phys * EMS_PAGE, EMS_PAGE);
   }
   emsCur[phys] = page;
 }
@@ -253,6 +255,7 @@ void Machine::emsFlush() {
 /** After writing EMS memory in extended memory: the mapped pages again. */
 void Machine::emsReload() {
   for (int k = 0; k < 4; k++) if (emsCur[k] >= 0) std::memcpy(mem + (EMS_FRAME << 4) + k * EMS_PAGE, mem + emsAddr(emsCur[k]), EMS_PAGE);
+  jitWritten(EMS_FRAME << 4, 4 * EMS_PAGE);
 }
 
 uint32_t Machine::emsFreePages() const {

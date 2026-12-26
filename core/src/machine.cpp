@@ -11,6 +11,10 @@ extern "C" __attribute__((import_module("env"), import_name("host_time"))) void 
 // writes the registers and memory directly. Returns 1 = done, 0 = unsupported function, 0x100 + n = do the I/O on
 // device n (0 stdin, 1 stdout, 2 stderr, 3 aux, 4 prn) here.
 extern "C" __attribute__((import_module("env"), import_name("host_dos"))) int32_t host_dos(int32_t ah);
+// the JIT (js/core/jit/): compile the code at cs:ip (returns a function table index, 0 if it can't); code made from
+// bytes in [lin, lin + len) is invalid now (the host drops those functions and clears their jitCode bits)
+extern "C" __attribute__((import_module("env"), import_name("host_jit"))) int32_t host_jit(uint32_t cs, uint32_t ip);
+extern "C" __attribute__((import_module("env"), import_name("host_jit_smc"))) void host_jit_smc(uint32_t lin, uint32_t len);
 
 namespace pa {
 
@@ -81,6 +85,7 @@ void egaPalette(uint8_t *p) {
 Machine::Machine() {
   cpu.mem = mem;
   cpu.bus = this;
+  cpu.codeMap = jitCode;
   cpu.vga = &vga;
   sb.attach(this, &dma, &pic, mem);
   std::memset(bpMap, 0, sizeof bpMap);
@@ -158,6 +163,7 @@ void Machine::reset() {
   noIrq = 0;
   waitActive = 0;
 
+  jitFlush();
   pitBase = 0; icountBase = 0;
   pic.reset();
   slaveImr = 0xff;
@@ -935,6 +941,8 @@ int Machine::run(double budget) {
     else if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
       c.stepPaged();
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
+    } else if (jitOn && c.realFast && !c.csD && !untilOn && !bpCount) {
+      jitLoop(limit);
     } else {
       c.step();
       if (!untilOn && !bpCount) {
@@ -955,6 +963,71 @@ int Machine::run(double budget) {
   }
   if (c.hasError) return R_ERROR;
   return c.waiting ? R_WAIT : R_OK;
+}
+
+/* ------------------------------------------------------------ the JIT */
+
+void Machine::jitFlush() {
+  for (auto &e : jitE) e = JitEntry{0xffffffffu, 0, 0};
+  if (cpu.codeLive) host_jit_smc(0, 0x100000);
+  __builtin_memset(jitCode, 0, sizeof jitCode);
+  cpu.codeLive = 0;
+  jitSmcAddr = 0;
+}
+
+void Machine::jitDrop(uint32_t cs, uint32_t ip) {
+  JitEntry &e = jitSlot((cs << 16) | ip);
+  if (e.key == ((cs << 16) | ip)) e = JitEntry{0xffffffffu, 0, 0};
+}
+
+void Machine::jitWritten(uint32_t a, uint32_t n) {
+  if (!cpu.codeLive || a >= 0x100000) return;
+  if (n > 0x100000 - a) n = 0x100000 - a;
+  uint32_t b = a;
+  const uint32_t end = a + n;
+  for (; b < end && (b & 63); b++) if (jitCode[b >> 3] & (1u << (b & 7))) { host_jit_smc(a, n); return; }
+  for (; b + 64 <= end; b += 64) { // (64 bytes of memory: 8 bytes of the map)
+    uint64_t w; __builtin_memcpy(&w, jitCode + (b >> 3), 8);
+    if (w) { host_jit_smc(a, n); return; }
+  }
+  for (; b < end; b++) if (jitCode[b >> 3] & (1u << (b & 7))) { host_jit_smc(a, n); return; }
+}
+
+/**
+ * The fast path with the JIT: like the interpreter's (until the next event, the budget's end, or something happened),
+ * but at branch targets (an instruction that moved IP more than 15 bytes forward or anywhere backward) the entry table
+ * is looked up, hot entries get compiled, compiled ones are called.
+ */
+void Machine::jitLoop(double limit) {
+  CPU &c = cpu;
+  bool probe = true;
+  for (;;) {
+    if (probe && !c.shadow && !c.vgaPlanar && c.s[CS] != BIOS_SEG) {
+      const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
+      JitEntry &e = jitSlot(key);
+      if (e.key == key) {
+        if (e.fn > 0) {
+          const double room = (nextEvent < limit ? nextEvent : limit) - c.icount;
+          const int32_t n = reinterpret_cast<int32_t (*)(int32_t)>(uintptr_t(e.fn))(room > 1e6 ? 1000000 : int32_t(room));
+          if (n > 0) {
+            c.icount += n; jitRuns++; jitInstr += n;
+            if (__builtin_expect(jitSmcAddr != 0, 0)) { const uint32_t a = jitSmcAddr - 1; jitSmcAddr = 0; host_jit_smc(a, jitSmcLen); }
+            if (!(c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited))) return;
+            continue;
+          }
+        } else if (e.fn == 0 && ++e.count >= JIT_HOT) {
+          e.fn = -1; // (while compiling, and for good if it can't)
+          const int32_t f = host_jit(c.s[CS], c.ip);
+          JitEntry &e2 = jitSlot(key); // (the host may have dropped entries meanwhile)
+          if (f > 0) { e2 = JitEntry{key, f, 0}; c.codeLive = 1; }
+          continue;
+        }
+      } else if (e.fn <= 0) e = JitEntry{key, 0, 1}; // (compiled entries stay until their code is written or flushed)
+    }
+    c.step();
+    probe = c.ip - c.ipStart > 15u;
+    if (!(c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited))) return;
+  }
 }
 
 /**

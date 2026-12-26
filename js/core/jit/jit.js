@@ -1,0 +1,84 @@
+// The JIT's host side: the core asks it to compile hot code (host_jit) and to throw away code whose bytes were written
+// (host_jit_smc). Compiled regions are wasm functions in the core's function table; the core calls them directly.
+// See Machine::jitLoop in core/src/machine.cpp for the other half.
+import { region } from './x86.js';
+import { generate } from './codegen.js';
+
+export class Jit {
+  /** x: the core's exports. */
+  constructor(x) {
+    this.x = x;
+    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 8);
+    this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7] };
+    this.mem = new Uint8Array(x.memory.buffer, this.lay.M, 0x100000);
+    this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
+    this.table = x.__indirect_function_table;
+    this.imports = { env: { mem: x.memory } };
+    this.free = [];            // table slots to reuse
+    this.regions = new Set();  // { cs, ip, slot, lins }
+    this.byChunk = new Map();  // 256-byte chunk of linear memory -> the regions with code in it
+    this.refs = new Uint16Array(0x100000); // how many regions were compiled from each byte
+    this.stats = { compiled: 0, failed: 0, dropped: 0, ms: 0, instrs: 0 };
+  }
+
+  /** Compiles the code at cs:ip; returns its function table index, or 0 if there's nothing to compile there. */
+  compile(cs, ip) {
+    const t0 = performance.now();
+    const base = cs << 4, mem = this.mem;
+    const reg = region((o) => mem[(base + o) & 0xfffff], ip);
+    if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
+    let fn;
+    try {
+      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay)), this.imports).exports.run;
+    } catch (err) {
+      this.stats.failed++;
+      if (typeof console !== 'undefined') console.warn(`JIT: ${cs.toString(16)}:${ip.toString(16)}: ${err.message}`);
+      return 0;
+    }
+    const slot = this.free.length ? this.free.pop() : this.table.grow(1);
+    this.table.set(slot, fn);
+    const lins = [];
+    for (const [a, len] of reg.code) for (let i = 0; i < len; i++) lins.push((base + ((a + i) & 0xffff)) & 0xfffff);
+    const r = { cs, ip, slot, lins };
+    this.regions.add(r);
+    for (const lin of lins) {
+      if (this.refs[lin]++ === 0) this.codeMap[lin >> 3] |= 1 << (lin & 7);
+      const ch = lin >> 8;
+      let set = this.byChunk.get(ch);
+      if (!set) this.byChunk.set(ch, (set = new Set()));
+      set.add(r);
+    }
+    this.stats.compiled++; this.stats.instrs += reg.code.length; this.stats.ms += performance.now() - t0;
+    return slot;
+  }
+
+  /** Bytes [lin, lin + len) were written: drop the regions compiled from any of them (all of them for len >= 1 MB). */
+  invalidate(lin, len) {
+    if (len >= 0x100000) { this.reset(true); return; }
+    const hit = new Set();
+    for (let ch = lin >> 8; ch <= (lin + len - 1) >> 8; ch++) {
+      const set = this.byChunk.get(ch);
+      if (set) for (const r of set) if (!hit.has(r) && r.lins.some((a) => a >= lin && a < lin + len)) hit.add(r);
+    }
+    for (const r of hit) this.drop(r);
+  }
+
+  drop(r) {
+    this.regions.delete(r);
+    this.x.pa_jit_drop(r.cs, r.ip);
+    this.table.set(r.slot, null);
+    this.free.push(r.slot);
+    for (const lin of r.lins) {
+      if (--this.refs[lin] === 0) this.codeMap[lin >> 3] &= ~(1 << (lin & 7));
+      this.byChunk.get(lin >> 8)?.delete(r);
+    }
+    this.stats.dropped++;
+  }
+
+  /** Forgets all compiled code (the core cleared its table entries and code map, or is about to). */
+  reset(count = false) {
+    for (const r of this.regions) { this.table.set(r.slot, null); this.free.push(r.slot); }
+    if (count) this.stats.dropped += this.regions.size;
+    this.regions.clear(); this.byChunk.clear(); this.refs.fill(0);
+  }
+}

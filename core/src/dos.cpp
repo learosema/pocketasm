@@ -224,10 +224,12 @@ uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_
       const uint32_t at = ((seg + w(relAt + 4 * i + 2)) << 4) + w(relAt + 4 * i);
       if (at + 1 < MEM_SIZE) wr16(at, (rd16(at) + seg) & 0xffff);
     }
+    jitWritten(seg << 4, image);
     cs = (seg + w(0x16)) & 0xffff; ip = w(0x14);
     ss = (seg + w(0x0e)) & 0xffff; sp = w(0x10);
   } else {
     std::memcpy(mem + p + 0x100, b, len);
+    jitWritten(p + 0x100, len);
     cs = ss = psp; ip = 0x100;
     sp = paras >= 0x1000 ? 0xfffe : paras * 16 - 2;
     wr16((ss << 4) + sp, 0); // ret goes to PSP:0000 (INT 20h)
@@ -293,6 +295,7 @@ uint32_t Machine::loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t
     const uint32_t at = ((seg + w(relAt + 4 * i + 2)) << 4) + w(relAt + 4 * i);
     if (at + 1 < MEM_SIZE) wr16(at, (rd16(at) + reloc) & 0xffff);
   }
+  jitWritten(seg << 4, image);
   return 0;
 }
 
@@ -364,6 +367,7 @@ bool Machine::int21Process(uint32_t ah, uint32_t al) {
       const uint32_t np = r[2] & 0xffff, to = np << 4, from = curPsp << 4;
       if (to + 0x100 > MEM_SIZE) return true;
       std::memmove(mem + to, mem + from, 0x100);
+      jitWritten(to, 0x100);
       wr16(to + 2, r[6] & 0xffff);
       for (int i = 0; i < 3; i++) { wr16(to + 0x0a + 4 * i, rd16((0x22 + i) * 4)); wr16(to + 0x0c + 4 * i, rd16((0x22 + i) * 4 + 2)); }
       wr16(to + 0x16, curPsp);

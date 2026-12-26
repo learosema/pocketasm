@@ -52,6 +52,8 @@ export class Drive {
 export class DosFs {
   constructor() {
     this.drives = { C: new Drive() };
+    /** The lowest and highest linear address an INT 21h call wrote (for the JIT: machine.js reports and resets it). */
+    this.wroteLo = 0x100000; this.wroteHi = -1;
     /** Called with (driveLetter, path) whenever a file or directory changes (for saving). */
     this.onChange = null;
     this.cwd = { C: '' };
@@ -171,7 +173,7 @@ export class DosFs {
     const al = r[0] & 0xff, bx = reg16(3), cx = reg16(1), dx = reg16(2);
     const lin = (seg, off) => ((seg << 4) + (off & 0xffff)) & 0xfffff;
     const rd = (seg, off) => mem[lin(seg, off)];
-    const wr = (seg, off, v) => { mem[lin(seg, off)] = v; };
+    const wr = (seg, off, v) => { const a = lin(seg, off); mem[a] = v; if (a < this.wroteLo) this.wroteLo = a; if (a > this.wroteHi) this.wroteHi = a; };
     const str = (seg, off) => { let s = ''; for (let i = 0; i < 128; i++) { const c = rd(seg, off + i); if (!c) break; s += String.fromCharCode(c); } return s; };
     const ok = (ax) => { if (ax !== undefined) set16(0, ax); m.setCarry(false); return 1; };
     const fail = (code) => { set16(0, code); m.setCarry(true); return 1; };

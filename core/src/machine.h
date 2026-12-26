@@ -157,6 +157,28 @@ public:
   uint32_t stdinLen = 0, stdinPos = 0;
   bool stdinRedirected = false;
 
+  /*
+   * The JIT (the x86 -> wasm generator is in JS: js/core/jit/). In plain real mode, without breakpoints or stepping,
+   * run() looks up branch targets (cs:ip) in a table; an entry reached JIT_HOT times is compiled by the host
+   * (host_jit returns a function table index), then run() calls it: fn(budget) runs up to `budget` instructions and
+   * returns how many it ran (0: not even the first block fit, the interpreter steps). Compiled code marks its bytes
+   * in jitCode; a write there (cpu.smc, jitWritten) has the host throw that code away (host_jit_smc).
+   */
+  static constexpr uint32_t JIT_SLOTS = 16384, JIT_HOT = 50;
+  struct JitEntry { uint32_t key; int32_t fn; uint32_t count; }; // key: cs << 16 | ip; fn: table index, 0 none yet, -1 can't
+  JitEntry jitE[JIT_SLOTS];
+  uint8_t jitCode[0x100000 / 8 + 4];
+  uint8_t jitOn = 0;
+  uint32_t jitSmcAddr = 0; // compiled code wrote into compiled code: the address + 1 (it returned right after the write)
+  uint32_t jitSmcLen = 0;
+  double jitRuns = 0, jitInstr = 0; // statistics: calls into compiled code, instructions they ran
+  void jitEnable(bool on) { if (!on) jitFlush(); jitOn = on; }
+  void jitFlush();
+  void jitDrop(uint32_t cs, uint32_t ip);
+  /** Bytes at linear [a, a + n) were written (by the CPU or a host service): throw away compiled code made from them. */
+  void jitWritten(uint32_t a, uint32_t n);
+  JitEntry &jitSlot(uint32_t key) { return jitE[(key ^ (key >> 14) ^ (key >> 20)) & (JIT_SLOTS - 1)]; }
+
   uint32_t portIn(uint32_t p, int sz);
   void portOut(uint32_t p, int sz, uint32_t v);
   bool hle(int n);
@@ -278,6 +300,7 @@ private:
   uint32_t startLatched = 0;   // CRTC start address as of the last vertical retrace (page flips take effect then)
   double latchFrame = -1;      // the virtual frame whose retrace latched it
   bool events();
+  void jitLoop(double limit);
   bool canWake() const;
   void idleUntil(double limit);
   bool int10(uint32_t ah, uint32_t al);

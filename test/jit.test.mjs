@@ -1,0 +1,415 @@
+// The JIT (js/core/jit/, Machine::jitLoop): every program runs twice, with the JIT off and on, for the same number of
+// instructions; the machines must end in exactly the same state (registers, flags, IP, segments, the first megabyte,
+// the instruction count). Plus the cases compiled code has to get right on its own: code that writes into compiled
+// code (itself, the interpreter, DOS), word accesses that wrap, timer interrupts in the middle of compiled loops,
+// breakpoints (the debugger never runs compiled code).
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { assemble } from '../js/asm.js';
+import { Machine } from '../js/core/machine.js';
+import { lines } from './instr_lines.mjs';
+
+const build = (src) => {
+  const r = assemble(src, { syntax: 'nasm' });
+  assert.deepEqual(r.errors, [], JSON.stringify(r.errors));
+  return r;
+};
+
+/** Runs `src` with the JIT off and on (in slices of `slice` instructions, like the app's frames). */
+function twin(src, { budget = 3e6, slice = 20000, ipf, setup } = {}) {
+  const r = typeof src === 'string' ? build(src) : src;
+  const make = (jit) => {
+    const m = new Machine();
+    setup?.(m);
+    m.load(r.bytes, r.org);
+    if (ipf) m.ipf = ipf;
+    m.jitEnabled = jit;
+    let left = budget;
+    while (left > 0 && !m.x.pa_get_exited()) {
+      const ic = m.cpu.icount, res = m.run(Math.min(left, slice));
+      left -= m.cpu.icount - ic;
+      if (res === 'error' || res === 'halt' || m.cpu.icount === ic) break;
+    }
+    return m;
+  };
+  const a = make(false), b = make(true);
+  assert.deepEqual(state(b), state(a));
+  return { a, b, stats: b.jitStats() };
+}
+
+function state(m) {
+  const mem = m.mem;
+  let digest = 0;
+  for (let i = 0; i < 0x100000; i++) digest = (Math.imul(digest, 31) + mem[i]) | 0;
+  return { r: [...m.cpu.r].map((v) => v.toString(16)), s: [...m.cpu.s], ip: m.cpu.ip.toString(16), fl: m.cpu.fl.toString(16),
+    icount: m.cpu.icount, exited: m.x.pa_get_exited(), error: m.cpu.error, digest };
+}
+
+const word = (m, lin) => m.mem[lin] | (m.mem[lin + 1] << 8);
+const exit = 'mov ax, 4c00h\n int 21h\n';
+
+describe('JIT', () => {
+  it('is off by default, and compiles hot loops when on', () => {
+    const src = `org 100h\n xor ax, ax\n mov cx, 5000\nl: add ax, cx\n loop l\n mov [res], ax\n ${exit} res dw 0`;
+    const { a, b, stats } = twin(src);
+    assert.equal(a.jitStats().compiled, 0);
+    assert.ok(stats.compiled >= 1 && stats.ran > 4000, JSON.stringify(stats));
+    assert.equal(word(b, (b.x.pa_get_load_seg() << 4) + 0x100 + build(src).bytes.length - 2), (5000 * 5001 / 2) & 0xffff);
+  });
+
+  describe('CPU-bound programs give the interpreter\'s exact state', () => {
+    const progs = {
+      mandel: `org 100h
+        xor di, di
+        mov word [y], -100
+yl:     mov word [x], -160
+xl:     mov ax, [x]
+        mov [cr], ax
+        mov ax, [y]
+        mov [ci], ax
+        xor si, si
+        xor bx, bx
+        mov cx, 16
+il:     mov ax, si
+        imul si
+        mov bp, ax
+        mov ax, bx
+        imul bx
+        sub bp, ax
+        sar bp, 1
+        mov ax, si
+        imul bx
+        shl ax, 1
+        add ax, [ci]
+        mov bx, ax
+        mov si, bp
+        add si, [cr]
+        mov ax, si
+        or ax, bx
+        test ah, 0f0h
+        jnz out
+        loop il
+out:    mov [buf + di], cl
+        inc di
+        and di, 1023
+        inc word [x]
+        cmp word [x], 160
+        jl xl
+        inc word [y]
+        cmp word [y], 100
+        jl yl
+        ${exit}
+x dw 0
+y dw 0
+cr dw 0
+ci dw 0
+buf: times 1024 db 0`,
+      sort: `org 100h
+        mov cx, 300
+        mov di, arr
+        mov ax, 12345
+fill:   imul ax, ax, 25173
+        add ax, 13849
+        mov [di], ax
+        add di, 2
+        loop fill
+again:  mov si, arr
+        mov cx, 299
+        xor dx, dx
+pass:   call cmpswap
+        add si, 2
+        loop pass
+        test dx, dx
+        jnz again
+        ${exit}
+cmpswap: mov ax, [si]
+        mov bx, [si + 2]
+        cmp ax, bx
+        jle .ok
+        mov [si], bx
+        mov [si + 2], ax
+        inc dx
+.ok:    ret
+arr: times 300 dw 0`,
+      interp: `org 100h
+        mov bx, 0
+run:    mov si, code
+next:   lodsb
+        xor ah, ah
+        mov bx, ax
+        shl bx, 1
+        jmp [table + bx]
+op0:    inc dx
+        jmp next
+op1:    add dx, 7
+        jmp next
+op2:    xor dx, 5aa5h
+        jmp next
+op3:    dec word [count]
+        jnz run
+        ${exit}
+table dw op0, op1, op2, op3
+code db 0, 1, 2, 1, 0, 0, 2, 1, 3
+count dw 3000`,
+      stack: `org 100h
+        mov cx, 4000
+l:      push cx
+        push ax
+        mov ax, cx
+        call f
+        pop ax
+        add ax, dx
+        pop cx
+        loop l
+        ${exit}
+f:      push bp
+        mov bp, sp
+        mov dx, [bp + 2]
+        shr dx, 3
+        xor dx, ax
+        pop bp
+        ret`,
+      strings: `org 100h
+        mov cx, 3000
+l:      mov si, src
+        mov di, dst
+        lodsw
+        stosw
+        lodsb
+        stosb
+        std
+        lodsb
+        cld
+        inc word [src]
+        loop l
+        ${exit}
+src dw 1234h, 5678h
+dst dw 0, 0`,
+    };
+    for (const [name, src] of Object.entries(progs)) {
+      it(name, () => {
+        const { stats } = twin(src, { budget: 4e6 });
+        assert.ok(stats.ran > 0, JSON.stringify(stats));
+      });
+    }
+  });
+
+  describe('code that writes into compiled code', () => {
+    it('a loop that patches its own immediate (compiled code writes into itself)', () => {
+      const src = `org 100h
+        mov word [sum], 0
+        mov cx, 1000
+l:
+patch:  mov ax, 0
+        add [sum], ax
+        inc word [patch + 1]
+        loop l
+        ${exit}
+sum dw 0`;
+      const r = build(src);
+      const { b, stats } = twin(r);
+      assert.equal(word(b, (b.x.pa_get_load_seg() << 4) + 0x100 + r.bytes.length - 2), (999 * 1000 / 2) & 0xffff);
+      assert.ok(stats.dropped > 0, JSON.stringify(stats));
+    });
+
+    it('rep movsb (the interpreter) over a compiled loop', () => {
+      const src = `org 100h
+        call work
+        mov [r1], ax
+        mov si, newop
+        mov di, op
+        mov cx, 3
+        rep movsb
+        call work
+        mov [r2], ax
+        mov byte [op], 05h  ; and back with a plain mov
+        call work
+        mov [r3], ax
+        ${exit}
+work:   mov cx, 200
+        xor ax, ax
+w:
+op:     db 05h, 3, 0        ; add ax, 3 (the long form: the test patches its opcode byte)
+        loop w
+        ret
+newop:  db 2dh, 3, 0        ; sub ax, 3
+r1 dw 0
+r2 dw 0
+r3 dw 0`;
+      const r = build(src);
+      const { b, stats } = twin(r);
+      const end = (b.x.pa_get_load_seg() << 4) + 0x100 + r.bytes.length;
+      assert.deepEqual([word(b, end - 6), word(b, end - 4), word(b, end - 2)], [600, -600 & 0xffff, 600]);
+      assert.ok(stats.dropped >= 2, JSON.stringify(stats));
+    });
+
+    it('a DOS file read over a compiled loop', () => {
+      const src = `org 100h
+        call work
+        mov [r1], ax
+        mov ax, 3d00h
+        mov dx, fname
+        int 21h
+        mov bx, ax
+        mov ah, 3fh
+        mov cx, 3
+        mov dx, op
+        int 21h
+        call work
+        mov [r2], ax
+        ${exit}
+work:   mov cx, 200
+        xor ax, ax
+w:
+op:     db 05h, 3, 0        ; add ax, 3
+        loop w
+        ret
+fname db 'SUB.BIN', 0
+r1 dw 0
+r2 dw 0`;
+      const r = build(src);
+      const { b } = twin(r, { setup: (m) => m.dos.drives.C.put('SUB.BIN', new Uint8Array([0x2d, 3, 0])) });
+      const end = (b.x.pa_get_load_seg() << 4) + 0x100 + r.bytes.length;
+      assert.deepEqual([word(b, end - 4), word(b, end - 2)], [600, -600 & 0xffff]);
+    });
+
+    it('stosb and push into compiled code end the region right after the write', () => {
+      const src = `org 100h
+        mov cx, 300
+l:      mov di, tgt
+        mov al, [val]
+        stosb
+        mov sp, tgt + 4
+        push ax
+        mov sp, 0fffeh
+tgt:    nop
+        nop
+        nop
+        nop
+        inc byte [val]
+        and byte [val], 1
+        or byte [val], 90h
+        loop l
+        ${exit}
+val db 90h`;
+      twin(src);
+    });
+  });
+
+  it('words at offset FFFFh wrap inside the segment, at FFFFFh around the first megabyte', () => {
+    const src = `org 100h
+        mov ax, 5000h
+        mov es, ax
+        mov ax, 0ffffh
+        mov ds, ax
+        mov cx, 500
+l:      mov bx, 0ffffh
+        mov word [es:bx], cx
+        mov dx, [es:bx]
+        add bp, dx          ; (keeps every value read)
+        add [es:bx], dx
+        mov bx, 000fh
+        mov si, [bx]
+        add di, si
+        loop l
+        push cs
+        pop ds
+        ${exit}`;
+    const { b } = twin(src);
+    assert.equal(b.mem[0x5ffff] | (b.mem[0x50000] << 8), 2);
+  });
+
+  it('timer interrupts arrive at the same instruction as in the interpreter', () => {
+    const src = `org 100h
+        mov ax, 2508h
+        mov dx, tick
+        int 21h
+        xor ax, ax
+        xor bx, bx
+        mov si, 30000
+outer:  mov cx, 100
+l:      add ax, [ticks]
+        xor bx, ax
+        loop l
+        dec si
+        jnz outer
+        ${exit}
+tick:   inc word [cs:ticks]
+        push ax
+        mov al, 20h
+        out 20h, al
+        pop ax
+        iret
+ticks dw 0`;
+    const { b, stats } = twin(src, { budget: 8e6, ipf: 20000 });
+    assert.ok(word(b, (b.x.pa_get_load_seg() << 4) + 0x100 + build(src).bytes.length - 2) > 50);
+    assert.ok(stats.ran > 1e6, JSON.stringify(stats));
+  });
+
+  it('a breakpoint inside a compiled loop stops there (the debugger runs the interpreter)', () => {
+    const src = `org 100h
+        xor ax, ax
+        mov cx, 0
+l:      add ax, cx
+brk:    inc ax
+        loop l
+        jmp l`;
+    const r = build(src);
+    const m = new Machine();
+    m.load(r.bytes, r.org);
+    m.jitEnabled = true;
+    m.run(200000);
+    assert.ok(m.jitStats().ran > 0);
+    const at = (m.x.pa_get_load_seg() << 4) + 0x100 + 7;
+    m.breakpoints.add(at);
+    assert.equal(m.run(200000), 'breakpoint');
+    assert.equal(m.cpu.linIP(), at);
+  });
+
+  it('a saved state restores without compiled code; the JIT stays on', () => {
+    const src = `org 100h\n mov cx, 0\nl: add ax, cx\n loop l\n jmp l`;
+    const r = build(src);
+    const m = new Machine();
+    m.load(r.bytes, r.org);
+    m.jitEnabled = true;
+    m.run(100000);
+    const s = m.saveState();
+    m.run(100000);
+    m.loadState(s);
+    assert.ok(m.jitEnabled);
+    assert.equal(m.jit.regions.size, 0);
+    const n = m.jitStats().compiled;
+    m.run(100000);
+    assert.ok(m.jitStats().compiled > n);
+  });
+
+  it('the instruction lines of the assembler tests (16-bit, in hot loops) give the interpreter\'s exact state', () => {
+    // lines that change segments, the stack pointer or the control flow would end the loops early: left out
+    const skip = /^(j|call|ret|int|iret|hlt|loop|into|bound|enter|leave|lds|les|lss|lfs|lgs|sysenter|sysexit|syscall|ud|lock|rep|xlat)|\b(cs|ds|ss|es|fs|gs|sp|esp|cr\d|dr\d|tr\d)\b|far|target/;
+    const cand = [...lines].filter((l) => !skip.test(l) && !/^(mov|pop|push)\s+(cs|ds|ss|es|fs|gs)/.test(l) && !/^(pop|push)/.test(l));
+    const ok = cand.filter((l) => !assemble(`bits 16\norg 100h\n${l}\n`, { syntax: 'nasm' }).errors.length);
+    assert.ok(ok.length > 3000, String(ok.length));
+    let ran = 0;
+    for (let i = 0; i < ok.length; i += 60) {
+      const batch = ok.slice(i, i + 60);
+      const src = `bits 16\norg 100h
+        mov word [count], 60
+top:    mov ax, 1234h + ${i}
+        mov bx, 4000h
+        mov cx, 0f00fh
+        mov dx, 8001h
+        mov si, 100h
+        mov di, 2000h
+        mov bp, 3000h
+${batch.join('\n')}
+        dec word [count]
+        jnz top
+        ${exit}
+count dw 0`;
+      const r = assemble(src, { syntax: 'nasm' });
+      if (r.errors.length) continue;
+      try { ran += twin(r, { budget: 200000 }).stats.ran; } catch (err) { err.message = `lines ${i}..${i + 59}:\n${batch.join('\n')}\n${err.message}`; throw err; }
+    }
+    assert.ok(ran > 50000, String(ran)); // (J1 compiles few of these instructions yet: most end the region)
+  });
+});
