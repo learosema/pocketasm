@@ -927,6 +927,7 @@ int Machine::renderAudio(bool &silent) {
  * run() executes that instruction instead of stopping at the same address again, so "continue" works directly.
  */
 int Machine::run(double budget) {
+  if (exited) return R_EXIT; // (the program is gone: nothing more runs)
   CPU &c = cpu;
   c.csLin = c.segBase(CS); // (the host or the tests may have written CS; inside the CPU loadSeg keeps it)
   const double limit = c.icount + budget;
@@ -1052,6 +1053,7 @@ void Machine::jitLoop(double limit) {
  * lands in the BIOS timer handler. A halted CPU waits for the next interrupt.
  */
 int Machine::stepOne() {
+  if (exited) return R_EXIT;
   const double isrBudget = ipf_ > 100000 ? ipf_ : 100000;
   const bool wasHalted = cpu.halted;
   bool woke = false;
