@@ -305,6 +305,44 @@ status db 0`);
       assert.equal(m.mem[(m.loadSeg << 4) + r.symbols.get('status').v] & 0x3f, 0x34); // lo/hi, mode 2, binary
     });
 
+    it('a control word stops the counter where it is until a new count comes (Second Reality times a frame so)', () => {
+      // count FFFFh, some time, control word 36h, read: the elapsed count (both reads alike, later too); we used to
+      // return the reload value FFFFh, so the demo measured a frame of length 0 and ran its timer at 18.2 Hz
+      const { m, r } = run(`org 100h
+  cli
+  mov al, 36h           ; channel 0, lo/hi, mode 3
+  out 43h, al
+  mov al, 0FFh
+  out 40h, al
+  out 40h, al
+  mov cx, 2000
+@@: loop @b
+  mov al, 36h           ; the control word alone: the counter stops
+  out 43h, al
+  in al, 40h
+  mov ah, al
+  in al, 40h
+  xchg al, ah
+  mov [first], ax
+  mov cx, 2000          ; time passes, the count doesn't
+@@: loop @b
+  in al, 40h
+  mov ah, al
+  in al, 40h
+  xchg al, ah
+  mov [second], ax
+  xor al, al            ; a new count: it runs again (18.2 Hz for the BIOS)
+  out 40h, al
+  out 40h, al
+  sti
+  ret
+first dw 0
+second dw 0`);
+      const a = word(m, r, 'first'), b = word(m, r, 'second');
+      assert.ok(a < 0xff00 && a > 0x1000, `stopped at ${a.toString(16)}`);
+      assert.equal(b, a);
+    });
+
     it('channel 2 holds its count while the gate is low (speed tests: MadTV)', () => {
       // gate on, a short loop, gate off, then read the count without a latch command: a real 8254 in mode 2 stops
       // where it is; we used to return the reload value (0 here), so the game's elapsed time was 0 (divide error)
