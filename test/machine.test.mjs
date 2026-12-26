@@ -6,6 +6,17 @@ import { EXAMPLES } from '../js/examples.js';
 
 describe('machine', () => {
   describe('DOS', () => {
+    it('runs nothing more once the program has exited (run, stepOne, stepOver)', () => {
+      const m = new Machine();
+      m.load(ok('org 100h\n  mov ax, 4C00h\n  int 21h\n').bytes, 0x100);
+      assert.equal(m.run(100000), 'exit');
+      const ic = m.cpu.icount, ip = m.cpu.ip, cs = m.cpu.s[1];
+      assert.equal(m.run(1000), 'exit');
+      assert.equal(m.stepOne(), 'exit');
+      assert.equal(m.stepOver(0), 'exit');
+      assert.deepEqual([m.cpu.icount, m.cpu.ip, m.cpu.s[1]], [ic, ip, cs], 'not one more instruction');
+    });
+
     it('prints a $-string via INT 21h and exits with a code', () => {
       const { m, res } = run(`org 100h
   mov ah, 9
