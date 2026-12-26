@@ -1,0 +1,69 @@
+# How PocketASM is worked on
+
+Notes for anyone working on the code, people and coding agents alike. The help for users is the rest of `docs/`.
+
+## Where the work is
+
+- **Open work is in the [GitHub issues](https://github.com/learosema/pocketasm/issues).** Labels: `bug`,
+  `enhancement`, `question` (a decision is open), `documentation`, `parked` (waits until a program needs it),
+  `needs-lea` (a check on a real device: headless Chromium can't do it).
+- **Decisions and findings go into the issue or the PR**, not into separate lists. A PR closes its issue
+  (`Closes #n`).
+- Deeper notes on a part of the code go in `docs/dev/` (for example [jit.md](jit.md)).
+
+## The workflow
+
+1. **Read the code first and find the cause.** Write the cause and the plan in the issue; open questions are marked ❓
+   and asked before coding. Big items (a new subsystem, a port) are discussed first.
+2. **One branch and one PR per item.** Never push to `main`. Bigger work goes in phases, one PR each.
+3. **A regression test for each bug:** it fails without the fix and passes with it. Check that it really fails.
+   Measure before fixing (speed, audio underruns, frames): numbers go in the PR.
+4. **Bump `VERSION` in `sw.js`** in every PR that changes the app (`js/`, the wasm core, `index.html`, `style.css`,
+   `docs/`): the service worker is cache-first, so without it browsers keep the old app. Two open PRs with the same
+   version: the second one is re-bumped after the first is merged.
+5. **CI green, then ask before merging.** Merge commits (`gh pr merge --merge`).
+6. **Bug fixes stay apart from design changes.** Fixes found in merged work get their own small PR from `main`.
+
+## Design
+
+The UI design is Lea's. For layout or visual changes, **wireframes come first** and get Lea's remarks; only then the
+code. Own ideas are labelled as suggestions. The rules so far:
+
+- Phone: the tabs stay at the top. Desktop: no tab strip; a VS Code-like layout with a classic menu bar.
+- No bottom panel. No stacks of scrollbars.
+- The emulated screen gets its own window on desktop and its own screen on phones.
+- Icons are SVG, never Unicode characters.
+
+## No third-party software in the repo
+
+PocketASM bundles no third-party programs: no games or demos as examples, and none as test fixtures in the repo or
+CI. Tests use their own small programs. Check a project's licence (`gh api repos/O/R --jq .license.spdx_id`) instead of
+assuming one. Trying real DOS programs locally to find emulator bugs is fine; nothing of them goes into the repo.
+
+## Tools and tests
+
+- `npm test`: the unit tests (Node). The differential suites compare against nasm 2.16.03, fasm 1.73.32 and Unicorn
+  2.1.4 (pinned with SHA-256 sums in `.github/workflows/ci.yml`; NASM 3.x encodes differently, so don't use it as the
+  reference). Without the tools they skip, they don't fail. Without root: `apt-get download nasm fasm && dpkg -x
+  <deb> root/`, then `root/usr/bin` on the PATH; Unicorn via `uv venv <dir> && uv pip install -p <dir> unicorn`, run
+  with `PYTHON=<dir>/bin/python npm test`.
+- `npm run test:e2e`: the browser tests (`test/e2e/`, `playwright-core` + a Chromium at `/usr/bin/chromium` or
+  `CHROMIUM=`). They drive the app through `window.__pocketasm`. The machine runs in a Worker and the page sees
+  snapshots, so **wait on state** (`waitForFunction`, `waitForStop`), never on fixed timeouts or `#status` text (the
+  debounced auto-assemble rewrites it). `E2E_CPU_THROTTLE=6` slows the page down to find races; running three full
+  suites at once finds the ones that only show under load. Add a browser test for each UI fix.
+- **The core** (C++ → wasm): emsdk at the version in `core/EMSDK_VERSION`, then `npm run build:core` (put `$EMSDK`
+  and `$EMSDK/upstream/emscripten` on the PATH). The build is byte-reproducible: commit the rebuilt
+  `js/core/pocketasm-core.wasm`; `npm run check:core` after committing checks it. If CMake can't find Emscripten,
+  delete `build/core`. Two PRs that rebuild the wasm conflict on it: merge one, rebase the other, rebuild.
+- **Speed:** compare builds against each other, not against absolute numbers: copy `js/` twice, put `git show
+  main:js/core/pocketasm-core.wasm` in one, run the same programs alternately (14+ runs). Under ~10% is noise on a
+  laptop. Anything in `CPU::exec()`'s per-instruction path shows up (an extra store per instruction: ~3.5%).
+- **The JIT:** differential twins (JIT off vs on, same instruction count, registers, first MB) must stay identical;
+  see [jit.md](jit.md).
+- **Debugging real programs:** a small Node script that loads `js/core/machine.js`, mounts a folder as C:
+  (`Drive.put`, `m.dos.mount('C', d)`), loads the .EXE (`m.load(bytes, 0, { exe: true, path, cwd })`) and steps with
+  `m.stepOne()`, logging interrupts, ports or a ring buffer of CS:IP. `m.renderFrame()` gives the picture.
+- **Pitfalls:** a paused program can stop inside the BIOS (CS = F000): step back into the program before relying on
+  CS:IP. CI's fonts are wider than most laptops': leave room in layout tests. Labels named like directives (`rq`, `rb`)
+  don't assemble.
