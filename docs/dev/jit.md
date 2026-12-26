@@ -89,6 +89,28 @@ near), `loop`/`loopz`/`loopnz`/`jcxz`.
 - **In the app:** on by default (the worker turns it on); Settings › This device › *Compile hot code (JIT)* turns it
   off per device (`localStorage` `pocketasm.jit`; Lea picked variant A of the round 8 wireframes).
 
+## Tuning (J4)
+
+Measured with a CPU profile of Second Reality (the core built with `--profiling-funcs`) and the benchmarks:
+
+- **Compiling** took ~12% of the demo's time: the wasm writer spread large arrays (`wasm.js` writes into a growing
+  byte buffer now, the code builder too): 0.75 → 0.55 ms per region, the module writer gone from the profile.
+- **Deferred compiling** (the app): the worker's machine sets `jitDeferred`; `host_jit` queues the entry and the worker
+  compiles at most 4 ms per frame (`jitDrain`), not counted as the program's time for Max. A burst of new code (a new
+  effect) no longer stalls a frame (Lea saw Max drop to ~5 M/s now and then).
+- **`int n`, `iret`, `popf`, `sti`** compile (each ends the region: a new CS, or interrupts may become deliverable;
+  `iret`/`popf`/`sti` set `irqWindow`, `sti` the interrupt shadow, like the interpreter).
+- **Conditions from a known operation:** a `jcc`/`setcc`/`cmovcc` after a `cmp`, `sub`, `test`, logic op, `add`, `inc`
+  or `dec` in the same block tests the operands directly (`cmp a, b; jl` → `a < b` signed), without materializing the
+  flags.
+- **The event slice:** `events()` runs at least every 2048 instructions (was 256). Nothing waited for it: host input
+  resets `nextEvent`, port writes set `irqWindow`; INT 15h/86h's wait is scheduled as an event of its own.
+
+Results (Node): mandel 7.7×, sort 6.9×, sieve 6.0×, interp 3.8×. **Second Reality** (with the PIT fix, PR #77, so it
+really draws 70 frames a second): 96% compiled, ~63 MIPS vs ~22 interpreted (~2.9×): an emulated second at the 486
+preset takes ~0.33 s instead of ~0.97 s; identical to the interpreter over 1,200 million instructions. The interpreter
+itself is as fast as on main (mandel +0.2% over 14 alternating runs).
+
 ## Testing
 
 `test/jit.test.mjs` runs every program twice, JIT off and on, for the same number of instructions, and compares
@@ -128,7 +150,6 @@ the core that often, and before each event the interpreter runs the part of the 
 
 ## Next
 
-- **J4:** `int`/`iret` in compiled code (Second Reality's polling loop), the 256-instruction event slice, the cost of
-  each call (registers in and out), regions that call each other directly, flag liveness across blocks, compiling
+- **Later:** the cost of each call (registers in and out), regions that call each other directly, flag liveness across blocks, compiling
   in the background (a compile takes ~1–3 ms), code that patches itself in a loop (compile such bytes as data reads
   instead of recompiling).
