@@ -53,13 +53,17 @@ jobs:
           DIR=${FTP_DIR:-/}
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
           getent hosts "$FTP_HOST" || echo "(the runner can't resolve $FTP_HOST)"
-          lftp -u "$FTP_USER" --env-password -e "
-            set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
-            set net:max-retries 3; set net:timeout 30;
-            mirror --reverse --only-newer --no-perms --parallel=4 --exclude-glob sw.js --verbose=1 _site \"$DIR\";
-            put -O \"$DIR\" _site/sw.js;
-            mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --verbose=1 _site \"$DIR\";
-            bye" "$FTP_HOST"
+          # (one line for lftp: in a multi-line -e, it keeps quotes as part of the words)
+          lftp -e "$(tr '\n' ' ' <<CMDS
+          set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
+          set net:max-retries 3; set net:timeout 30;
+          open --env-password -u "$FTP_USER" "$FTP_HOST";
+          mirror --reverse --only-newer --no-perms --parallel=4 --exclude-glob sw.js --verbose=1 _site "$DIR";
+          put -O "$DIR" _site/sw.js;
+          mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --verbose=1 _site "$DIR";
+          bye
+          CMDS
+          )"
 
       - name: Publish the GitHub release
         env:
