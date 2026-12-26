@@ -289,6 +289,7 @@ bool Machine::canWake() const { return (cpu.fl & IF) && ((pic.imr & 3) != 3 || p
 void Machine::idleUntil(double limit) {
   double t = nextEvent < limit ? nextEvent : limit;
   if (t <= cpu.icount) t = cpu.icount + 1;
+  idled += t - cpu.icount;
   cpu.icount = t;
 }
 

@@ -210,6 +210,7 @@ EXPORT(pa_audio_render) int pa_audio_render() { return M.renderAudio(audioSilent
 EXPORT(pa_audio_silent) int pa_audio_silent() { return audioSilent; }
 EXPORT(pa_audio_sync) void pa_audio_sync() { M.syncAudio(); }
 EXPORT(pa_pit_now) double pa_pit_now() { return M.pitNow(); }
+EXPORT(pa_idled) double pa_idled() { return M.idled; }
 
 // MIDI
 EXPORT(pa_midi_mode) void pa_midi_mode(int mode) { M.midiMode = uint8_t(mode); }

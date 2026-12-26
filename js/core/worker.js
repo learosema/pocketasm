@@ -105,15 +105,16 @@ function snapshot() {
 }
 
 // the Max speed (pace.js): busy time and length of the current measuring window, and whether work was dropped
-let autoSpeed = false, paceBusy = 0, paceSpan = 0, paceDropped = false;
-function pace(busy, span, dropped, idle) {
+let autoSpeed = false, paceBusy = 0, paceSpan = 0, paceDropped = false, paceRan = 0;
+const paceHistory = [];
+function pace(busy, span, dropped, idle, ran) {
   // (a machine waiting for a key or halted isn't measured: it would race ahead, and programs that time hardware with
   // counted loops, like Second Reality's Sound Blaster detection, then fail on the faster CPU)
   if (!autoSpeed || idle) return;
-  paceBusy += busy; paceSpan += span; paceDropped ||= dropped;
+  paceBusy += busy; paceSpan += span; paceDropped ||= dropped; paceRan += ran;
   if (paceSpan < AUTO_WINDOW_MS) return;
-  m.ipf = adaptIpf(m.ipf, paceBusy, paceSpan, paceDropped);
-  paceBusy = paceSpan = 0; paceDropped = false;
+  m.ipf = adaptIpf(m.ipf, paceBusy, paceSpan, paceDropped, paceRan, paceHistory);
+  paceBusy = paceSpan = paceRan = 0; paceDropped = false;
 }
 
 const JIT_DRAIN_MS = 4;
@@ -125,6 +126,7 @@ function tick() {
   const dt = Math.min(now - last, 100);
   last = now;
   let budget = dt * (m.ipf * 70 / frameDiv / 1000);
+  const ic0 = m.cpu.icount - m.idled; // (instructions executed, not time skipped in hlt)
   let res = 'ok';
   const chunk = Math.max(1000, m.ipf / 4);
   while (budget > 0) {
@@ -146,7 +148,7 @@ function tick() {
   }
   const jitMs = m.jitDrain(JIT_DRAIN_MS);
   if (performance.now() - lastSnap > 15) snapshot();
-  pace(performance.now() - now - jitMs, dt, dropped, res === 'wait' || !!m.cpu.halted); // (compiling isn't the program's speed)
+  pace(performance.now() - now - jitMs, dt, dropped, res === 'wait' || !!m.cpu.halted, m.cpu.icount - m.idled - ic0); // (compiling isn't the program's speed)
   timer = setTimeout(tick, 1);
 }
 
@@ -257,7 +259,7 @@ const COMMANDS = {
   fsApply({ changes }) { uiChange = true; try { for (const c of changes) applyFs(c); } finally { uiChange = false; } fsVersion++; },
   speed({ ipf, frameDiv: fd, auto = false }) {
     if (!(auto && autoSpeed)) m.ipf = auto ? AUTO_START : ipf; // (Max keeps the speed it found)
-    autoSpeed = auto; frameDiv = fd; paceBusy = paceSpan = 0; paceDropped = false;
+    autoSpeed = auto; frameDiv = fd; paceBusy = paceSpan = paceRan = 0; paceDropped = false; paceHistory.length = 0;
   },
   breakpoints({ list }) { m.breakpoints.clear(); for (const a of list) m.breakpoints.add(a); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },

@@ -429,6 +429,8 @@ export class Machine {
   get until() { return this.x.pa_until_active() ? true : null; }
   set until(v) { if (v) this.x.pa_set_until(v.cs, v.ip, v.sp); else this.x.pa_clear_until(); }
 
+  /** Instructions' worth of virtual time skipped while halted or waiting (not executed). */
+  get idled() { return this.x.pa_idled(); }
   get ipf() { return this.x.pa_get_ipf(); }
   /** Instructions per virtual video frame. Changing it rescales the pending timer tick, so it applies at once. */
   set ipf(v) { this.x.pa_set_ipf(v); }

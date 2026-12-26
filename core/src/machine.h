@@ -129,6 +129,8 @@ public:
   void mouseSnap();
   void setIpf(double v);
   double ipf() const { return ipf_; }
+  double idled = 0;            // instructions' worth of time skipped while halted or waiting (Max: not the device's work)
+
   /** BIOS timer ticks since midnight (0040:006C). */
   uint32_t ticks() const { return mem[0x46c] | (mem[0x46d] << 8) | (mem[0x46e] << 16) | (uint32_t(mem[0x46f]) << 24); }
   void key(uint32_t scancode, uint32_t ascii, bool down);
