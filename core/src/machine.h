@@ -141,6 +141,8 @@ public:
 
   /** PIT time (in PIT clocks) now: `ipf` × 70 instructions are one second. */
   double pitNow() const { return pitBase + (cpu.icount - icountBase) * pitPerInstr(); }
+  /** Virtual video frames (70 Hz) since the reset, on the PIT's clock: the retrace keeps its phase when the speed changes. */
+  double frameNow() const { return pitNow() * 70 / PIT_HZ; }
   /* audio mixer: all sources render the same window [audioPos, now) */
   static constexpr int AUDIO_BUF = 8192;
   float audioBuf[AUDIO_BUF];
