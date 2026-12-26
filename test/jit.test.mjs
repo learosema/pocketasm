@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { assemble } from '../js/asm.js';
 import { Machine } from '../js/core/machine.js';
 import { lines } from './instr_lines.mjs';
+import { decode } from '../js/core/jit/x86.js';
 
 const build = (src) => {
   const r = assemble(src, { syntax: 'nasm' });
@@ -383,33 +384,178 @@ brk:    inc ax
     assert.ok(m.jitStats().compiled > n);
   });
 
-  it('the instruction lines of the assembler tests (16-bit, in hot loops) give the interpreter\'s exact state', () => {
-    // lines that change segments, the stack pointer or the control flow would end the loops early: left out
-    const skip = /^(j|call|ret|int|iret|hlt|loop|into|bound|enter|leave|lds|les|lss|lfs|lgs|sysenter|sysexit|syscall|ud|lock|rep|xlat)|\b(cs|ds|ss|es|fs|gs|sp|esp|cr\d|dr\d|tr\d)\b|far|target/;
-    const cand = [...lines].filter((l) => !skip.test(l) && !/^(mov|pop|push)\s+(cs|ds|ss|es|fs|gs)/.test(l) && !/^(pop|push)/.test(l));
-    const ok = cand.filter((l) => !assemble(`bits 16\norg 100h\n${l}\n`, { syntax: 'nasm' }).errors.length);
-    assert.ok(ok.length > 3000, String(ok.length));
-    let ran = 0;
+  it('the instruction lines of the assembler tests (16- and 32-bit operands, in hot loops) give the interpreter\'s exact state', () => {
+    // left out: control flow (it would leave the loops), I/O, system instructions; divisions last (a divide error
+    // stops the machine, the rest of that batch doesn't run)
+    const skip = /^(j|call|ret|int|iret|hlt|loop|into|bound|sysenter|sysexit|syscall|ud|lgdt|lidt|lldt|ltr|sgdt|sidt|lmsw|clts|invd|wbinvd|invlpg|rsm|wrmsr|rdmsr|in |out |ins|outs)|\b(cr\d|dr\d|tr\d)\b|far/;
+    // integer lines (the JIT compiles them) first, then the rest (FPU, MMX, SSE: they end the region)
+    const compiled = (l) => { const r = assemble(`bits 16\norg 100h\n${l}\n`, { syntax: 'nasm' }); return r.errors.length ? -1 : decode((o) => r.bytes[o - 0x100] ?? 0x90, 0x100).op !== 'exit' ? 1 : 0; };
+    const kinds = new Map([...lines].filter((l) => !skip.test(l)).map((l) => [l, compiled(l)]));
+    const ints = [...kinds].filter(([, k]) => k === 1).map(([l]) => l), rest = [...kinds].filter(([, k]) => k === 0).map(([l]) => l);
+    const byDiv = (a, b) => /^i?div/.test(a) - /^i?div/.test(b);
+    ints.sort(byDiv);
+    const ok = [...ints, ...rest];
+    assert.ok(ints.length > 8000, String(ints.length));
+    let ran = 0, all = 0;
     for (let i = 0; i < ok.length; i += 60) {
       const batch = ok.slice(i, i + 60);
       const src = `bits 16\norg 100h
-        mov word [count], 60
-top:    mov ax, 1234h + ${i}
-        mov bx, 4000h
-        mov cx, 0f00fh
-        mov dx, 8001h
-        mov si, 100h
-        mov di, 2000h
-        mov bp, 3000h
+        mov word [cs:count], 1000
+top:    mov ax, cs
+        mov ds, ax
+        mov es, ax
+        mov fs, ax
+        mov gs, ax
+        mov ss, ax
+        mov sp, 0fff0h
+        mov eax, 12345678h + ${i}
+        mov ebx, 4000h
+        mov ecx, 8f00fh
+        mov edx, 8001h
+        mov esi, 100h
+        mov edi, 2000h
+        mov ebp, 3000h
 ${batch.join('\n')}
-        dec word [count]
+        dec word [cs:count]
         jnz top
+        mov ax, cs
+        mov ds, ax
         ${exit}
 count dw 0`;
       const r = assemble(src, { syntax: 'nasm' });
       if (r.errors.length) continue;
-      try { ran += twin(r, { budget: 200000 }).stats.ran; } catch (err) { err.message = `lines ${i}..${i + 59}:\n${batch.join('\n')}\n${err.message}`; throw err; }
+      try { const t = twin(r, { budget: 1e6 }); if (i + 60 <= ints.length) { ran += t.stats.ran; all += t.b.cpu.icount; } } catch (err) { err.message = `lines ${i}..${i + 59}:\n${batch.join('\n')}\n${err.message}`; throw err; }
     }
-    assert.ok(ran > 50000, String(ran)); // (J1 compiles few of these instructions yet: most end the region)
+    // (~50%: each batch is one long block, so before every event (at least every 256 instructions) the interpreter
+    // runs the rest of the budget that doesn't fit a whole block; some batches overwrite their own loop or divide by 0)
+    assert.ok(ran > all * 0.4, `integer lines: ${ran} of ${all} instructions compiled`);
+  });
+
+  describe('J2: the rest of the integer instruction set', () => {
+    it('in from the VGA status port (a retrace wait) sees the same time as in the interpreter', () => {
+      const src = `org 100h
+        mov ax, 13h
+        int 10h
+        mov dx, 3dah
+        mov cx, 40
+frame:  in al, dx
+        test al, 8
+        jz frame
+        inc word [frames]
+w2:     in al, dx
+        test al, 8
+        jnz w2
+        add [sum], ax
+        loop frame
+        ${exit}
+frames dw 0
+sum dw 0`;
+      const { stats } = twin(src, { budget: 2e6, ipf: 20000 });
+      assert.ok(stats.ran > 100000, JSON.stringify(stats));
+    });
+
+    it('far calls and returns between segments, segment loads, lds/les', () => {
+      const src = `org 100h
+        mov ax, cs
+        add ax, 1000h
+        mov es, ax
+        mov si, sub_start
+        xor di, di
+        mov cx, sub_end - sub_start
+        rep movsb               ; a subroutine in another segment
+        mov [farptr + 2], es
+        mov cx, 3000
+l:      call far [farptr]
+        les di, [farptr]
+        push es
+        pop fs
+        mov bx, fs
+        add [acc], bx
+        lds si, [cs:farptr]
+        push cs
+        pop ds
+        loop l
+        ${exit}
+farptr dw 0, 0
+acc dw 0
+sub_start:
+        add dx, cx
+        rol dx, 3
+        adc ax, dx
+        retf
+sub_end:`;
+      const { b, stats } = twin(src, { budget: 2e6 });
+      assert.ok(stats.ran > b.cpu.icount * 0.6, JSON.stringify(stats));
+    });
+
+    it('rep scas / rep cmps / std string loops, 32-bit operands and addresses', () => {
+      const src = `org 100h
+        mov cx, 2000
+l:      push cx
+        mov di, text
+        mov cx, 40
+        mov al, 'x'
+        repne scasb
+        mov [found], cx
+        mov si, text
+        mov di, text2
+        mov cx, 20
+        repe cmpsb
+        mov [diff], cx
+        std
+        mov esi, text + 39
+        mov edi, buf + 39
+        mov ecx, 40
+        db 67h                ; (a 32-bit address size: ESI, EDI, ECX)
+        rep movsb
+        cld
+        mov eax, [buf]
+        add eax, 0x01010101
+        imul eax, eax, 3
+        mov [text], eax
+        movzx ebx, byte [text + 5]
+        movsx edx, word [text2]
+        shld eax, edx, 5
+        shrd ebx, eax, cl
+        bt ebx, 3
+        bsr ecx, eax
+        setc [flag]
+        pop cx
+        loop l
+        ${exit}
+text db 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN'
+text2 db 'abcdefghijKLMNOPQRSTUVWXYZ0123456789!?.,'
+buf: times 40 db 0
+found dw 0
+diff dw 0
+flag db 0`;
+      const { stats } = twin(src, { budget: 3e6 });
+      assert.ok(stats.ran > 100000, JSON.stringify(stats));
+    });
+
+    it('a divide error leaves the region before the div: the program\'s own handler runs', () => {
+      const src = `org 100h
+        mov ax, 2500h
+        mov dx, handler
+        int 21h
+        mov cx, 3000
+l:      mov ax, cx
+        xor dx, dx
+        mov bx, cx
+        and bx, 7
+        div bx                ; BX = 0 every 8th time
+        add [sum], ax
+        loop l
+        ${exit}
+handler: mov bx, 1            ; (the return address is the div itself: it runs again with BX = 1)
+        inc word [errors]
+        iret
+sum dw 0
+errors dw 0`;
+      const r = build(src);
+      const { b, stats } = twin(r, { budget: 2e6 });
+      assert.equal(word(b, (b.x.pa_get_load_seg() << 4) + 0x100 + r.bytes.length - 2), 375);
+      assert.ok(stats.ran > 10000, JSON.stringify(stats));
+    });
   });
 });

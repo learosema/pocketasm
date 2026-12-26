@@ -1,338 +1,844 @@
-// The JIT's back end: a region (x86.js) -> the bytes of a wasm module whose function run(budget) executes it on the
+// The JIT's back end: a region (x86.js) -> the bytes of a wasm module whose function run(budget, pc) executes it (from block pc) on the
 // core's CPU state, in the core's memory, and returns how many instructions it ran.
 //
-// - Registers live in locals (read at entry, written back at the exit); segment bases too (J1 doesn't load segments).
-// - Flags are lazy: the last operation's kind, result and operands; materialized (mat) when read and at the exit.
+// - Registers live in locals (read at entry, written back at the exit); segment bases too (a segment load writes the
+//   selector to the core at once and updates the base; a CS load ends the region).
+// - Flags are lazy: the last operation's kind and size, result and operands; materialized (mat) when read and at the
+//   exit. A liveness pass (x86.js) drops flag work that is overwritten before anything reads it.
 // - The blocks are a br_table dispatch loop; before each block the budget is checked (leave if the block doesn't fit),
-//   so timer and sound events stay exact to the instruction.
-// - Memory: byte addresses wrap at 1 MB (A20 off), word accesses at offset FFFFh wrap inside the segment (a helper
-//   does those byte by byte). Every store checks the core's code map: a write into compiled code ends the region
-//   right after that instruction and tells the core where (it throws the code away).
+//   so timer and sound events stay exact to the instruction. A rep string instruction ends its block and takes its
+//   iterations from the budget (the interpreter counts each iteration as an instruction).
+// - Memory: byte addresses wrap at 1 MB (A20 off); words and dwords at the end of a segment wrap inside it (helpers do
+//   those byte by byte, like the interpreter's rw/rd). Every store checks the core's code map: a write into compiled
+//   code ends the region right after that instruction and tells the core where (it throws the code away).
+// - in/out call the core (with the instruction count so far, so retrace and timer reads see the right time); if the
+//   machine needs the run loop afterwards (interrupts may be deliverable, the VGA went planar, the mode changed), the
+//   region ends after the instruction.
+// - Divide errors and anything not compiled end the region before the instruction: the interpreter runs it.
 import { T, OP, uleb, sleb, module } from './wasm.js';
-import { CF, PF, AF, ZF, SF, DF, OF, ARITH } from './x86.js';
+import { CF, PF, AF, ZF, SF, IF, DF, OF, ARITH, ES, CS, SS } from './x86.js';
 
-// lazy flag kinds (odd: 8-bit, even: 16-bit); 0: $fl holds the flags
-const K = { ADD: 1, SUB: 3, LOG: 5, INC: 7, DEC: 9 };
-// function indices in the module
-const F_MAT = 1, F_LD16 = 2, F_ST16 = 3;
+// lazy flag kinds: fk = kind << 2 | size code (1: 8-bit, 2: 16-bit, 3: 32-bit); 0: $fl holds the flags
+const K = { ADD: 1, SUB: 2, LOG: 3, INC: 4, DEC: 5, ADC1: 6, SBB1: 7 };
+const SC = { 1: 1, 2: 2, 4: 3 };
+const MASK = { 1: 0xff, 2: 0xffff, 4: -1 };
+// functions: the imports first
+const F_IN = 0, F_OUT = 1, F_RUN = 2, F_MAT = 3, F_LD16 = 4, F_ST16 = 5, F_LD32 = 6, F_ST32 = 7, F_SHIFT = 8, F_SHD = 9;
+const G_FL = 0; // the flags a helper computed
+
+/** A function body under construction, with block nesting depth for branches. */
+class Fn {
+  constructor() { this.c = []; this.depth = 0; }
+  e(...xs) { for (const x of xs) this.c.push(x); return this; }
+  get(l) { return this.e(OP.local_get, ...uleb(l)); }
+  set(l) { return this.e(OP.local_set, ...uleb(l)); }
+  tee(l) { return this.e(OP.local_tee, ...uleb(l)); }
+  k(v) { return this.e(OP.i32_const, ...sleb(v | 0)); }
+  k64(v) {
+    let n = BigInt(v);
+    const o = [];
+    for (;;) { const b = Number(n & 0x7fn); n >>= 7n; if ((n === 0n && !(b & 0x40)) || (n === -1n && (b & 0x40))) { o.push(b); break; } o.push(b | 0x80); }
+    return this.e(OP.i64_const, ...o);
+  }
+  /** memory access with an absolute offset */
+  mem(op, align, off) { return this.e(op, ...uleb(align), ...uleb(off >>> 0)); }
+  call(f) { return this.e(OP.call, ...uleb(f)); }
+  If(body, elseBody, type = T.void) {
+    this.e(OP.if, type); this.depth++; body();
+    if (elseBody) { this.e(OP.else); elseBody(); }
+    this.depth--; return this.e(OP.end);
+  }
+  /** loop with a break: body(brk, cont) gets functions that emit a branch out of / back to the start */
+  Loop(body) {
+    this.e(OP.block, T.void, OP.loop, T.void); this.depth += 2;
+    const d0 = this.depth;
+    body(() => this.e(OP.br, ...uleb(this.depth - d0 + 1)), () => this.e(OP.br, ...uleb(this.depth - d0)));
+    this.depth -= 2; return this.e(OP.end, OP.end);
+  }
+}
 
 /**
- * lay: the core's addresses { R, S, IP, FL, M (memory base), CM (code map), SMC (smc address + 1), SMCLEN }.
- * Returns the module's bytes.
+ * lay: the core's addresses { R, S, IP, FL, M (memory base), CM (code map), SMC (smc address + 1), SMCLEN, CSLIN,
+ * STOP (set by in/out when the run loop must take over) }. Returns the module's bytes.
  */
 export function generate(reg, lay) {
   const { R, S, M, CM } = lay;
   const N = reg.blocks.length;
-  // locals: 0 budget (param); 1..8 r0-r7; 9 fk 10 fr 11 fa 12 fb 13 fl; 14..19 segment bases;
-  // 20 t 21 ta 22 tb 23 addr 24 pc 25 ipx 26 budget0 27 t2 28 off 29 hit
-  const L = { budget: 0, r: (n) => 1 + n, fk: 9, fr: 10, fa: 11, fb: 12, fl: 13, sb: (s) => 14 + s, t: 20, ta: 21, tb: 22, addr: 23, pc: 24, ipx: 25, b0: 26, t2: 27, off: 28, hit: 29 };
-  const NLOCALS = 29;
-  const c = [];
-  const e = (...xs) => { for (const x of xs) c.push(x); };
-  const get = (l) => e(OP.local_get, ...uleb(l));
-  const set = (l) => e(OP.local_set, ...uleb(l));
-  const tee = (l) => e(OP.local_tee, ...uleb(l));
-  const k = (v) => e(OP.i32_const, ...sleb(v | 0));
-  const memarg = (align, off) => e(...uleb(align), ...uleb(off >>> 0));
-  let depth = 0; // extra nesting inside a block's code (ifs)
+  // params: 0 budget, 1 pc (the block to start at); locals (i32): 2..9 r0-r7; 10 fk 11 fr 12 fa 13 fb 14 fl;
+  // 15..20 segment bases; 21 t 22 ta 23 tb 24 addr 25 ipx 26 b0 27 t2 28 off 29 hit 30 ex 31 eo 32 dl 33 tv; (i64) 34 q 35 q2
+  const L = { budget: 0, pc: 1, r: (n) => 2 + n, fk: 10, fr: 11, fa: 12, fb: 13, fl: 14, sb: (s) => 15 + s, t: 21, ta: 22, tb: 23,
+    addr: 24, ipx: 25, b0: 26, t2: 27, off: 28, hit: 29, ex: 30, eo: 31, dl: 32, tv: 33, q: 34, q2: 35 };
+  const f = new Fn();
   let blockNo = 0;
-  const toL = () => N - 1 - blockNo + depth, toExit = () => N - blockNo + depth;
-  const brL = () => e(OP.br, ...uleb(toL())), brExit = () => e(OP.br, ...uleb(toExit()));
-  const If = (body, elseBody) => { e(OP.if, T.void); depth++; body(); if (elseBody) { e(OP.else); elseBody(); } depth--; e(OP.end); };
-  const IfI32 = (body, elseBody) => { e(OP.if, T.i32); depth++; body(); e(OP.else); elseBody(); depth--; e(OP.end); };
-  const exitTo = (ipStatic) => { k(ipStatic); set(L.ipx); brExit(); };
-  const goTo = (target) => { if (reg.index.has(target)) { k(reg.index.get(target)); set(L.pc); brL(); } else exitTo(target); };
-  const mat = () => { get(L.fk); get(L.fr); get(L.fa); get(L.fb); get(L.fl); e(OP.call, F_MAT); set(L.fl); k(0); set(L.fk); };
+  const toL = () => N - 1 - blockNo + f.depth, toExit = () => N - blockNo + f.depth;
+  const brL = () => f.e(OP.br, ...uleb(toL())), brExit = () => f.e(OP.br, ...uleb(toExit()));
+  const exitTo = (ip) => { f.k(ip).set(L.ipx); brExit(); };
+  const goTo = (target) => { if (reg.index.has(target)) { f.k(reg.index.get(target)).set(L.pc); brL(); } else exitTo(target); };
+  const giveBack = (n) => { if (n) f.get(L.budget).k(n).e(OP.i32_add).set(L.budget); };
+  /** end the region before x (the interpreter runs it) */
+  const exitBefore = (x) => { giveBack(x.rem + 1); exitTo(x.addr); };
+  const mat = () => { f.get(L.fk).get(L.fr).get(L.fa).get(L.fb).get(L.fl).call(F_MAT).set(L.fl).k(0).set(L.fk); };
+  const and = (v) => { if (v !== -1) f.k(v).e(OP.i32_and); };
+  const sx = (sz) => { if (sz === 1) f.k(24).e(OP.i32_shl).k(24).e(OP.i32_shr_s); else if (sz === 2) f.k(16).e(OP.i32_shl).k(16).e(OP.i32_shr_s); };
   // registers
   const getR = (n, sz) => {
-    if (sz === 2) { get(L.r(n)); k(0xffff); e(OP.i32_and); }
-    else if (n < 4) { get(L.r(n)); k(0xff); e(OP.i32_and); }
-    else { get(L.r(n - 4)); k(8); e(OP.i32_shr_u); k(0xff); e(OP.i32_and); }
+    if (sz === 4) f.get(L.r(n));
+    else if (sz === 2) { f.get(L.r(n)); and(0xffff); }
+    else if (n < 4) { f.get(L.r(n)); and(0xff); }
+    else { f.get(L.r(n - 4)).k(8).e(OP.i32_shr_u); and(0xff); }
   };
   const setR = (n, sz) => { // the value is on the stack
-    set(L.t2);
-    if (sz === 2) { get(L.r(n)); k(0xffff0000); e(OP.i32_and); get(L.t2); k(0xffff); e(OP.i32_and); e(OP.i32_or); set(L.r(n)); }
-    else if (n < 4) { get(L.r(n)); k(0xffffff00); e(OP.i32_and); get(L.t2); k(0xff); e(OP.i32_and); e(OP.i32_or); set(L.r(n)); }
-    else { get(L.r(n - 4)); k(0xffff00ff); e(OP.i32_and); get(L.t2); k(0xff); e(OP.i32_and); k(8); e(OP.i32_shl); e(OP.i32_or); set(L.r(n - 4)); }
+    if (sz === 4) { f.set(L.r(n)); return; }
+    f.set(L.t2);
+    if (sz === 2) { f.get(L.r(n)).k(0xffff0000).e(OP.i32_and).get(L.t2).k(0xffff).e(OP.i32_and, OP.i32_or).set(L.r(n)); }
+    else if (n < 4) { f.get(L.r(n)).k(0xffffff00).e(OP.i32_and).get(L.t2).k(0xff).e(OP.i32_and, OP.i32_or).set(L.r(n)); }
+    else { f.get(L.r(n - 4)).k(0xffff00ff).e(OP.i32_and).get(L.t2).k(0xff).e(OP.i32_and).k(8).e(OP.i32_shl, OP.i32_or).set(L.r(n - 4)); }
   };
-  // effective addresses: the 16-bit offset into L.off, the linear address into L.addr
-  const offset = (m) => { // the 16-bit offset on the stack
-    k(m.disp & 0xffff);
-    for (const r of m.base) { get(L.r(r)); e(OP.i32_add); }
-    k(0xffff); e(OP.i32_and);
+  /** SP = (SP + d) & FFFFh (the high half of ESP stays: a 16-bit stack) */
+  const addSp = (d) => { f.get(L.r(4)).k(0xffff0000).e(OP.i32_and).get(L.r(4)).k(d).e(OP.i32_add).k(0xffff).e(OP.i32_and, OP.i32_or).set(L.r(4)); };
+  const setSeg = (n, local) => {
+    f.k(S + 2 * n).get(local).mem(OP.i32_store16, 1, 0);
+    f.get(local).k(0xffff).e(OP.i32_and).k(4).e(OP.i32_shl).set(L.sb(n));
+    if (n === CS) f.k(lay.CSLIN).get(L.sb(CS)).mem(OP.i32_store, 2, 0);
   };
-  const at = (seg, emitOff) => { emitOff(); tee(L.off); get(L.sb(seg)); e(OP.i32_add); k(0xfffff); e(OP.i32_and); set(L.addr); };
+  const getSeg = (n) => { f.get(L.sb(n)).k(4).e(OP.i32_shr_u); };
+  // effective addresses: the offset (16 bits for memory) into L.off, the linear address into L.addr
+  const offset = (m) => { // the full offset on the stack (a32: 32 bits, else 16)
+    f.k(m.a32 ? m.disp : m.disp & 0xffff);
+    for (const r of m.base) f.get(L.r(r)).e(OP.i32_add);
+    if (m.idx >= 0) { f.get(L.r(m.idx)); if (m.scale) f.k(m.scale).e(OP.i32_shl); f.e(OP.i32_add); }
+    if (!m.a32) and(0xffff);
+  };
+  const at = (seg, emitOff) => { emitOff(); f.k(0xffff).e(OP.i32_and).tee(L.off).get(L.sb(seg)).e(OP.i32_add).k(0xfffff).e(OP.i32_and).set(L.addr); };
   const ea = (m) => at(m.seg, () => offset(m));
-  // a word at offset FFFFh or at linear FFFFFh: byte by byte (the helpers); else one access
-  const wordFast = () => { get(L.off); k(0xffff); e(OP.i32_ne); get(L.addr); k(0xfffff); e(OP.i32_ne); e(OP.i32_and); };
-  const load = (sz, seg) => { // the value on the stack
-    if (sz === 1) { get(L.addr); e(OP.i32_load8_u); memarg(0, M); return; }
-    wordFast(); IfI32(() => { get(L.addr); e(OP.i32_load16_u); memarg(0, M); }, () => { get(L.sb(seg)); get(L.off); e(OP.call, F_LD16); });
+  const fast = (sz) => { // can the access be one load/store?
+    f.get(L.off).k(0x10000 - sz).e(OP.i32_le_u).get(L.addr).k(0x100000 - sz).e(OP.i32_le_u).e(OP.i32_and);
   };
-  // a store, then the code map check: a hit ends the region after this instruction (at `after`, `rem` unrun)
-  const store = (sz, seg, local, x, after) => {
-    k(0); set(L.hit);
-    if (sz === 1) {
-      get(L.addr); get(local); e(OP.i32_store8); memarg(0, M);
-      get(L.addr); k(3); e(OP.i32_shr_u); e(OP.i32_load8_u); memarg(0, CM); get(L.addr); k(7); e(OP.i32_and); e(OP.i32_shr_u); k(1); e(OP.i32_and);
-      If(() => { get(L.addr); k(1); e(OP.i32_add); set(L.hit); });
-    } else {
-      wordFast();
-      If(() => {
-        get(L.addr); get(local); e(OP.i32_store16); memarg(0, M);
-        get(L.addr); k(3); e(OP.i32_shr_u); e(OP.i32_load16_u); memarg(0, CM); get(L.addr); k(7); e(OP.i32_and); e(OP.i32_shr_u); k(3); e(OP.i32_and);
-        If(() => { get(L.addr); k(1); e(OP.i32_add); set(L.hit); });
-      }, () => { get(L.sb(seg)); get(L.off); get(local); e(OP.call, F_ST16); set(L.hit); });
-    }
-    get(L.hit);
-    If(() => {
-      k(lay.SMC); get(L.hit); e(OP.i32_store); memarg(2, 0);
-      k(lay.SMCLEN); k(2); e(OP.i32_store); memarg(2, 0);
-      if (x.rem) { get(L.budget); k(x.rem); e(OP.i32_add); set(L.budget); }
-      if (typeof after === 'function') { after(); set(L.ipx); brExit(); } else exitTo(after);
+  const load = (sz, seg) => { // the value on the stack
+    if (sz === 1) { f.get(L.addr).mem(OP.i32_load8_u, 0, M); return; }
+    fast(sz);
+    f.If(() => f.get(L.addr).mem(sz === 2 ? OP.i32_load16_u : OP.i32_load, 0, M),
+      () => f.get(L.sb(seg)).get(L.off).call(sz === 2 ? F_LD16 : F_LD32), T.i32);
+  };
+  /** store `local` (the address in L.addr/L.off); a write into compiled code sets L.hit (address + 1) */
+  const store = (sz, seg, local) => {
+    const bits = (n) => { f.get(L.addr).k(3).e(OP.i32_shr_u).mem(OP.i32_load16_u, 0, CM).get(L.addr).k(7).e(OP.i32_and, OP.i32_shr_u).k((1 << n) - 1).e(OP.i32_and);
+      f.If(() => f.get(L.addr).k(1).e(OP.i32_add).set(L.hit)); };
+    if (sz === 1) { f.get(L.addr).get(local).mem(OP.i32_store8, 0, M); bits(1); return; }
+    fast(sz);
+    f.If(() => { f.get(L.addr).get(local).mem(sz === 2 ? OP.i32_store16 : OP.i32_store, 0, M); bits(sz); },
+      () => { f.get(L.sb(seg)).get(L.off).get(local).call(sz === 2 ? F_ST16 : F_ST32).tee(L.t2); f.If(() => f.get(L.t2).set(L.hit)); });
+  };
+  /** after an instruction that stored: if it wrote into compiled code, end the region (at `after`: emits the IP) */
+  const smcExit = (x, after) => {
+    f.get(L.hit);
+    f.If(() => {
+      f.k(lay.SMC).get(L.hit).mem(OP.i32_store, 2, 0);
+      f.k(lay.SMCLEN).k(4).mem(OP.i32_store, 2, 0);
+      giveBack(x.rem);
+      if (after) after(); else f.k((x.addr + x.len) & 0xffff);
+      f.set(L.ipx); brExit();
     });
   };
   const readE = (m, sz) => { if (m.mod === 3) getR(m.rm, sz); else { ea(m); load(sz, m.seg); } };
-  const writeE = (m, sz, local, x) => { if (m.mod === 3) { get(local); setR(m.rm, sz); } else store(sz, m.seg, local, x, (x.addr + x.len) & 0xffff); };
-  const mask = (sz) => (sz === 2 ? 0xffff : 0xff);
-  const lazy = (kind, sz) => { k(kind + (sz === 2 ? 1 : 0)); set(L.fk); };
-  const aluOp = (aop, sz, dead) => { // ta op tb -> t (masked); flags lazy (fr, fa, fb) unless dead
-    if (aop === 0) { get(L.ta); get(L.tb); e(OP.i32_add); k(mask(sz)); e(OP.i32_and); }
-    else if (aop === 5 || aop === 7) { get(L.ta); get(L.tb); e(OP.i32_sub); k(mask(sz)); e(OP.i32_and); }
-    else { get(L.ta); get(L.tb); e(aop === 1 ? OP.i32_or : aop === 6 ? OP.i32_xor : OP.i32_and); }
-    set(L.t);
+  /** write `local` to r/m (memory: at the address the last readE/ea computed) */
+  const writeE = (m, sz, local) => { if (m.mod === 3) { f.get(local); setR(m.rm, sz); } else store(sz, m.seg, local); };
+  const lazy = (kind, sz) => { f.k((kind << 2) | SC[sz]).set(L.fk); };
+  /** ta op tb -> t (masked); flags lazy unless dead */
+  const aluOp = (aop, sz, dead) => {
+    const mk = MASK[sz];
+    if (aop === 2 || aop === 3) { // adc, sbb: the carry in
+      mat();
+      f.get(L.ta).get(L.tb).e(aop === 2 ? OP.i32_add : OP.i32_sub).get(L.fl).k(CF).e(OP.i32_and).e(aop === 2 ? OP.i32_add : OP.i32_sub); and(mk); f.set(L.t);
+      if (dead) return;
+      f.get(L.t).set(L.fr).get(L.ta).set(L.fa).get(L.tb).set(L.fb);
+      f.k(((aop === 2 ? K.ADC1 : K.SBB1) << 2) | SC[sz]).k(((aop === 2 ? K.ADD : K.SUB) << 2) | SC[sz]).get(L.fl).k(CF).e(OP.i32_and, OP.select).set(L.fk);
+      return;
+    }
+    f.get(L.ta).get(L.tb);
+    if (aop === 0) { f.e(OP.i32_add); and(mk); }
+    else if (aop === 5 || aop === 7) { f.e(OP.i32_sub); and(mk); }
+    else f.e(aop === 1 ? OP.i32_or : aop === 6 ? OP.i32_xor : OP.i32_and);
+    f.set(L.t);
     if (dead) return;
-    get(L.t); set(L.fr); lazy(aop === 0 ? K.ADD : aop === 5 || aop === 7 ? K.SUB : K.LOG, sz);
-    get(L.ta); set(L.fa); get(L.tb); set(L.fb);
+    f.get(L.t).set(L.fr).get(L.ta).set(L.fa).get(L.tb).set(L.fb);
+    lazy(aop === 0 ? K.ADD : aop === 5 || aop === 7 ? K.SUB : K.LOG, sz);
   };
   const cond = (cc) => { // 0/1 on the stack
     mat();
-    const bit = (f) => { get(L.fl); k(f); e(OP.i32_and); };
+    const bit = (fl) => f.get(L.fl).k(fl).e(OP.i32_and);
     const base = cc >> 1;
+    const sfof = () => f.get(L.fl).k(7).e(OP.i32_shr_u).get(L.fl).k(11).e(OP.i32_shr_u, OP.i32_xor).k(1).e(OP.i32_and);
     if (base === 0) bit(OF); else if (base === 1) bit(CF); else if (base === 2) bit(ZF); else if (base === 3) bit(CF | ZF);
     else if (base === 4) bit(SF); else if (base === 5) bit(PF);
-    else if (base === 6) { get(L.fl); k(7); e(OP.i32_shr_u); get(L.fl); k(11); e(OP.i32_shr_u); e(OP.i32_xor); k(1); e(OP.i32_and); }
-    else { bit(ZF); get(L.fl); k(7); e(OP.i32_shr_u); get(L.fl); k(11); e(OP.i32_shr_u); e(OP.i32_xor); k(1); e(OP.i32_and); e(OP.i32_or); }
-    if (cc & 1) e(OP.i32_eqz); else { k(0); e(OP.i32_ne); }
+    else if (base === 6) sfof();
+    else { bit(ZF); sfof(); f.e(OP.i32_or); }
+    if (cc & 1) f.e(OP.i32_eqz); else f.k(0).e(OP.i32_ne);
   };
-  const push16 = (pushValue, x, after) => { // the value comes from pushValue()
-    get(L.r(4)); k(2); e(OP.i32_sub); k(0xffff); e(OP.i32_and); set(L.t);
-    get(L.r(4)); k(0xffff0000); e(OP.i32_and); get(L.t); e(OP.i32_or); set(L.r(4));
-    at(2, () => get(L.t));
-    pushValue(); set(L.t);
-    store(2, 2, L.t, x, after);
+  const push = (sz, local) => { // the value in `local`
+    addSp(-sz);
+    at(SS, () => getR(4, 2));
+    store(sz, SS, local);
   };
-  const pop16 = () => { // the value on the stack
-    at(2, () => getR(4, 2)); load(2, 2);
-    get(L.r(4)); k(0xffff0000); e(OP.i32_and); get(L.r(4)); k(2); e(OP.i32_add); k(0xffff); e(OP.i32_and); e(OP.i32_or); set(L.r(4));
+  const pop = (sz) => { // the value into L.tv
+    at(SS, () => getR(4, 2)); load(sz, SS); f.set(L.tv);
+    addSp(sz);
   };
-  const indirect = (sites) => { // the target ip in t: a known block, else exit there
-    for (const a of sites) { if (!reg.index.has(a)) continue; get(L.t); k(a); e(OP.i32_eq); If(() => { k(reg.index.get(a)); set(L.pc); brL(); }); }
-    get(L.t); set(L.ipx); brExit();
+  const indirect = (sites) => { // the target IP in t: a known block, else exit there
+    for (const a of sites) { if (!reg.index.has(a)) continue; f.get(L.t).k(a).e(OP.i32_eq); f.If(() => { f.k(reg.index.get(a)).set(L.pc); brL(); }); }
+    f.get(L.t).set(L.ipx); brExit();
   };
+  /** instructions executed so far, this one included (for in/out) */
+  const done = (x) => { f.get(L.b0).get(L.budget).e(OP.i32_sub).k(x.rem).e(OP.i32_sub); };
+  /** after in/out: leave if the machine needs the run loop */
+  const stopCheck = (x) => {
+    f.k(lay.STOP).mem(OP.i32_load8_u, 0, 0);
+    f.If(() => { giveBack(x.rem); exitTo((x.addr + x.len) & 0xffff); });
+  };
+  /** the selected index register (SI 6 / DI 7) as an offset; advancing it by L.dl */
+  const idx = (n, a32) => { if (a32) f.get(L.r(n)); else getR(n, 2); };
+  const adv = (n, a32) => { if (a32) f.get(L.r(n)).get(L.dl).e(OP.i32_add).set(L.r(n)); else { f.get(L.r(n)).get(L.dl).e(OP.i32_add); setR(n, 2); } };
 
   const gen = (x) => {
     const next = (x.addr + x.len) & 0xffff;
+    const sz = x.sz, m = x.m;
     switch (x.op) {
       case 'nop': return;
       case 'fall': goTo(x.addr); return;
       case 'exit': exitTo(x.addr); return;
       case 'mov':
-        if (x.dir) { readE(x.m, x.sz); setR(x.m.reg, x.sz); }
-        else { getR(x.m.reg, x.sz); set(L.t); if (x.m.mod !== 3) ea(x.m); writeE(x.m, x.sz, L.t, x); }
+        if (x.dir) { readE(m, sz); setR(m.reg, sz); return; }
+        getR(m.reg, sz); f.set(L.t);
+        if (m.mod !== 3) ea(m);
+        writeE(m, sz, L.t);
+        if (x.st) smcExit(x);
         return;
-      case 'movi': k(x.imm); set(L.t); if (x.m.mod !== 3) ea(x.m); writeE(x.m, x.sz, L.t, x); return;
-      case 'lea': offset(x.m); setR(x.m.reg, 2); return;
-      case 'alu': case 'alui': {
-        const sz = x.sz;
-        if (x.op === 'alu' && x.dir) { getR(x.m.reg, sz); set(L.ta); readE(x.m, sz); set(L.tb); }
-        else if (x.op === 'alu') { readE(x.m, sz); set(L.ta); getR(x.m.reg, sz); set(L.tb); }
-        else { readE(x.m, sz); set(L.ta); k(x.imm & mask(sz)); set(L.tb); }
-        aluOp(x.aop === 8 ? 4 : x.aop, sz, x.dead);
-        if (x.aop === 7 || x.aop === 8) return; // cmp, test
-        if (x.op === 'alu' && x.dir) { get(L.t); setR(x.m.reg, sz); } else writeE(x.m, sz, L.t, x);
+      case 'movi':
+        f.k(x.imm).set(L.t);
+        if (m.mod !== 3) ea(m);
+        writeE(m, sz, L.t);
+        if (x.st) smcExit(x);
+        return;
+      case 'movsr':
+        if (x.to) { readE(m, 2); f.set(L.t); setSeg(m.reg, L.t); return; }
+        getSeg(m.reg); f.set(L.t);
+        if (m.mod === 3) { f.get(L.t); setR(m.rm, x.osz); return; }
+        ea(m); store(2, m.seg, L.t); smcExit(x);
+        return;
+      case 'movx':
+        readE(m, x.ssz);
+        if (x.signed) { sx(x.ssz); and(MASK[x.osz]); }
+        setR(m.reg, x.osz);
+        return;
+      case 'lea': offset(m); setR(m.reg, x.osz); return;
+      case 'alu': case 'alui': case 'test': {
+        if (x.op === 'alu' && x.dir) { getR(m.reg, sz); f.set(L.ta); readE(m, sz); f.set(L.tb); }
+        else {
+          readE(m, sz); f.set(L.ta);
+          if (x.op === 'alu' || x.src === 'reg') getR(m.reg, sz); else f.k(x.imm & MASK[sz]);
+          f.set(L.tb);
+        }
+        const aop = x.op === 'test' ? 4 : x.aop;
+        aluOp(aop, sz, x.dead);
+        if (x.op === 'test' || aop === 7) return;
+        if (x.op === 'alu' && x.dir) { f.get(L.t); setR(m.reg, sz); return; }
+        writeE(m, sz, L.t);
+        if (x.st) smcExit(x);
         return;
       }
-      case 'inc': case 'dec': {
-        if (x.dead) { readE(x.m, x.sz); k(1); e(x.op === 'inc' ? OP.i32_add : OP.i32_sub); k(mask(x.sz)); e(OP.i32_and); set(L.t); writeE(x.m, x.sz, L.t, x); return; }
+      case 'incdec': {
+        readE(m, sz); f.set(L.ta);
+        if (!x.dead) mat(); // (inc/dec keep CF: the flags so far first)
+        f.get(L.ta).k(1).e(x.dec ? OP.i32_sub : OP.i32_add); and(MASK[sz]); f.set(L.t);
+        if (!x.dead) { f.get(L.t).set(L.fr).get(L.ta).set(L.fa); lazy(x.dec ? K.DEC : K.INC, sz); }
+        writeE(m, sz, L.t);
+        if (x.st) smcExit(x);
+        return;
+      }
+      case 'not':
+        readE(m, sz); f.k(-1).e(OP.i32_xor); and(MASK[sz]); f.set(L.t);
+        writeE(m, sz, L.t); if (x.st) smcExit(x);
+        return;
+      case 'neg':
+        readE(m, sz); f.set(L.tb).k(0).set(L.ta);
+        aluOp(5, sz, x.dead);
+        writeE(m, sz, L.t); if (x.st) smcExit(x);
+        return;
+      case 'mul': {
+        readE(m, sz); f.set(L.tb);
+        // the overflow test (1 or 0) into ta
+        if (sz === 1) {
+          getR(0, 1); if (x.signed) sx(1); f.get(L.tb); if (x.signed) sx(1); f.e(OP.i32_mul).set(L.t);
+          f.get(L.t); setR(0, 2);
+          if (x.signed) { f.get(L.t).get(L.t); sx(1); f.e(OP.i32_ne); } else f.get(L.t).k(0xff00).e(OP.i32_and).k(0).e(OP.i32_ne);
+        } else if (sz === 2) {
+          getR(0, 2); if (x.signed) sx(2); f.get(L.tb); if (x.signed) sx(2); f.e(OP.i32_mul).set(L.t);
+          f.get(L.t); setR(0, 2); f.get(L.t).k(16).e(OP.i32_shr_u); setR(2, 2);
+          if (x.signed) { f.get(L.t).get(L.t); sx(2); f.e(OP.i32_ne); } else f.get(L.t).k(16).e(OP.i32_shr_u).k(0).e(OP.i32_ne);
+        } else {
+          const ext = x.signed ? OP.i64_extend_i32_s : OP.i64_extend_i32_u;
+          f.get(L.r(0)).e(ext).get(L.tb).e(ext).e(OP.i64_mul).set(L.q);
+          f.get(L.q).e(OP.i32_wrap_i64).set(L.r(0));
+          f.get(L.q).k64(32).e(OP.i64_shr_u, OP.i32_wrap_i64).set(L.r(2));
+          if (x.signed) f.get(L.q).get(L.r(0)).e(OP.i64_extend_i32_s, OP.i64_ne); else f.get(L.r(2)).k(0).e(OP.i32_ne);
+        }
+        f.set(L.ta);
+        if (x.dead) return;
         mat();
-        readE(x.m, x.sz); set(L.fa);
-        get(L.fa); k(1); e(x.op === 'inc' ? OP.i32_add : OP.i32_sub); k(mask(x.sz)); e(OP.i32_and); set(L.fr);
-        lazy(x.op === 'inc' ? K.INC : K.DEC, x.sz);
-        get(L.fr); set(L.t); // (store() uses hit/addr/off, not fr; but keep the value in t like the others)
-        writeE(x.m, x.sz, L.t, x);
+        f.get(L.fl).k(~(CF | OF)).e(OP.i32_and).k(CF | OF).k(0).get(L.ta).e(OP.select, OP.i32_or).set(L.fl);
+        return;
+      }
+      case 'imul2': {
+        const s = x.sz;
+        if (x.hasImm) { readE(m, s); f.set(L.ta); f.k(s === 2 ? (x.imm << 16) >> 16 : x.imm).set(L.tb); }
+        else { getR(m.reg, s); f.set(L.ta); readE(m, s); f.set(L.tb); }
+        if (s === 2) {
+          f.get(L.ta); sx(2); f.get(L.tb); sx(2); f.e(OP.i32_mul).set(L.t);
+          f.get(L.t); setR(m.reg, 2);
+          f.get(L.t).get(L.t); sx(2); f.e(OP.i32_ne).set(L.ta);
+        } else {
+          f.get(L.ta).e(OP.i64_extend_i32_s).get(L.tb).e(OP.i64_extend_i32_s).e(OP.i64_mul).set(L.q);
+          f.get(L.q).e(OP.i32_wrap_i64).set(L.r(m.reg));
+          f.get(L.q).get(L.r(m.reg)).e(OP.i64_extend_i32_s, OP.i64_ne).set(L.ta);
+        }
+        if (x.dead) return;
+        mat();
+        f.get(L.fl).k(~(CF | OF)).e(OP.i32_and).k(CF | OF).k(0).get(L.ta).e(OP.select, OP.i32_or).set(L.fl);
+        return;
+      }
+      case 'div': {
+        readE(m, sz); f.set(L.tb);
+        f.get(L.tb).e(OP.i32_eqz); f.If(() => exitBefore(x));
+        if (sz === 1) {
+          if (x.signed) { getR(0, 2); sx(2); f.set(L.ta); f.get(L.tb); sx(1); f.set(L.tb); } else { getR(0, 2); f.set(L.ta); }
+          f.get(L.ta).get(L.tb).e(x.signed ? OP.i32_div_s : OP.i32_div_u).set(L.t);
+          if (x.signed) { f.get(L.t).k(127).e(OP.i32_gt_s).get(L.t).k(-128).e(OP.i32_lt_s).e(OP.i32_or); } else f.get(L.t).k(255).e(OP.i32_gt_u);
+          f.If(() => exitBefore(x));
+          f.get(L.ta).get(L.tb).e(x.signed ? OP.i32_rem_s : OP.i32_rem_u).k(0xff).e(OP.i32_and).k(8).e(OP.i32_shl).get(L.t).k(0xff).e(OP.i32_and, OP.i32_or); setR(0, 2);
+          return;
+        }
+        // 16 and 32 bits: in i64 (no traps: INT_MIN / -1 is checked)
+        if (sz === 2) { getR(2, 2); f.k(16).e(OP.i32_shl); getR(0, 2); f.e(OP.i32_or, x.signed ? OP.i64_extend_i32_s : OP.i64_extend_i32_u).set(L.q); }
+        else { f.get(L.r(2)).e(OP.i64_extend_i32_u).k64(32).e(OP.i64_shl).get(L.r(0)).e(OP.i64_extend_i32_u, OP.i64_or).set(L.q); }
+        f.get(L.tb); if (x.signed) sx(sz); f.e(x.signed ? OP.i64_extend_i32_s : OP.i64_extend_i32_u).set(L.q2);
+        if (x.signed && sz === 4) { // INT64_MIN / -1
+          f.get(L.q).k64(-(2n ** 63n)).e(OP.i64_eq).get(L.q2).k64(-1).e(OP.i64_eq, OP.i32_and); f.If(() => exitBefore(x));
+        }
+        // the quotient's range
+        f.get(L.q).get(L.q2).e(x.signed ? OP.i64_div_s : OP.i64_div_u).set(L.q);
+        if (x.signed) { const lim = sz === 2 ? 32767n : 2147483647n; f.get(L.q).k64(lim).e(OP.i64_gt_s).get(L.q).k64(-lim - 1n).e(OP.i64_lt_s, OP.i32_or); }
+        else f.get(L.q).k64(sz === 2 ? 0xffffn : 0xffffffffn).e(OP.i64_gt_u);
+        f.If(() => exitBefore(x));
+        // the remainder (from the dividend again)
+        if (sz === 2) { getR(2, 2); f.k(16).e(OP.i32_shl); getR(0, 2); f.e(OP.i32_or, x.signed ? OP.i64_extend_i32_s : OP.i64_extend_i32_u); }
+        else { f.get(L.r(2)).e(OP.i64_extend_i32_u).k64(32).e(OP.i64_shl).get(L.r(0)).e(OP.i64_extend_i32_u, OP.i64_or); }
+        f.get(L.q2).e(x.signed ? OP.i64_rem_s : OP.i64_rem_u, OP.i32_wrap_i64).set(L.t);
+        f.get(L.q).e(OP.i32_wrap_i64); setR(0, sz); f.get(L.t); setR(2, sz);
         return;
       }
       case 'shift': {
-        const bits = x.sz * 8, cnt = x.cnt;
-        if (!cnt) return;
-        if (x.dead) {
-          readE(x.m, x.sz);
-          if (cnt >= bits) { e(OP.drop); k(0); } else { k(cnt); e(x.kind === 4 ? OP.i32_shl : OP.i32_shr_u); k(mask(x.sz)); e(OP.i32_and); }
-          set(L.t); writeE(x.m, x.sz, L.t, x); return;
-        }
-        mat();
-        readE(x.m, x.sz); set(L.ta);
-        // the result into fr, CF (as a bit) into tb, OF (as a bit) into t
-        if (x.kind === 4) {
-          if (cnt >= bits) k(0); else { get(L.ta); k(cnt); e(OP.i32_shl); k(mask(x.sz)); e(OP.i32_and); }
-          set(L.fr);
-          if (cnt <= bits) { get(L.ta); k(bits - cnt); e(OP.i32_shr_u); k(1); e(OP.i32_and); } else k(0);
-          set(L.tb);
-          get(L.fr); k(bits - 1); e(OP.i32_shr_u); get(L.tb); e(OP.i32_xor); k(1); e(OP.i32_and); set(L.t);
+        const bits = sz * 8, c = x.cnt === 'cl' ? -1 : x.cnt & 31;
+        if (c === 0) { if (m.mod !== 3) ea(m); return; } // (nothing changes)
+        readE(m, sz); f.set(L.ta);
+        if (c > 0 && x.kind >= 4) { // shl/shr/sar by a constant: inline
+          const k = x.kind === 6 ? 4 : x.kind;
+          if (k === 4) { if (c >= bits) f.k(0); else { f.get(L.ta).k(c).e(OP.i32_shl); and(MASK[sz]); } }
+          else if (k === 5) { if (c >= bits) f.k(0); else f.get(L.ta).k(c).e(OP.i32_shr_u); }
+          else { f.get(L.ta); sx(sz); f.k(Math.min(c, bits - 1)).e(OP.i32_shr_s); and(MASK[sz]); }
+          f.set(L.t);
+          if (!x.dead) {
+            // CF into tb, OF into fa (bits), then SZP of the result (the LOG kind clears CF, OF, AF)
+            if (k === 4) { if (c <= bits) f.get(L.ta).k(bits - c).e(OP.i32_shr_u).k(1).e(OP.i32_and); else f.k(0); }
+            else if (k === 5) { if (c <= bits) f.get(L.ta).k(c - 1).e(OP.i32_shr_u).k(1).e(OP.i32_and); else f.k(0); }
+            else { f.get(L.ta); sx(sz); f.k(Math.min(c - 1, bits - 1)).e(OP.i32_shr_s).k(1).e(OP.i32_and); }
+            f.set(L.tb);
+            if (k === 4) f.get(L.t).k(bits - 1).e(OP.i32_shr_u).get(L.tb).e(OP.i32_xor).k(1).e(OP.i32_and);
+            else if (k === 5) f.get(L.ta).k(bits - 1).e(OP.i32_shr_u).k(1).e(OP.i32_and);
+            else f.k(0);
+            f.set(L.fa);
+            f.k((K.LOG << 2) | SC[sz]).get(L.t).k(0).k(0).get(L.fl).call(F_MAT);
+            f.get(L.tb).e(OP.i32_or).get(L.fa).k(11).e(OP.i32_shl, OP.i32_or).set(L.fl).k(0).set(L.fk);
+          }
         } else {
-          if (cnt >= bits) k(0); else { get(L.ta); k(cnt); e(OP.i32_shr_u); }
-          set(L.fr);
-          if (cnt <= bits) { get(L.ta); k(cnt - 1); e(OP.i32_shr_u); k(1); e(OP.i32_and); } else k(0);
-          set(L.tb);
-          get(L.ta); k(bits - 1); e(OP.i32_shr_u); k(1); e(OP.i32_and); set(L.t);
+          mat();
+          f.k(x.kind).get(L.ta);
+          if (c < 0) getR(1, 1); else f.k(c);
+          f.k(SC[sz]).get(L.fl).call(F_SHIFT).set(L.t);
+          f.e(OP.global_get, G_FL).set(L.fl);
         }
-        // flags: SZP of the result (the LOG kind clears CF, OF, AF), then CF and OF
-        k(K.LOG + (x.sz === 2 ? 1 : 0)); get(L.fr); k(0); k(0); get(L.fl); e(OP.call, F_MAT);
-        get(L.tb); e(OP.i32_or); get(L.t); k(11); e(OP.i32_shl); e(OP.i32_or); set(L.fl); k(0); set(L.fk);
-        get(L.fr); set(L.t);
-        writeE(x.m, x.sz, L.t, x);
+        writeE(m, sz, L.t);
+        if (x.st) smcExit(x);
         return;
       }
-      case 'mul1': case 'imul1': {
-        readE(x.m, 2);
-        if (x.op === 'imul1') { k(16); e(OP.i32_shl); k(16); e(OP.i32_shr_s); getR(0, 2); k(16); e(OP.i32_shl); k(16); e(OP.i32_shr_s); }
-        else getR(0, 2);
-        e(OP.i32_mul); set(L.t);
-        get(L.t); setR(0, 2); get(L.t); k(16); e(OP.i32_shr_u); setR(2, 2);
-        if (x.dead) return;
+      case 'shd': {
+        const s = x.osz;
+        if (x.cnt !== 'cl' && !(x.cnt & 31)) { if (m.mod !== 3) ea(m); return; }
+        readE(m, s); f.set(L.ta);
         mat();
-        // overflow: imul: the product isn't the sign extension of its low word; mul: the high word isn't 0
-        if (x.op === 'imul1') { get(L.t); get(L.t); k(16); e(OP.i32_shl); k(16); e(OP.i32_shr_s); e(OP.i32_ne); }
-        else { get(L.t); k(16); e(OP.i32_shr_u); k(0); e(OP.i32_ne); }
-        set(L.tb);
-        get(L.fl); k(~(CF | OF)); e(OP.i32_and); k(CF | OF); k(0); get(L.tb); e(OP.select); e(OP.i32_or); set(L.fl);
+        f.k(x.left ? 1 : 0).get(L.ta); getR(m.reg, s);
+        if (x.cnt === 'cl') getR(1, 1); else f.k(x.cnt);
+        f.k(SC[s]).get(L.fl).call(F_SHD).set(L.t);
+        f.e(OP.global_get, G_FL).set(L.fl);
+        writeE(m, s, L.t);
+        if (x.st) smcExit(x);
         return;
       }
-      case 'imul3': {
-        readE(x.m, 2); k(16); e(OP.i32_shl); k(16); e(OP.i32_shr_s); k((x.imm << 16) >> 16); e(OP.i32_mul); set(L.t);
-        get(L.t); setR(x.m.reg, 2);
-        if (x.dead) return;
-        mat();
-        get(L.t); get(L.t); k(16); e(OP.i32_shl); k(16); e(OP.i32_shr_s); e(OP.i32_ne); set(L.tb);
-        get(L.fl); k(~(CF | OF)); e(OP.i32_and); k(CF | OF); k(0); get(L.tb); e(OP.select); e(OP.i32_or); set(L.fl);
+      case 'xchg':
+        readE(m, sz); f.set(L.ta);
+        getR(m.reg, sz); f.set(L.tb);
+        writeE(m, sz, L.tb);
+        f.get(L.ta); setR(m.reg, sz);
+        if (x.st) smcExit(x);
+        return;
+      case 'xadd':
+        readE(m, sz); f.set(L.ta);
+        getR(m.reg, sz); f.set(L.tb);
+        aluOp(0, sz, x.dead);
+        f.get(L.ta); setR(m.reg, sz);
+        writeE(m, sz, L.t);
+        if (x.st) smcExit(x);
+        return;
+      case 'cmpxchg':
+        readE(m, sz); f.set(L.tb);
+        getR(0, sz); f.set(L.ta);
+        aluOp(7, sz, x.dead);
+        f.get(L.ta).get(L.tb).e(OP.i32_eq);
+        f.If(() => { getR(m.reg, sz); f.set(L.t); writeE(m, sz, L.t); }, () => { writeE(m, sz, L.tb); f.get(L.tb); setR(0, sz); });
+        if (x.st) smcExit(x);
+        return;
+      case 'push':
+        if (x.src === 'reg') getR(x.n, sz); else if (x.src === 'sreg') getSeg(x.n); else if (x.src === 'imm') f.k(x.imm); else readE(m, sz);
+        f.set(L.t);
+        push(sz, L.t);
+        smcExit(x);
+        return;
+      case 'pop':
+        pop(sz);
+        if (x.dst === 'reg') { f.get(L.tv); setR(x.n, sz); return; }
+        if (x.dst === 'sreg') { setSeg(x.n, L.tv); return; }
+        if (m.mod === 3) { f.get(L.tv); setR(m.rm, sz); return; }
+        ea(m); store(sz, m.seg, L.tv); smcExit(x);
+        return;
+      case 'pusha': {
+        const s = x.osz;
+        f.get(L.r(4)).set(L.ta);
+        for (let i = 0; i < 8; i++) { if (i === 4) f.get(L.ta); else getR(i, 4); f.set(L.t); push(s, L.t); }
+        smcExit(x);
         return;
       }
-      case 'push': push16(() => getR(x.r, 2), x, next); return;
-      case 'pop': pop16(); setR(x.r, 2); return;
-      case 'lods': case 'stos': {
-        const si = x.op === 'lods' ? 6 : 7;
-        if (x.op === 'lods') { at(x.seg, () => getR(6, 2)); load(x.sz, x.seg); setR(0, x.sz); }
-        else { at(0, () => getR(7, 2)); getR(0, x.sz); set(L.ta); store(x.sz, 0, L.ta, x, () => { // (DI moves before the exit)
-          getR(7, 2); k(-x.sz); k(x.sz); get(L.fl); k(DF); e(OP.i32_and); e(OP.select); e(OP.i32_add); setR(7, 2); k(next); }); }
-        // si/di += DF ? -sz : sz
-        getR(si, 2); k(-x.sz); k(x.sz); get(L.fl); k(DF); e(OP.i32_and); e(OP.select); e(OP.i32_add); setR(si, 2);
+      case 'popa':
+        for (let i = 7; i >= 0; i--) { pop(x.osz); if (i !== 4) { f.get(L.tv); setR(i, x.osz); } }
+        return;
+      case 'pushf':
+        mat(); f.get(L.fl); and(x.osz === 2 ? 0xffff : 0x00fcffff); f.set(L.t);
+        push(x.osz, L.t);
+        smcExit(x);
+        return;
+      case 'sahf': mat(); f.get(L.fl).k(~0xd5).e(OP.i32_and); getR(4, 1); f.k(0xd5).e(OP.i32_and, OP.i32_or).k(2).e(OP.i32_or).set(L.fl); return;
+      case 'lahf': mat(); f.get(L.fl).k(0xd5).e(OP.i32_and).k(2).e(OP.i32_or); setR(4, 1); return;
+      case 'clc': mat(); f.get(L.fl).k(~CF).e(OP.i32_and).set(L.fl); return;
+      case 'stc': mat(); f.get(L.fl).k(CF).e(OP.i32_or).set(L.fl); return;
+      case 'cmc': mat(); f.get(L.fl).k(CF).e(OP.i32_xor).set(L.fl); return;
+      case 'cld': f.get(L.fl).k(~DF).e(OP.i32_and).set(L.fl); return;
+      case 'std': f.get(L.fl).k(DF).e(OP.i32_or).set(L.fl); return;
+      case 'cli': f.get(L.fl).k(~IF).e(OP.i32_and).set(L.fl); return;
+      case 'salc': mat(); f.k(0xff).k(0).get(L.fl).k(CF).e(OP.i32_and, OP.select); setR(0, 1); return;
+      case 'cbw': if (x.osz === 2) { getR(0, 1); sx(1); setR(0, 2); } else { getR(0, 2); sx(2); f.set(L.r(0)); } return;
+      case 'cwd':
+        if (x.osz === 2) { f.k(0xffff).k(0); getR(0, 2); f.k(0x8000).e(OP.i32_and, OP.select); setR(2, 2); }
+        else f.get(L.r(0)).k(31).e(OP.i32_shr_s).set(L.r(2));
+        return;
+      case 'xlat':
+        at(x.seg, () => { idx(3, x.a32); getR(0, 1); f.e(OP.i32_add); }); load(1, x.seg); setR(0, 1);
+        return;
+      case 'setcc':
+        cond(x.cc); f.set(L.t);
+        if (m.mod === 3) { f.get(L.t); setR(m.rm, 1); return; }
+        ea(m); store(1, m.seg, L.t); smcExit(x);
+        return;
+      case 'cmov':
+        readE(m, x.osz); f.set(L.t);
+        cond(x.cc); f.If(() => { f.get(L.t); setR(m.reg, x.osz); });
+        return;
+      case 'bswap':
+        if (x.osz === 2) { f.k(0); setR(x.n, 2); return; }
+        f.get(L.r(x.n)).k(24).e(OP.i32_shl).get(L.r(x.n)).k(0xff00).e(OP.i32_and).k(8).e(OP.i32_shl, OP.i32_or);
+        f.get(L.r(x.n)).k(8).e(OP.i32_shr_u).k(0xff00).e(OP.i32_and, OP.i32_or).get(L.r(x.n)).k(24).e(OP.i32_shr_u, OP.i32_or).set(L.r(x.n));
+        return;
+      case 'bt': {
+        const s = x.osz, nb = s * 8, lg = s === 2 ? 4 : 5;
+        if (m.mod === 3) {
+          if (x.bit === 'reg') getR(m.reg, s); else f.k(x.bit);
+          f.k(nb - 1).e(OP.i32_and).set(L.tb);
+          getR(m.rm, s); f.set(L.ta);
+        } else {
+          if (x.bit === 'reg') {
+            getR(m.reg, s); if (s === 2) sx(2); f.set(L.tb);
+            at(m.seg, () => { offset(m); f.get(L.tb).k(lg).e(OP.i32_shr_s).k(s === 2 ? 1 : 2).e(OP.i32_shl, OP.i32_add); });
+            f.get(L.tb).k(nb - 1).e(OP.i32_and).set(L.tb);
+          } else { f.k(x.bit & (nb - 1)).set(L.tb); ea(m); }
+          load(s, m.seg); f.set(L.ta);
+        }
+        if (!x.dead) { mat(); f.get(L.fl).k(~CF).e(OP.i32_and).get(L.ta).get(L.tb).e(OP.i32_shr_u).k(1).e(OP.i32_and, OP.i32_or).set(L.fl); }
+        if (x.kind === 0) return;
+        f.get(L.ta).k(1).get(L.tb).e(OP.i32_shl);
+        if (x.kind === 1) f.e(OP.i32_or); else if (x.kind === 2) f.k(-1).e(OP.i32_xor, OP.i32_and); else f.e(OP.i32_xor);
+        f.set(L.t);
+        writeE(m, s, L.t);
+        if (x.st) smcExit(x);
         return;
       }
-      case 'jcc': cond(x.cc); If(() => goTo(x.target)); goTo(next); return;
+      case 'bsf': case 'bsr': {
+        readE(m, x.osz); f.set(L.t);
+        f.get(L.t).e(OP.i32_eqz);
+        f.If(() => { if (!x.dead) { mat(); f.get(L.fl).k(ZF).e(OP.i32_or).set(L.fl); } }, () => {
+          if (!x.dead) { mat(); f.get(L.fl).k(~ZF).e(OP.i32_and).set(L.fl); }
+          if (x.op === 'bsf') f.get(L.t).e(OP.i32_ctz); else f.k(31).get(L.t).e(OP.i32_clz, OP.i32_sub);
+          setR(m.reg, x.osz);
+        });
+        return;
+      }
+      case 'lxs':
+        ea(m); f.get(L.off).set(L.eo);
+        load(x.osz, m.seg); f.set(L.t);
+        at(m.seg, () => f.get(L.eo).k(x.osz).e(OP.i32_add)); load(2, m.seg); f.set(L.tv);
+        f.get(L.t); setR(m.reg, x.osz);
+        setSeg(x.sreg, L.tv);
+        return;
+      case 'str': return strOp(x);
+      case 'in':
+        if (x.port === 'dx') getR(2, 2); else f.k(x.port);
+        f.k(sz); done(x); f.call(F_IN); setR(0, sz);
+        stopCheck(x);
+        return;
+      case 'out':
+        if (x.port === 'dx') getR(2, 2); else f.k(x.port);
+        f.k(sz); getR(0, sz); done(x); f.call(F_OUT);
+        stopCheck(x);
+        return;
+      case 'jcc': cond(x.cc); f.If(() => goTo(x.target)); goTo(next); return;
       case 'jmp': goTo(x.target); return;
       case 'loop':
-        getR(1, 2); k(1); e(OP.i32_sub); setR(1, 2);
-        getR(1, 2); If(() => goTo(x.target)); goTo(next); return;
-      case 'call': push16(() => k(next), x, x.target); goTo(x.target); return;
-      case 'ret': pop16(); set(L.t); indirect(reg.returnSites); return;
-      case 'jmpi': readE(x.m, 2); set(L.t); indirect([...reg.index.keys()]); return;
+        if (x.kind === 3) { idx(1, x.a32); f.e(OP.i32_eqz); }
+        else {
+          if (x.a32) f.get(L.r(1)).k(1).e(OP.i32_sub).set(L.r(1)); else { f.get(L.r(1)).k(1).e(OP.i32_sub); setR(1, 2); }
+          idx(1, x.a32); f.k(0).e(OP.i32_ne);
+          if (x.kind < 2) { mat(); f.get(L.fl).k(ZF).e(OP.i32_and); if (x.kind === 0) f.e(OP.i32_eqz); else f.k(0).e(OP.i32_ne); f.e(OP.i32_and); }
+        }
+        f.If(() => goTo(x.target)); goTo(next);
+        return;
+      case 'call':
+        f.k(next).set(L.t); push(x.osz, L.t);
+        smcExit(x, () => f.k(x.target));
+        goTo(x.target);
+        return;
+      case 'calli':
+        readE(m, x.osz); and(0xffff); f.set(L.ta);
+        f.k(next).set(L.t); push(x.osz, L.t);
+        smcExit(x, () => f.get(L.ta));
+        f.get(L.ta).set(L.t);
+        indirect([...reg.index.keys()]);
+        return;
+      case 'jmpi': readE(m, x.osz); and(0xffff); f.set(L.t); indirect([...reg.index.keys()]); return;
+      case 'ret':
+        pop(x.osz); f.get(L.tv); and(0xffff); f.set(L.t);
+        if (x.n) addSp(x.n);
+        indirect(reg.returnSites);
+        return;
+      case 'far': case 'fari': case 'retf': {
+        const s = x.osz;
+        if (x.op === 'far') { f.k(x.s).set(L.tb); f.k(x.off & 0xffff).set(L.ta); }
+        else if (x.op === 'fari') {
+          ea(m); f.get(L.off).set(L.eo);
+          load(s, m.seg); f.k(0xffff).e(OP.i32_and).set(L.ta);
+          at(m.seg, () => f.get(L.eo).k(s).e(OP.i32_add)); load(2, m.seg); f.set(L.tb);
+        } else {
+          pop(s); f.get(L.tv).k(0xffff).e(OP.i32_and).set(L.ta);
+          pop(s); f.get(L.tv).k(0xffff).e(OP.i32_and).set(L.tb);
+          if (x.n) addSp(x.n);
+        }
+        if (x.call) { getSeg(CS); f.set(L.t); push(s, L.t); f.k(next).set(L.t); push(s, L.t); }
+        setSeg(CS, L.tb);
+        f.get(L.hit); f.If(() => { f.k(lay.SMC).get(L.hit).mem(OP.i32_store, 2, 0); f.k(lay.SMCLEN).k(4).mem(OP.i32_store, 2, 0); });
+        f.get(L.ta).set(L.ipx); brExit();
+        return;
+      }
+      case 'enter':
+        f.get(L.r(5)).set(L.t); push(x.osz, L.t);
+        getR(4, 2); setR(5, x.osz);
+        addSp(-x.size);
+        smcExit(x);
+        return;
+      case 'leave':
+        f.get(L.r(4)).k(0xffff0000).e(OP.i32_and).get(L.r(5)).k(0xffff).e(OP.i32_and, OP.i32_or).set(L.r(4));
+        pop(x.osz); f.get(L.tv); setR(5, x.osz);
+        return;
     }
     throw new Error('no codegen for ' + x.op);
   };
 
+  /** string instructions (rep: a loop; its iterations come off the budget) */
+  function strOp(x) {
+    const sz = x.sz, a32 = x.a32, k = x.kind;
+    f.k(-sz).k(sz).get(L.fl).k(DF).e(OP.i32_and, OP.select).set(L.dl);
+    const body = () => {
+      if (k === 'movs') { at(x.seg, () => idx(6, a32)); load(sz, x.seg); f.set(L.t); at(ES, () => idx(7, a32)); store(sz, ES, L.t); adv(6, a32); adv(7, a32); }
+      else if (k === 'stos') { getR(0, sz); f.set(L.t); at(ES, () => idx(7, a32)); store(sz, ES, L.t); adv(7, a32); }
+      else if (k === 'lods') { at(x.seg, () => idx(6, a32)); load(sz, x.seg); setR(0, sz); adv(6, a32); }
+      else {
+        if (k === 'cmps') { at(x.seg, () => idx(6, a32)); load(sz, x.seg); f.set(L.ta); at(ES, () => idx(7, a32)); load(sz, ES); f.set(L.tb); adv(6, a32); }
+        else { at(ES, () => idx(7, a32)); load(sz, ES); f.set(L.tb); getR(0, sz); f.set(L.ta); }
+        adv(7, a32);
+        if (x.dead && !x.rep) return;
+        f.get(L.ta).get(L.tb).e(OP.i32_sub); and(MASK[sz]); f.set(L.fr);
+        f.get(L.ta).set(L.fa).get(L.tb).set(L.fb); lazy(K.SUB, sz);
+      }
+    };
+    if (!x.rep) { body(); if (x.st) smcExit(x); return; }
+    f.k(0).set(L.ex);
+    f.Loop((brk, cont) => {
+      idx(1, a32); f.e(OP.i32_eqz); f.If(brk);
+      body();
+      if (a32) f.get(L.r(1)).k(1).e(OP.i32_sub).set(L.r(1)); else { f.get(L.r(1)).k(1).e(OP.i32_sub); setR(1, 2); }
+      f.get(L.ex).k(1).e(OP.i32_add).set(L.ex);
+      if (k === 'cmps' || k === 'scas') { f.get(L.fr); if (x.rep === 1) f.e(OP.i32_eqz); f.e(OP.i32_eqz); f.If(brk); } // repe: stop if not equal; repne: if equal
+      cont();
+    });
+    f.get(L.budget).get(L.ex).e(OP.i32_sub).set(L.budget);
+    if (x.st) smcExit(x);
+  }
+
   // entry: registers into locals
-  for (let n = 0; n < 8; n++) { k(R + 4 * n); e(OP.i32_load); memarg(2, 0); set(L.r(n)); }
-  for (let s = 0; s < 6; s++) { k(S + 2 * s); e(OP.i32_load16_u); memarg(1, 0); k(4); e(OP.i32_shl); set(L.sb(s)); }
-  k(lay.FL); e(OP.i32_load); memarg(2, 0); set(L.fl);
-  get(L.budget); set(L.b0);
-  e(OP.block, T.void, OP.loop, T.void);
-  for (let i = 0; i < N; i++) e(OP.block, T.void);
-  get(L.pc); e(OP.br_table, ...uleb(N), ...Array.from({ length: N }, (_, i) => uleb(i)).flat(), ...uleb(0));
+  for (let n = 0; n < 8; n++) f.k(R + 4 * n).mem(OP.i32_load, 2, 0).set(L.r(n));
+  for (let s = 0; s < 6; s++) f.k(S + 2 * s).mem(OP.i32_load16_u, 1, 0).k(4).e(OP.i32_shl).set(L.sb(s));
+  f.k(lay.FL).mem(OP.i32_load, 2, 0).set(L.fl);
+  f.get(L.budget).set(L.b0);
+  f.e(OP.block, T.void, OP.loop, T.void);
+  for (let i = 0; i < N; i++) f.e(OP.block, T.void);
+  f.get(L.pc).e(OP.br_table, ...uleb(N), ...Array.from({ length: N }, (_, i) => uleb(i)).flat(), ...uleb(0));
   for (blockNo = 0; blockNo < N; blockNo++) {
-    e(OP.end); // the block whose end leads here
+    f.e(OP.end); // the block whose end leads here
     const bb = reg.blocks[blockNo];
     // budget: leave before the block if it doesn't fit
-    if (bb.count) { get(L.budget); k(bb.count); e(OP.i32_lt_s); If(() => exitTo(bb.addr)); get(L.budget); k(bb.count); e(OP.i32_sub); set(L.budget); }
+    if (bb.count) { f.get(L.budget).k(bb.count).e(OP.i32_lt_s); f.If(() => exitTo(bb.addr)); f.get(L.budget).k(bb.count).e(OP.i32_sub).set(L.budget); }
     for (const x of bb.list) gen(x);
   }
-  e(OP.end, OP.end); // loop, exit block
+  f.e(OP.end, OP.end); // loop, exit block
   // write back
-  for (let n = 0; n < 8; n++) { k(R + 4 * n); get(L.r(n)); e(OP.i32_store); memarg(2, 0); }
-  k(lay.IP); get(L.ipx); e(OP.i32_store); memarg(2, 0);
-  mat(); k(lay.FL); get(L.fl); e(OP.i32_store); memarg(2, 0);
-  get(L.b0); get(L.budget); e(OP.i32_sub);
+  for (let n = 0; n < 8; n++) f.k(R + 4 * n).get(L.r(n)).mem(OP.i32_store, 2, 0);
+  f.k(lay.IP).get(L.ipx).mem(OP.i32_store, 2, 0);
+  mat(); f.k(lay.FL).get(L.fl).mem(OP.i32_store, 2, 0);
+  f.get(L.b0).get(L.budget).e(OP.i32_sub);
 
+  const i32 = T.i32;
   return module({
-    types: [[[T.i32], [T.i32]], [[T.i32, T.i32, T.i32, T.i32, T.i32], [T.i32]], [[T.i32, T.i32], [T.i32]], [[T.i32, T.i32, T.i32], [T.i32]]],
+    types: [[[i32, i32], [i32]], [[i32, i32, i32, i32, i32], [i32]], [[i32, i32], [i32]], [[i32, i32, i32], [i32]], [[i32, i32, i32, i32], []], [[i32, i32, i32, i32, i32, i32], [i32]]],
+    funcImports: [['env', 'io_in', 3], ['env', 'io_out', 4]],
+    globals: [[i32, 0]],
     funcs: [
-      { type: 0, locals: [[NLOCALS, T.i32]], body: c },
-      { type: 1, locals: [[3, T.i32]], body: matBody() },
+      { type: 0, locals: [[32, i32], [2, T.i64]], body: f.c },
+      { type: 1, locals: [[3, i32]], body: matBody() },
       { type: 2, locals: [], body: ld16Body(M) },
-      { type: 3, locals: [[3, T.i32]], body: st16Body(M, CM) },
+      { type: 3, locals: [[3, i32]], body: st16Body(M, CM) },
+      { type: 2, locals: [], body: ld32Body() },
+      { type: 3, locals: [[1, i32]], body: st32Body() },
+      { type: 1, locals: [[10, i32]], body: shiftBody() },
+      { type: 5, locals: [[6, i32], [1, T.i64]], body: shdBody() },
     ],
-    exports: [['run', 0]],
+    exports: [['run', F_RUN]],
+  });
+}
+
+/* ---------------------------------------------------------------- helpers (one copy in each module) */
+
+/** SZP of `r` (masked) into flags `f`: emits f | ZF | SF | PF (local indices given) */
+function szp(g, r, sign, fl) {
+  g.get(r).e(OP.i32_eqz); g.If(() => g.get(fl).k(ZF).e(OP.i32_or).set(fl));
+  g.get(r).get(sign).e(OP.i32_and); g.If(() => g.get(fl).k(SF).e(OP.i32_or).set(fl));
+  g.get(r).k(0xff).e(OP.i32_and, OP.i32_popcnt).k(1).e(OP.i32_and, OP.i32_eqz); g.If(() => g.get(fl).k(PF).e(OP.i32_or).set(fl));
+}
+/** mask and sign of size code `sc` (local) into locals mask, sign */
+function sizes(g, sc, mask, sign) {
+  g.get(sc).k(1).e(OP.i32_eq);
+  g.If(() => { g.k(0xff).set(mask).k(0x80).set(sign); }, () => {
+    g.get(sc).k(2).e(OP.i32_eq);
+    g.If(() => { g.k(0xffff).set(mask).k(0x8000).set(sign); }, () => { g.k(-1).set(mask).k(0x80000000).set(sign); });
   });
 }
 
 /** ld16(base, off): the word at base + off whose second byte wraps (offset FFFFh -> 0, linear FFFFFh -> 0). */
 function ld16Body(M) {
-  const c = [], e = (...xs) => { for (const x of xs) c.push(x); }, k = (v) => e(OP.i32_const, ...sleb(v | 0));
-  const lin = (offExpr) => { e(OP.local_get, 0); offExpr(); e(OP.i32_add); k(0xfffff); e(OP.i32_and); };
-  lin(() => e(OP.local_get, 1)); e(OP.i32_load8_u, 0, ...uleb(M));
-  lin(() => { e(OP.local_get, 1); k(1); e(OP.i32_add); k(0xffff); e(OP.i32_and); }); e(OP.i32_load8_u, 0, ...uleb(M)); k(8); e(OP.i32_shl);
-  e(OP.i32_or);
-  return c;
+  const g = new Fn();
+  const lin = (offExpr) => { g.get(0); offExpr(); g.e(OP.i32_add).k(0xfffff).e(OP.i32_and); };
+  lin(() => g.get(1)); g.mem(OP.i32_load8_u, 0, M);
+  lin(() => g.get(1).k(1).e(OP.i32_add).k(0xffff).e(OP.i32_and)); g.mem(OP.i32_load8_u, 0, M).k(8).e(OP.i32_shl);
+  g.e(OP.i32_or);
+  return g.c;
 }
 
 /** st16(base, off, v): stores like ld16 reads; returns the address + 1 of a byte that holds compiled code, else 0. */
 function st16Body(M, CM) {
   // params 0 base 1 off 2 v; locals 3 a0 4 a1 5 hit
-  const c = [], e = (...xs) => { for (const x of xs) c.push(x); }, k = (v) => e(OP.i32_const, ...sleb(v | 0));
-  e(OP.local_get, 0, OP.local_get, 1, OP.i32_add); k(0xfffff); e(OP.i32_and, OP.local_set, 3);
-  e(OP.local_get, 0, OP.local_get, 1); k(1); e(OP.i32_add); k(0xffff); e(OP.i32_and, OP.i32_add); k(0xfffff); e(OP.i32_and, OP.local_set, 4);
-  e(OP.local_get, 3, OP.local_get, 2, OP.i32_store8, 0, ...uleb(M));
-  e(OP.local_get, 4, OP.local_get, 2); k(8); e(OP.i32_shr_u, OP.i32_store8, 0, ...uleb(M));
+  const g = new Fn();
+  g.get(0).get(1).e(OP.i32_add).k(0xfffff).e(OP.i32_and).set(3);
+  g.get(0).get(1).k(1).e(OP.i32_add).k(0xffff).e(OP.i32_and, OP.i32_add).k(0xfffff).e(OP.i32_and).set(4);
+  g.get(3).get(2).mem(OP.i32_store8, 0, M);
+  g.get(4).get(2).k(8).e(OP.i32_shr_u).mem(OP.i32_store8, 0, M);
   const check = (l) => {
-    e(OP.local_get, l); k(3); e(OP.i32_shr_u, OP.i32_load8_u, 0, ...uleb(CM), OP.local_get, l); k(7); e(OP.i32_and, OP.i32_shr_u); k(1); e(OP.i32_and);
-    e(OP.if, T.void, OP.local_get, l); k(1); e(OP.i32_add, OP.local_set, 5, OP.end);
+    g.get(l).k(3).e(OP.i32_shr_u).mem(OP.i32_load8_u, 0, CM).get(l).k(7).e(OP.i32_and, OP.i32_shr_u).k(1).e(OP.i32_and);
+    g.If(() => g.get(l).k(1).e(OP.i32_add).set(5));
   };
   check(4); check(3);
-  e(OP.local_get, 5);
-  return c;
+  g.get(5);
+  return g.c;
 }
 
-/** mat(kind, res, a, b, fl) -> the flags (see K). */
+/** ld32(base, off): two words (each wrapping like ld16; the second at off + 2 inside the segment). */
+function ld32Body() {
+  const g = new Fn();
+  g.get(0).get(1).call(F_LD16);
+  g.get(0).get(1).k(2).e(OP.i32_add).k(0xffff).e(OP.i32_and).call(F_LD16).k(16).e(OP.i32_shl, OP.i32_or);
+  return g.c;
+}
+
+/** st32(base, off, v): two words like ld32; returns a hit like st16. */
+function st32Body() {
+  // params 0 base 1 off 2 v; local 3 hit
+  const g = new Fn();
+  g.get(0).get(1).get(2).call(F_ST16).set(3);
+  g.get(3); // select(a, b, c) = c ? a : b: the first word's hit if there was one, else the second's
+  g.get(0).get(1).k(2).e(OP.i32_add).k(0xffff).e(OP.i32_and).get(2).k(16).e(OP.i32_shr_u).call(F_ST16);
+  g.get(3).e(OP.select);
+  return g.c;
+}
+
+/** mat(fk, r, a, b, fl) -> the flags (see K). */
 function matBody() {
-  const c = [];
-  const e = (...xs) => { for (const x of xs) c.push(x); };
-  const get = (l) => e(OP.local_get, l), set = (l) => e(OP.local_set, l), k = (v) => e(OP.i32_const, ...sleb(v | 0));
-  // params 0 k 1 r 2 a 3 b 4 fl; locals 5 f 6 mask 7 sign
-  get(0); e(OP.i32_eqz); e(OP.if, T.void); get(4); e(OP.return); e(OP.end);
-  get(0); k(1); e(OP.i32_and); e(OP.if, T.void); k(0xff); set(6); k(0x80); set(7); e(OP.else); k(0xffff); set(6); k(0x8000); set(7); e(OP.end);
-  get(1); get(6); e(OP.i32_and); set(1);
-  get(4); k(~ARITH); e(OP.i32_and); set(5);
+  // params 0 fk 1 r 2 a 3 b 4 fl; locals 5 f 6 mask 7 sign
+  const g = new Fn();
+  g.get(0).e(OP.i32_eqz); g.If(() => g.get(4).e(OP.return));
+  g.get(0).k(3).e(OP.i32_and).set(6); sizes(g, 6, 6, 7);
+  g.get(1).get(6).e(OP.i32_and).set(1);
+  g.get(4).k(~ARITH).e(OP.i32_and).set(5);
+  g.get(0).k(2).e(OP.i32_shr_u).set(0); // the kind
+  const orIf = (flag) => g.If(() => g.get(5).k(flag).e(OP.i32_or).set(5));
+  const is = (v) => g.get(0).k(v).e(OP.i32_eq);
   // INC/DEC keep CF
-  get(0); k(7); e(OP.i32_ge_u); e(OP.if, T.void); get(5); get(4); k(CF); e(OP.i32_and); e(OP.i32_or); set(5); e(OP.end);
-  const orIf = (flag) => { e(OP.if, T.void); get(5); k(flag); e(OP.i32_or); set(5); e(OP.end); };
-  get(1); e(OP.i32_eqz); orIf(ZF);
-  get(1); get(7); e(OP.i32_and); orIf(SF);
-  get(1); k(0xff); e(OP.i32_and); e(OP.i32_popcnt); k(1); e(OP.i32_and); e(OP.i32_eqz); orIf(PF);
-  // kind base: 1 ADD 2 SUB 3 LOG 4 INC 5 DEC
-  const kb = (v) => { get(0); k(1); e(OP.i32_add); k(1); e(OP.i32_shr_u); k(v); e(OP.i32_eq); };
-  const af = () => { get(2); get(3); e(OP.i32_xor); get(1); e(OP.i32_xor); k(0x10); e(OP.i32_and); orIf(AF); };
-  kb(1); e(OP.if, T.void);
-  get(1); get(2); get(6); e(OP.i32_and); e(OP.i32_lt_u); orIf(CF);
-  get(2); get(1); e(OP.i32_xor); get(3); get(1); e(OP.i32_xor); e(OP.i32_and); get(7); e(OP.i32_and); orIf(OF);
-  af();
-  e(OP.end);
-  kb(2); e(OP.if, T.void);
-  get(2); get(3); e(OP.i32_lt_u); orIf(CF);
-  get(2); get(3); e(OP.i32_xor); get(2); get(1); e(OP.i32_xor); e(OP.i32_and); get(7); e(OP.i32_and); orIf(OF);
-  af();
-  e(OP.end);
-  kb(4); e(OP.if, T.void); get(1); get(7); e(OP.i32_eq); orIf(OF); get(2); k(1); e(OP.i32_xor); get(1); e(OP.i32_xor); k(0x10); e(OP.i32_and); orIf(AF); e(OP.end);
-  kb(5); e(OP.if, T.void); get(2); get(7); e(OP.i32_eq); orIf(OF); get(2); k(1); e(OP.i32_xor); get(1); e(OP.i32_xor); k(0x10); e(OP.i32_and); orIf(AF); e(OP.end);
-  get(5);
-  return c;
+  g.get(0).k(K.INC).e(OP.i32_eq).get(0).k(K.DEC).e(OP.i32_eq, OP.i32_or); g.If(() => g.get(5).get(4).k(CF).e(OP.i32_and, OP.i32_or).set(5));
+  szp(g, 1, 7, 5);
+  const af = () => { g.get(2).get(3).e(OP.i32_xor).get(1).e(OP.i32_xor).k(0x10).e(OP.i32_and); orIf(AF); };
+  const addOf = () => { g.get(2).get(1).e(OP.i32_xor).get(3).get(1).e(OP.i32_xor, OP.i32_and).get(7).e(OP.i32_and); orIf(OF); };
+  const subOf = () => { g.get(2).get(3).e(OP.i32_xor).get(2).get(1).e(OP.i32_xor, OP.i32_and).get(7).e(OP.i32_and); orIf(OF); };
+  is(K.ADD); g.If(() => { g.get(1).get(2).get(6).e(OP.i32_and, OP.i32_lt_u); orIf(CF); addOf(); af(); });
+  is(K.ADC1); g.If(() => { g.get(1).get(2).get(6).e(OP.i32_and, OP.i32_le_u); orIf(CF); addOf(); af(); });
+  is(K.SUB); g.If(() => { g.get(2).get(3).e(OP.i32_lt_u); orIf(CF); subOf(); af(); });
+  is(K.SBB1); g.If(() => { g.get(2).get(3).e(OP.i32_le_u); orIf(CF); subOf(); af(); });
+  is(K.INC); g.If(() => { g.get(1).get(7).e(OP.i32_eq); orIf(OF); g.get(2).k(1).e(OP.i32_xor).get(1).e(OP.i32_xor).k(0x10).e(OP.i32_and); orIf(AF); });
+  is(K.DEC); g.If(() => { g.get(2).get(7).e(OP.i32_eq); orIf(OF); g.get(2).k(1).e(OP.i32_xor).get(1).e(OP.i32_xor).k(0x10).e(OP.i32_and); orIf(AF); });
+  g.get(5);
+  return g.c;
+}
+
+/**
+ * shift(op, v, cnt, sc, fl) -> the result; the flags into G_FL. Exactly CPU::shift(): rol ror rcl rcr shl shr shl sar.
+ */
+function shiftBody() {
+  // params 0 op 1 v 2 cnt 3 sc 4 fl; locals 5 bits 6 mask 7 sign 8 res 9 cf 10 of 11 f 12 c 13 i 14 n
+  const g = new Fn();
+  g.get(2).k(31).e(OP.i32_and).set(2);
+  g.get(2).e(OP.i32_eqz); g.If(() => { g.get(4).e(OP.global_set, G_FL).get(1).e(OP.return); });
+  sizes(g, 3, 6, 7);
+  g.get(3).k(1).e(OP.i32_eq); g.If(() => g.k(8).set(5), () => { g.get(3).k(2).e(OP.i32_eq); g.If(() => g.k(16).set(5), () => g.k(32).set(5)); });
+  g.get(4).set(11);
+  const cfof = () => g.get(11).k(~(CF | OF)).e(OP.i32_and).get(9).e(OP.i32_or).get(10).k(11).e(OP.i32_shl, OP.i32_or).set(11);
+  const top = (l) => g.get(l).get(5).k(1).e(OP.i32_sub, OP.i32_shr_u).k(1).e(OP.i32_and); // bit bits-1 of local l
+  const is = (v) => g.get(0).k(v).e(OP.i32_eq);
+  // rol
+  is(0); g.If(() => {
+    g.get(2).get(5).e(OP.i32_rem_u).set(12);
+    g.get(12); g.If(() => { g.get(1).get(12).e(OP.i32_shl).get(1).get(5).get(12).e(OP.i32_sub, OP.i32_shr_u, OP.i32_or).get(6).e(OP.i32_and).set(8); }, () => g.get(1).set(8));
+    g.get(8).k(1).e(OP.i32_and).set(9); top(8); g.get(9).e(OP.i32_xor).set(10); cfof();
+  });
+  // ror
+  is(1); g.If(() => {
+    g.get(2).get(5).e(OP.i32_rem_u).set(12);
+    g.get(12); g.If(() => { g.get(1).get(12).e(OP.i32_shr_u).get(1).get(5).get(12).e(OP.i32_sub, OP.i32_shl, OP.i32_or).get(6).e(OP.i32_and).set(8); }, () => g.get(1).set(8));
+    top(8).set(9);
+    g.get(8).get(5).k(1).e(OP.i32_sub, OP.i32_shr_u).get(8).get(5).k(2).e(OP.i32_sub, OP.i32_shr_u, OP.i32_xor).k(1).e(OP.i32_and).set(10);
+    cfof();
+  });
+  // rcl, rcr: bit by bit
+  const rc = (left) => {
+    g.get(1).set(8); g.get(11).k(CF).e(OP.i32_and).set(9);
+    if (!left) { top(8); g.get(9).e(OP.i32_xor).set(10); }
+    g.get(2).get(5).k(1).e(OP.i32_add, OP.i32_rem_u).set(13);
+    g.Loop((brk, cont) => {
+      g.get(13).e(OP.i32_eqz); g.If(brk);
+      if (left) { top(8).set(14); g.get(8).k(1).e(OP.i32_shl).get(9).e(OP.i32_or).get(6).e(OP.i32_and).set(8); }
+      else { g.get(8).k(1).e(OP.i32_and).set(14); g.get(8).k(1).e(OP.i32_shr_u).get(9).get(5).k(1).e(OP.i32_sub, OP.i32_shl, OP.i32_or).set(8); }
+      g.get(14).set(9);
+      g.get(13).k(1).e(OP.i32_sub).set(13);
+      cont();
+    });
+    if (left) { top(8); g.get(9).e(OP.i32_xor).set(10); }
+    cfof();
+  };
+  is(2); g.If(() => rc(true));
+  is(3); g.If(() => rc(false));
+  // shl (4, 6), shr, sar
+  g.get(0).k(4).e(OP.i32_ge_u); g.If(() => {
+    is(5); g.If(() => {
+      g.get(2).get(5).e(OP.i32_le_u); g.If(() => g.get(1).get(2).k(1).e(OP.i32_sub, OP.i32_shr_u).k(1).e(OP.i32_and).set(9), () => g.k(0).set(9));
+      g.get(2).get(5).e(OP.i32_ge_u); g.If(() => g.k(0).set(8), () => g.get(1).get(2).e(OP.i32_shr_u).set(8));
+      g.get(1).get(7).e(OP.i32_and).k(0).e(OP.i32_ne).set(10);
+    }, () => {
+      is(7); g.If(() => {
+        // sv = the value sign-extended to 32 bits
+        g.get(1).k(32).get(5).e(OP.i32_sub, OP.i32_shl).k(32).get(5).e(OP.i32_sub, OP.i32_shr_s).set(14);
+        g.get(2).get(5).e(OP.i32_ge_u);
+        g.If(() => { g.get(14).k(31).e(OP.i32_shr_s).get(6).e(OP.i32_and).set(8); g.get(14).k(31).e(OP.i32_shr_u).set(9); },
+          () => { g.get(14).get(2).e(OP.i32_shr_s).get(6).e(OP.i32_and).set(8); g.get(14).get(2).k(1).e(OP.i32_sub, OP.i32_shr_s).k(1).e(OP.i32_and).set(9); });
+        g.k(0).set(10);
+      }, () => { // shl
+        g.get(2).get(5).e(OP.i32_le_u); g.If(() => g.get(1).get(5).get(2).e(OP.i32_sub, OP.i32_shr_u).k(1).e(OP.i32_and).set(9), () => g.k(0).set(9));
+        g.get(2).get(5).e(OP.i32_ge_u); g.If(() => g.k(0).set(8), () => g.get(1).get(2).e(OP.i32_shl).get(6).e(OP.i32_and).set(8));
+        g.get(8).get(7).e(OP.i32_and).k(0).e(OP.i32_ne).get(9).e(OP.i32_xor).set(10);
+      });
+    });
+    g.get(11).k(~ARITH).e(OP.i32_and).set(11);
+    szp(g, 8, 7, 11);
+    g.get(11).get(9).e(OP.i32_or).get(10).k(11).e(OP.i32_shl, OP.i32_or).set(11);
+  });
+  g.get(11).e(OP.global_set, G_FL);
+  g.get(8);
+  return g.c;
+}
+
+/** shd(left, dst, src, cnt, sc, fl) -> the result of shld/shrd; the flags into G_FL (CPU::exec0f A4/A5/AC/AD). */
+function shdBody() {
+  // params 0 left 1 dst 2 src 3 cnt 4 sc 5 fl; locals 6 bits 7 mask 8 sign 9 res 10 cf 11 f; (i64) 12 wide
+  const g = new Fn();
+  g.get(3).k(31).e(OP.i32_and).set(3);
+  g.get(3).e(OP.i32_eqz); g.If(() => { g.get(5).e(OP.global_set, G_FL).get(1).e(OP.return); });
+  sizes(g, 4, 7, 8);
+  g.get(4).k(2).e(OP.i32_eq); g.If(() => g.k(16).set(6), () => g.k(32).set(6));
+  const ext = (l) => g.get(l).e(OP.i64_extend_i32_u);
+  g.get(0);
+  g.If(() => {
+    ext(1); ext(6); g.e(OP.i64_shl); ext(2); g.e(OP.i64_or).set(12);
+    g.get(12); ext(3); g.e(OP.i64_shl); ext(6); g.e(OP.i64_shr_u, OP.i32_wrap_i64).get(7).e(OP.i32_and).set(9);
+    g.get(3).get(6).e(OP.i32_gt_u);
+    g.If(() => g.k(0).set(10), () => { g.get(12); g.get(6).k(1).e(OP.i32_shl).get(3).e(OP.i32_sub, OP.i64_extend_i32_u, OP.i64_shr_u, OP.i32_wrap_i64).k(1).e(OP.i32_and).set(10); });
+  }, () => {
+    ext(2); ext(6); g.e(OP.i64_shl); ext(1); g.e(OP.i64_or).set(12);
+    g.get(12); ext(3); g.e(OP.i64_shr_u, OP.i32_wrap_i64).get(7).e(OP.i32_and).set(9);
+    g.get(12); g.get(3).k(1).e(OP.i32_sub, OP.i64_extend_i32_u, OP.i64_shr_u, OP.i32_wrap_i64).k(1).e(OP.i32_and).set(10);
+  });
+  g.get(5).k(~ARITH).e(OP.i32_and).set(11);
+  szp(g, 9, 8, 11);
+  g.get(11).get(10).e(OP.i32_or).set(11);
+  g.get(9).get(1).e(OP.i32_xor).get(8).e(OP.i32_and); g.If(() => g.get(11).k(OF).e(OP.i32_or).set(11));
+  g.get(11).e(OP.global_set, G_FL);
+  g.get(9);
+  return g.c;
 }

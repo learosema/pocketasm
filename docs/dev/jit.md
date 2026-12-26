@@ -51,21 +51,49 @@ A hit calls `host_jit_smc(lin, len)`: `jit.js` drops the regions with code in th
 and clears their bits. The cost for the interpreter: one load and test per write; measured against main: no difference
 (±1%, within the noise).
 
-**J1's instruction set** is the spike's: `mov`, `add`/`sub`/`and`/`or`/`xor`/`cmp`/`test`, `inc`/`dec`, `push`/`pop`,
-`shl`/`shr`, `mul`/`imul`, `lea`, `lods`/`stos`, `jcc`, `jmp`, `call`/`ret`, `loop`, `jmp [mem]`, 16-bit only. Anything
-else ends the region; the interpreter runs it.
+**Entering a region in the middle:** every block of a region is also a (secondary) entry into the same function
+(`run(budget, pc)`): compiled code stops before a block that doesn't fit the budget, and goes on from there after the
+event. Secondary entries give way to other hot code in the table; a region's own entry stays.
+
+## The instruction set (J2)
+
+All integer real-mode instructions, with 16- and 32-bit operands and addresses (all prefixes; the `x86.js` decoder
+mirrors `CPU::exec()`): ALU incl. `adc`/`sbb`, `inc`/`dec`/`not`/`neg`, `mul`/`imul` (all forms)/`div`/`idiv`, all shifts
+and rotates (constant `shl`/`shr`/`sar` inline, the rest through a helper that is `CPU::shift()` in wasm), `shld`/`shrd`,
+`bt*`, `bsf`/`bsr`, `setcc`, `cmovcc`, `bswap`, `xadd`, `cmpxchg`, `movzx`/`movsx`, `xchg`, `lea`, `cbw`/`cwd`…, flag
+instructions, `lahf`/`sahf`, `pushf`, `cli`, `xlat`, `salc`, push/pop of everything incl. `pusha`/`popa` and segment
+registers, `mov` to and from segment registers, `lds`/`les`/`lfs`/`lgs`/`lss`, `enter` (level 0)/`leave`, all string
+instructions with and without `rep`, `in`/`out`, near and far `jmp`/`call`/`ret` (direct and indirect), `jcc` (short and
+near), `loop`/`loopz`/`loopnz`/`jcxz`.
+
+- **Divide errors:** the region ends before the `div` (the interpreter raises #DE). Division is done in i64, so wasm
+  never traps.
+- **`rep`** string instructions are loops; they end their block and take their iterations from the budget (the
+  interpreter counts each iteration as an instruction).
+- **`in`/`out`** call the core (`pa_jit_in`/`pa_jit_out`) with the instruction count so far, so the retrace bit and the
+  timer read exactly as in the interpreter. Afterwards the region ends if the run loop is needed (`jitStop`: interrupts
+  may be deliverable, the VGA went planar, plain real mode ended).
+- **A far transfer** (CS changes) ends the region.
+- **Flags and dynamic exits:** an instruction that can end the region (a store, `in`/`out`, `div`) counts as reading
+  all flags, so the liveness pass never drops flag work that would be visible there.
+- **Not compiled** (the region ends there): FPU, MMX/SSE, `int`/`iret`/`hlt`, `popf`/`sti`, `ins`/`outs`, BCD
+  adjustments, `enter` with nesting, system instructions, `rdtsc`, `cpuid`, `cmpxchg8b`, invalid encodings.
 
 ## Testing
 
 `test/jit.test.mjs` runs every program twice, JIT off and on, for the same number of instructions, and compares
 registers, flags, IP, segments, the instruction count and the first megabyte: CPU-bound programs, code that patches
 compiled code (itself, `rep movsb`, a DOS file read), wrapping words, timer interrupts in compiled loops, breakpoints,
-saved states, and the ~13,500 16-bit instruction lines of the assembler tests run in hot loops. A deliberate bug in the
-flags, the word wrap or the write check makes it fail (checked).
+saved states, `in` from the retrace port, far calls between segments, `rep scas`/`cmps` with DF set, 32-bit operands
+and addresses, divide errors into the program's own handler, and the assembler tests' instruction lines (~18,500,
+16- and 32-bit, incl. stack and segment instructions) in hot loops. A deliberate bug in the flags, the word wrap or the
+write check makes it fail (checked in J1).
 
 Real programs, locally (no third-party software in the repo): a Node script that mounts a folder as C:, loads the
 program (`path: 'C:\\NAME.EXE'`, as the app does) and runs two machines side by side; Second Reality with Sound Blaster
-music stays identical to the interpreter over 200 million instructions.
+music stays identical to the interpreter over 400 million instructions (into the demo, `key(code, key)` with the
+DOM key value, or Enter has no ASCII code). FASMLITE assembling FASM.ASM gives FASM.EXE byte for byte with the JIT on
+(it runs in unreal mode, so nothing is compiled there).
 
 ## Speed (J1)
 
@@ -80,15 +108,14 @@ music stays identical to the interpreter over 200 million instructions.
 | blit (rep movsw) | 131 MIPS | 135 MIPS | 1.0× |
 
 The spike reached up to 22×: the core runs `events()` at least every 256 instructions, so compiled loops return to
-the core that often (J4). Second Reality runs only ~4% compiled in J1: it needs `in`/`out`, `rep`, far calls and segment
-loads (J2).
+the core that often, and before each event the interpreter runs the part of the budget that doesn't fit a whole block
+(J4). J2 gives about the same numbers on these benchmarks (blit: `rep movsw` runs compiled now).
+
+**Real programs need J3:** Second Reality's effects run in mode X (unchained, `vgaPlanar`), Keen 4 in planar EGA:
+compiled code doesn't run while the VGA is planar yet, so the demo still runs ~95% interpreted.
 
 ## Next
 
-- **J2:** all integer real-mode instructions with 16- and 32-bit operands and addresses (prefixes, `adc`/`sbb`, all
-  shifts and rotates, `mul`/`div` with the divide-error check first, `rep` string instructions as loops within the
-  budget, `in`/`out` through the core, far `call`/`jmp`/`ret`, segment loads, `pushf`/`popf`, `cli`/`sti`). Rare ones
-  (FPU, MMX/SSE, `int n`, `iret`, `hlt`) end the region.
 - **J3:** VGA planar memory (compiled code calls the core), interrupts (`irqWindow` after `sti`/`popf`/`out`), the
   Settings switch (on by default; wireframe first), Second Reality with Sound Blaster at Max against main.
 - **J4:** the 256-instruction event slice, regions that call each other directly, flag liveness across blocks, compiling

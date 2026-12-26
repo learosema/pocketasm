@@ -8,12 +8,12 @@ export class Jit {
   /** x: the core's exports. */
   constructor(x) {
     this.x = x;
-    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 8);
-    this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7] };
+    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 10);
+    this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9] };
     this.mem = new Uint8Array(x.memory.buffer, this.lay.M, 0x100000);
     this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
     this.table = x.__indirect_function_table;
-    this.imports = { env: { mem: x.memory } };
+    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out } };
     this.free = [];            // table slots to reuse
     this.regions = new Set();  // { cs, ip, slot, lins }
     this.byChunk = new Map();  // 256-byte chunk of linear memory -> the regions with code in it
@@ -39,7 +39,10 @@ export class Jit {
     this.table.set(slot, fn);
     const lins = [];
     for (const [a, len] of reg.code) for (let i = 0; i < len; i++) lins.push((base + ((a + i) & 0xffff)) & 0xfffff);
-    const r = { cs, ip, slot, lins };
+    // the blocks inside the region are secondary entries (compiled code that stopped for an event goes on there)
+    const entries = [];
+    reg.blocks.forEach((bb, k) => { if (k && bb.list[0].op !== 'exit') { entries.push(bb.addr); this.x.pa_jit_add(cs, bb.addr, slot, k); } });
+    const r = { cs, ip, slot, lins, entries };
     this.regions.add(r);
     for (const lin of lins) {
       if (this.refs[lin]++ === 0) this.codeMap[lin >> 3] |= 1 << (lin & 7);
@@ -65,7 +68,8 @@ export class Jit {
 
   drop(r) {
     this.regions.delete(r);
-    this.x.pa_jit_drop(r.cs, r.ip);
+    this.x.pa_jit_drop(r.cs, r.ip, r.slot);
+    for (const a of r.entries) this.x.pa_jit_drop(r.cs, a, r.slot);
     this.table.set(r.slot, null);
     this.free.push(r.slot);
     for (const lin of r.lins) {
