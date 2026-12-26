@@ -241,6 +241,52 @@ got db 0`, { budget: 20000 });
   });
 
   describe('PIT, PIC and BIOS timer', () => {
+    it('delivers a pending IRQ right after a BIOS stub\'s IRET turns interrupts back on', () => {
+      // IRQ 0 waits (cli, polled in the PIC's request register); then a far jump into the INT 15h stub with IF set in
+      // the flags image: the IRQ comes right after the stub's IRET, not at the next event (up to 2048 instructions later)
+      const r = ok(`org 100h
+  cli
+  xor ax, ax
+  mov es, ax
+  mov word [es:8*4], handler
+  mov [es:8*4+2], cs
+wait: in al, 20h
+  test al, 1
+  jz wait
+  pushf
+  pop ax
+  or ax, 200h
+  push ax
+  push cs
+  push back
+  mov ah, 88h
+  mov cx, 1234h
+  jmp 0F000h:0FF15h
+back:
+  xor cx, cx
+@@: inc cx
+  jmp @b
+handler:
+  cmp byte [hit], 0
+  jne .done
+  mov [seen], cx
+  mov byte [hit], 1
+.done:
+  mov al, 20h
+  out 20h, al
+  iret
+hit db 0
+seen dw 0FFFFh
+`);
+      const m = new Machine();
+      m.load(r.bytes, r.org);
+      for (let i = 0; i < 20 && !m.mem[m.loadSeg * 16 + r.org + r.bytes.length - 3]; i++) m.run(20000);
+      const at = m.loadSeg * 16 + r.org + r.bytes.length - 3;
+      assert.equal(m.mem[at], 1, 'the handler ran');
+      const seen = m.mem[at + 1] | (m.mem[at + 2] << 8);
+      assert.ok(seen === 0x1234 || seen < 4, `delivered after ${seen.toString(16)}h loop steps`);
+    });
+
     const SECOND = 20000 * 70; // instructions per virtual second at the default speed
     // hooks INT 8 with a handler that counts into [count] (and sends an EOI unless `eoi` is false)
     const hook8 = (setup, { eoi = true } = {}) => `org 100h

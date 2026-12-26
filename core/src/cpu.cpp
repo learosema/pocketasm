@@ -486,7 +486,7 @@ void CPU::step() {
     if (ip >= BIOS_BASE) {
       // default interrupt handler stub: run the host-side handler, then IRET
       if (!bus->hle(int(ip - BIOS_BASE))) return; // blocked (waiting for input) - retry later
-      iret(2);
+      iret(2); irqWindow = 1; // (the IRET may turn interrupts back on: a waiting IRQ comes next)
     } else {
       // far-call stub (the XMS driver): run the host-side handler, then RETF
       bus->hleFar(int(ip - FAR_BASE));
