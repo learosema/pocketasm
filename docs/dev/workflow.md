@@ -15,14 +15,27 @@ Notes for anyone working on the code, people and coding agents alike. The help f
 
 1. **Read the code first and find the cause.** Write the cause and the plan in the issue; open questions are marked ❓
    and asked before coding. Big items (a new subsystem, a port) are discussed first.
-2. **One branch and one PR per item.** Never push to `main`. Bigger work goes in phases, one PR each.
+2. **One branch and one PR per item, into `develop`.** Never push to `main` directly. Bigger work goes in phases,
+   one PR each.
 3. **A regression test for each bug:** it fails without the fix and passes with it. Check that it really fails.
    Measure before fixing (speed, audio underruns, frames): numbers go in the PR.
-4. **Bump `VERSION` in `sw.js`** in every PR that changes the app (`js/`, the wasm core, `index.html`, `style.css`,
-   `docs/`): the service worker is cache-first, so without it browsers keep the old app. Two open PRs with the same
-   version: the second one is re-bumped after the first is merged.
+4. **No version bumps in PRs.** The deploy writes the version (a TrunkVer) into `sw.js`'s cache name, so every
+   deployed build is an update for installed browsers. `sw.js`'s `VERSION` in the repository stays as it is.
 5. **CI green, then ask before merging.** Merge commits (`gh pr merge --merge`).
-6. **Bug fixes stay apart from design changes.** Fixes found in merged work get their own small PR from `main`.
+6. **Bug fixes stay apart from design changes.** Fixes found in merged work get their own small PR from `develop`.
+
+## Releases
+
+- **`develop`** is the development version: every push is tested (`ci.yml`), built as **PocketASM (DEV)** and
+  deployed to GitHub Pages (`pages.yml`, the domain in `CNAME`).
+- **`main`** is the release: a push (a PR from `develop`) or a manual run of `release.yml` tests, builds and publishes
+  a GitHub release with the site as a .zip, and uploads the site to **pocketasm.app** by FTPS (lftp mirror: all files,
+  then `sw.js`, then old files removed, so browsers never get a new service worker with old files). The FTP secrets
+  (`FTP_HOST`, `FTP_USER`, `FTP_PASSWORD`, `FTP_DIR`) are in the `pocketasm.app` environment, which only `main` can
+  deploy to.
+- **Versions are [TrunkVers](https://trunkver.org)** made from the commit: `20261226193012.0.0-g1152d3f-<run>-<attempt>`
+  (commit time UTC, hash, CI run). `npm run build:site -- --channel dev|release` builds the site into `_site/`
+  locally (`tools/build-site.mjs`); `js/version.js` holds the version for the app (`local` in the repository).
 
 ## Design
 

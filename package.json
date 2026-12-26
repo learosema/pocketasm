@@ -8,7 +8,8 @@
     "check:core": "npm run build:core && git diff --exit-code --stat -- js/core/pocketasm-core.wasm",
     "test": "node --test test/*.test.mjs",
     "test:e2e": "node --test test/e2e/*.test.mjs",
-    "docs:instructions": "node tools/gen-instructions.mjs"
+    "docs:instructions": "node tools/gen-instructions.mjs",
+    "build:site": "node tools/build-site.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.49.1"
