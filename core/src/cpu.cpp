@@ -70,7 +70,7 @@ void CPU::reset() {
 
 void CPU::raise(int vec, int err, const char *msg) const {
   if (exc) return; // the first one counts
-  irqWindow = 1;    // (the machine's run loop leaves its fast path and delivers it: see Machine::run)
+  irqWindow = 2;    // (the machine's run loop leaves its fast path and delivers it: see Machine::run)
   exc = uint8_t(vec + 1); excHasErr = err >= 0; excErr = err >= 0 ? uint32_t(err) : 0;
   Str(excMsg, sizeof excMsg).add(msg);
 }
@@ -192,7 +192,7 @@ void CPU::updateModes() {
   if (!realFast && codeLive) bus->jitFlush(); // (only plain real mode checks writes against compiled code)
   pmCheck = pe() ? 1 : 0;
   const uint8_t pg = pe() && (cr[0] & 0x80000000u) ? 1 : 0;
-  if (pg != pgOn) irqWindow = 1; // (the run loop picks step() or stepPaged() again)
+  if (pg != pgOn) irqWindow = 2; // (the run loop picks step() or stepPaged() again)
   if (pg != pgOn || ((cr[0] ^ lastCr0) & 0x10000)) tlbFlush(); // paging or WP changed
   pgOn = pg; lastCr0 = cr[0];
   csLin = segBase(CS);

@@ -25,7 +25,8 @@ public:
   double icount = 0;
   uint8_t halted = 0, breakHit = 0, hasError = 0;
   uint8_t waiting = 0; // a BIOS/DOS service blocks: 1 = waiting for a key, 2 = timed wait (INT 15h/86h)
-  mutable uint8_t irqWindow = 0; // set when interrupts may have become deliverable (sti, popf, iret, PIC/PIT writes)
+  mutable uint8_t irqWindow = 0; // 1: IF may have changed (sti, popf, iret, end of a shadow): a cheap check will do;
+                                 // 2: a device changed (PIC/PIT/DMA/SB writes), an exception, paging: events() must run
   uint8_t shadow = 0;    // sti: interrupts are recognized only after the next instruction (so `sti; hlt` can't miss one)
   char error[128] = {};
   // x87 FPU (fpu.cpp): the registers by physical number, ST(i) = fst[(TOP + i) & 7]

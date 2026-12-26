@@ -282,6 +282,11 @@ bool Machine::events() {
   return delivered;
 }
 
+/** After sti/popf/iret: could events() deliver something now? (Everything else it does is scheduled by nextEvent.) */
+bool Machine::irqNow() const {
+  return (cpu.fl & IF) && !noIrq && !cpu.shadow && (pic.pending() >= 0 || mouse.pending || scanLen);
+}
+
 /** Can a halted (or waiting) CPU be woken by an interrupt? */
 bool Machine::canWake() const { return (cpu.fl & IF) && ((pic.imr & 3) != 3 || pic.pending() >= 0); }
 
@@ -353,13 +358,13 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
   if (sz == 4) { portOut(p, 2, v & 0xffff); portOut(p + 2, 2, v >> 16); return; }
   v &= 0xff;
   switch (p) {
-    case 0x20: case 0x21: pic.write(p, v); cpu.irqWindow = 1; break;
+    case 0x20: case 0x21: pic.write(p, v); cpu.irqWindow = 2; break;
     case 0xa1: slaveImr = uint8_t(v); break;
     case 0x40: case 0x41: case 0x42: case 0x43: {
       const double now = pitNow();
       pit.write(p, v, now);
       if (pit.changed2) { pit.changed2 = false; speaker.change(now, port61, pit.ch[2]); }
-      if (pit.changed0) cpu.irqWindow = 1; // events() reschedules IRQ 0
+      if (pit.changed0) cpu.irqWindow = 2; // events() reschedules IRQ 0
       break;
     }
     case 0x92: cpu.setA20(v & 2); break;
@@ -378,7 +383,7 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
     }
     case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
     case 0x08: case 0x09: case 0x0a: case 0x0b: case 0x0c: case 0x0d: case 0x0e: case 0x0f:
-      sb.advance(pitNow()); dma.write(p, v); cpu.irqWindow = 1; break;
+      sb.advance(pitNow()); dma.write(p, v); cpu.irqWindow = 2; break;
     case 0x81: case 0x82: case 0x83: case 0x87: dma.ch[Dma::pageChannel(p)].page = uint8_t(v); break;
     case 0x388: case 0x228: opl.writeIndex(uint8_t(v)); break;
     case 0x389: case 0x229: opl.writeData(pitNow(), uint8_t(v)); break;
@@ -928,7 +933,10 @@ int Machine::run(double budget) {
   bool first = skipBreakpointOnce;
   skipBreakpointOnce = 0;
   while (c.icount < limit) {
-    if (c.icount >= nextEvent || c.irqWindow) { c.irqWindow = 0; events(); }
+    if (c.icount >= nextEvent || c.irqWindow) {
+      if (c.irqWindow == 1 && c.icount < nextEvent && !irqNow()) c.irqWindow = 0; // (nothing to deliver: no need for events())
+      else { c.irqWindow = 0; events(); }
+    }
     if (c.halted) {
       if (c.hasError) return R_ERROR;
       if (!canWake()) return R_HALT;
@@ -1014,10 +1022,12 @@ void Machine::jitLoop(double limit) {
         if (e.fn > 0) {
           const double room = (nextEvent < limit ? nextEvent : limit) - c.icount;
           jitIc0 = c.icount;
-          const int32_t n = reinterpret_cast<int32_t (*)(int32_t, int32_t)>(uintptr_t(e.fn))(room > 1e6 ? 1000000 : int32_t(room), int32_t(e.pc));
+          jitIrqReady = (!noIrq && (pic.pending() >= 0 || mouse.pending || scanLen)) ? 1 : 0;
+          const int32_t n = reinterpret_cast<int32_t (*)(int32_t, int32_t, int32_t)>(uintptr_t(e.fn))(room > 1e6 ? 1000000 : int32_t(room), int32_t(e.pc), 0);
           if (n > 0) {
             c.icount += n; jitRuns++; jitInstr += n; jitStop = 0;
             if (__builtin_expect(jitSmcAddr != 0, 0)) { const uint32_t a = jitSmcAddr - 1; jitSmcAddr = 0; host_jit_smc(a, jitSmcLen); }
+            if (c.irqWindow == 1 && !(c.fl & TF) && !irqNow()) c.irqWindow = 0; // (sti/iret/popf with nothing to deliver: go on; the trap flag: run() single-steps)
             if (!(c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited))) return;
             continue;
           }

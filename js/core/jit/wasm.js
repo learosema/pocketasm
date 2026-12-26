@@ -2,7 +2,7 @@
 export const T = { i32: 0x7f, i64: 0x7e, f64: 0x7c, void: 0x40 };
 export const OP = {
   unreachable: 0x00, block: 0x02, loop: 0x03, if: 0x04, else: 0x05, end: 0x0b, br: 0x0c, br_if: 0x0d, br_table: 0x0e, return: 0x0f,
-  call: 0x10, drop: 0x1a, select: 0x1b, local_get: 0x20, local_set: 0x21, local_tee: 0x22,
+  call: 0x10, return_call_indirect: 0x13, drop: 0x1a, select: 0x1b, local_get: 0x20, local_set: 0x21, local_tee: 0x22,
   i32_load: 0x28, i32_load8_s: 0x2c, i32_load8_u: 0x2d, i32_load16_s: 0x2e, i32_load16_u: 0x2f,
   i32_store: 0x36, i32_store8: 0x3a, i32_store16: 0x3b,
   global_get: 0x23, global_set: 0x24,
@@ -32,18 +32,20 @@ class Bytes {
 
 /**
  * module({ types: [[params], [results]], funcImports: [[module, name, type]], globals: [[type, initValue]] (mutable),
- * funcs: [{ type, locals: [[n, t]], body }], exports: [[name, funcIndex]] }): the bytes of a module that also imports
- * one memory as env.mem. Function indices count the imported functions first.
+ * funcs: [{ type, locals: [[n, t]], body }], exports: [[name, funcIndex]], table }): the bytes of a module that also
+ * imports one memory as env.mem (and with `table`, a function table as env.tbl). Function indices count the imported
+ * functions first.
  */
-export function module({ types, funcImports = [], globals = [], funcs, exports }) {
+export function module({ types, funcImports = [], globals = [], funcs, exports, table = false }) {
   const out = new Bytes(1024 + funcs.reduce((a, f) => a + f.body.length + 16, 0));
   const section = (id, fill) => { const s = new Bytes(); fill(s); out.byte(id); out.u(s.n); out.bytes(s.done()); };
   out.bytes([0x00, 0x61, 0x73, 0x6d, 0x01, 0, 0, 0]);
   section(1, (s) => { s.u(types.length); for (const [p, r] of types) { s.byte(0x60); s.u(p.length); s.bytes(p); s.u(r.length); s.bytes(r); } });
   section(2, (s) => {
-    s.u(funcImports.length + 1);
+    s.u(funcImports.length + 1 + (table ? 1 : 0));
     for (const [m, n, t] of funcImports) { s.str(m); s.str(n); s.byte(0x00); s.u(t); }
     s.str('env'); s.str('mem'); s.byte(0x02); s.byte(0x00); s.u(1);
+    if (table) { s.str('env'); s.str('tbl'); s.byte(0x01); s.byte(0x70); s.byte(0x00); s.u(0); } // funcref, min 0
   });
   section(3, (s) => { s.u(funcs.length); for (const f of funcs) s.u(f.type); });
   if (globals.length) section(6, (s) => { s.u(globals.length); for (const [t, v] of globals) { s.byte(t); s.byte(0x01); s.byte(t === T.i64 ? OP.i64_const : OP.i32_const); s.bytes(sleb(v)); s.byte(OP.end); } });

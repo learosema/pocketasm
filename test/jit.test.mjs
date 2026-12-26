@@ -9,6 +9,7 @@ import { assemble } from '../js/asm.js';
 import { Machine } from '../js/core/machine.js';
 import { lines } from './instr_lines.mjs';
 import { decode } from '../js/core/jit/x86.js';
+import { Jit } from '../js/core/jit/jit.js';
 
 const build = (src) => {
   const r = assemble(src, { syntax: 'nasm' });
@@ -667,6 +668,115 @@ own:    push bx
         iret
 acc dw 0`;
       const { stats } = twin(src, { budget: 3e6, ipf: 20000 });
+      assert.ok(stats.ran > 100000, JSON.stringify(stats));
+    });
+
+    it('the trap flag set by iret/popf single-steps through compiled code (a decryptor that traces itself)', () => {
+      // like Second Reality's unpacker: an INT 1 handler changes the key after every instruction of a hot loop
+      const src = `org 100h
+        mov ax, 2501h
+        mov dx, trap
+        int 21h
+        mov di, 200
+heat:   call work             ; (the loop gets hot and compiled)
+        dec di
+        jnz heat
+        pushf
+        pop ax
+        or ax, 100h
+        push ax
+        popf                  ; TF: INT 1 after each instruction
+        call work
+        pushf
+        pop ax
+        and ax, 0feffh
+        push ax
+        popf
+        ${exit}
+trap:   inc ax                ; (the traced code's AX: the key changes every step)
+        inc word [cs:steps]
+        iret
+work:   mov bx, tbl
+        mov ax, 1234h
+        mov cx, 64
+l:      sub [bx], ax
+        add bx, 2
+        dec cx
+        jnz l
+        ret
+steps dw 0
+tbl times 64 dw 0`;
+      const r = build(src);
+      const { b, stats } = twin(r, { budget: 2e6, slice: 1000 });
+      assert.ok(word(b, (b.x.pa_get_load_seg() << 4) + r.symbols.get('steps').v) > 4 * 64, 'traced every instruction');
+      assert.ok(stats.ran > 10000, JSON.stringify(stats));
+    });
+
+    it('chains regions: ret, retf, iret and int go straight on in compiled code (and without tail calls, through the run loop)', () => {
+      const src = `org 100h
+        mov ax, 25fdh
+        mov dx, handler
+        int 21h
+        mov [farptr + 2], cs
+        mov si, 3000
+again:  call near1
+        call far [farptr]
+        int 0fdh
+        sti
+        dec si
+        jnz again
+        ${exit}
+near1:  add [acc], si
+        ret
+far1:   xor word [acc], 5a5ah
+        retf
+handler: inc word [acc]
+        iret
+farptr dw far1, 0
+acc dw 0`;
+      const r = build(src);
+      const chained = twin(r, { budget: 2e6 }).stats;
+      const plain = twin(r, { budget: 2e6, setup: (m) => { m.jit = new Jit(m.x); m.jit.chain = false; } }).stats;
+      assert.ok(chained.ran > 30000 && plain.ran > 30000, JSON.stringify({ chained, plain }));
+      assert.ok(chained.runs * 4 < plain.runs, `calls from the run loop: ${chained.runs} chained, ${plain.runs} without`);
+    });
+
+    it('chained code stops for an interrupt that became deliverable (iret setting IF over a pending timer tick)', () => {
+      const src = `org 100h
+        mov ax, 2508h
+        mov dx, timer
+        int 21h
+        mov ax, 25fdh
+        mov dx, setif
+        int 21h
+        mov si, 4000
+again:  cli
+        mov cx, 40
+busy:   add [acc], cx         ; (with IF off: a timer tick becomes pending meanwhile)
+        loop busy
+        int 0fdh              ; its iret turns IF on: the pending tick comes right after it
+        call near1
+        mov ax, [ticks]
+        add [acc], ax
+        dec si
+        jnz again
+        ${exit}
+near1:  xor word [acc], 1234h
+        ret
+setif:  push bp
+        mov bp, sp
+        or word [bp + 6], 200h
+        pop bp
+        iret
+timer:  inc word [cs:ticks]
+        push ax
+        mov al, 20h
+        out 20h, al
+        pop ax
+        iret
+ticks dw 0
+acc dw 0`;
+      const { stats } = twin(src, { budget: 3e6, ipf: 3000 });
       assert.ok(stats.ran > 100000, JSON.stringify(stats));
     });
 
