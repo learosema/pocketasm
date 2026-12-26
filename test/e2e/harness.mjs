@@ -10,10 +10,11 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 const CANDIDATES = [process.env.CHROMIUM, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium'].filter(Boolean);
-export const chromiumPath = CANDIDATES.find((p) => existsSync(p)) || null;
-
 let playwright = null;
 try { playwright = await import('playwright-core'); } catch { /* optional dev dependency */ }
+// else the Chromium that `npx playwright-core install chromium` downloaded (the dev container does that)
+const bundled = (() => { try { return playwright?.chromium.executablePath(); } catch { return null; } })();
+export const chromiumPath = [...CANDIDATES, bundled].find((p) => p && existsSync(p)) || null;
 
 /** `skip` option for describe(): a reason string when the browser tests can't run, false otherwise. */
 export const skipReason = !playwright ? 'playwright-core is not installed (npm install)'
