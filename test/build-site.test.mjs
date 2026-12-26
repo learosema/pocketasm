@@ -15,7 +15,7 @@ const build = (channel, env = {}) => {
 
 describe('build-site', () => {
   let dev, rel;
-  before(() => { dev = build('dev', { GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2' }); rel = build('release'); });
+  before(() => { dev = build('dev', { GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2' }); rel = build('release', { GITHUB_RUN_ID: '' }); }); // (CI sets GITHUB_RUN_ID itself)
   after(() => rmSync(tmp, { recursive: true, force: true }));
 
   it('names the version as a TrunkVer (commit time, hash, CI run) and writes it into sw.js and js/version.js', () => {
