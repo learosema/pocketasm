@@ -368,6 +368,15 @@ brk:    inc ax
     assert.equal(m.cpu.linIP(), at);
   });
 
+  it('deferred compiling (the app): hot code waits for jitDrain, then runs compiled, with the same results', () => {
+    const r = build(`org 100h\n xor ax, ax\n mov si, 300\nl2: mov cx, 1000\nl: add ax, cx\n xor bx, ax\n loop l\n dec si\n jnz l2\n ${exit}`);
+    const make = (jit) => { const m = new Machine(); m.load(r.bytes, r.org); m.jitEnabled = jit; m.jitDeferred = true; return m; };
+    const a = make(false), b = make(true);
+    for (const m of [a, b]) for (let i = 0; i < 40 && !m.x.pa_get_exited(); i++) { m.run(20000); m.jitDrain(10); }
+    assert.equal(b.jitStats().compiled > 0 && b.jitStats().ran > 100000, true, JSON.stringify(b.jitStats()));
+    assert.deepEqual(state(b), state(a));
+  });
+
   it('a saved state restores without compiled code; the JIT stays on', () => {
     const src = `org 100h\n mov cx, 0\nl: add ax, cx\n loop l\n jmp l`;
     const r = build(src);
@@ -630,6 +639,35 @@ px:     mov ah, al
         ${exit}`;
       const { stats } = twin(src, { budget: 2e6 });
       assert.ok(stats.ran > 10000, JSON.stringify(stats));
+    });
+
+    it('int / iret / popf / sti in compiled code (a polling loop like a demo\'s main loop, with timer interrupts)', () => {
+      const src = `org 100h
+        mov ax, 25fch
+        mov dx, own
+        int 21h
+        mov si, 20000
+poll:   mov ah, 1
+        int 16h               ; the BIOS: a key waiting?
+        jnz done
+        mov bx, 2
+        int 0fch              ; the program's own handler
+        pushf
+        cli
+        add [acc], ax
+        popf
+        sti
+        dec si
+        jnz poll
+done:   ${exit}
+own:    push bx
+        add bx, [cs:acc]
+        mov ax, bx
+        pop bx
+        iret
+acc dw 0`;
+      const { stats } = twin(src, { budget: 3e6, ipf: 20000 });
+      assert.ok(stats.ran > 100000, JSON.stringify(stats));
     });
 
     it('a divide error leaves the region before the div: the program\'s own handler runs', () => {

@@ -17,6 +17,7 @@ import { MEM_SIZE } from '../x86.js';
 
 const m = new Machine();
 m.jitEnabled = true; // (compiled hot code: on by default, Settings can turn it off)
+m.jitDeferred = true; // (compiled between frames, a few ms at a time: a burst of new code doesn't stall a frame)
 
 // DOS drives: the project's drives (C: and pasm.json "drives") come from the UI, which owns the project; what a program
 // changes on them goes back to the UI ({type: 'fs'}), which saves it.
@@ -115,6 +116,7 @@ function pace(busy, span, dropped, idle) {
   paceBusy = paceSpan = 0; paceDropped = false;
 }
 
+const JIT_DRAIN_MS = 4;
 function tick() {
   timer = 0;
   if (!running) return;
@@ -142,8 +144,9 @@ function tick() {
     postMessage({ type: 'stop', result: res });
     return;
   }
+  const jitMs = m.jitDrain(JIT_DRAIN_MS);
   if (performance.now() - lastSnap > 15) snapshot();
-  pace(performance.now() - now, dt, dropped, res === 'wait' || !!m.cpu.halted);
+  pace(performance.now() - now - jitMs, dt, dropped, res === 'wait' || !!m.cpu.halted); // (compiling isn't the program's speed)
   timer = setTimeout(tick, 1);
 }
 

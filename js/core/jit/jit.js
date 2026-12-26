@@ -8,8 +8,9 @@ export class Jit {
   /** x: the core's exports. */
   constructor(x) {
     this.x = x;
-    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 13);
-    this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9], VGAP: l[10], VGALO: l[11], VGALEN: l[12] };
+    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 17);
+    this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9], VGAP: l[10], VGALO: l[11], VGALEN: l[12],
+      IDTBASE: l[13], IRQW: l[14], SHADOW: l[15], TOOKINT: l[16] };
     this.mem = new Uint8Array(x.memory.buffer, this.lay.M, 0x100000);
     this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
     this.table = x.__indirect_function_table;
@@ -19,6 +20,29 @@ export class Jit {
     this.byChunk = new Map();  // 256-byte chunk of linear memory -> the regions with code in it
     this.refs = new Uint16Array(0x100000); // how many regions were compiled from each byte
     this.stats = { compiled: 0, failed: 0, dropped: 0, ms: 0, instrs: 0 };
+    this.queue = []; this.queued = new Set(); // deferred compiling (see defer)
+  }
+
+  /**
+   * Deferred compiling (the app's worker): remembers cs:ip and returns 0 (the interpreter goes on); drain() compiles
+   * the queue later, a few milliseconds at a time, so a burst of new code doesn't stall a frame.
+   */
+  defer(cs, ip) {
+    const key = cs * 65536 + ip;
+    if (!this.queued.has(key) && this.queue.length < 256) { this.queue.push([cs, ip]); this.queued.add(key); }
+    return 0;
+  }
+
+  /** Compiles queued entries for up to `ms` milliseconds; returns the time it took. */
+  drain(ms) {
+    const t0 = performance.now();
+    while (this.queue.length && performance.now() - t0 < ms) {
+      const [cs, ip] = this.queue.shift();
+      this.queued.delete(cs * 65536 + ip);
+      const slot = this.compile(cs, ip);
+      if (slot) this.x.pa_jit_add(cs, ip, slot, 0);
+    }
+    return performance.now() - t0;
   }
 
   /** Compiles the code at cs:ip; returns its function table index, or 0 if there's nothing to compile there. */
@@ -84,5 +108,6 @@ export class Jit {
     for (const r of this.regions) { this.table.set(r.slot, null); this.free.push(r.slot); }
     if (count) this.stats.dropped += this.regions.size;
     this.regions.clear(); this.byChunk.clear(); this.refs.fill(0);
+    this.queue = []; this.queued.clear();
   }
 }

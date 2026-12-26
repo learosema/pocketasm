@@ -271,7 +271,10 @@ bool Machine::events() {
   }
   // the instruction at which the next edge is due (rounded up, so that the PIT time has really reached it then)
   nextTick = irq0Next >= PIT_NEVER ? NEVER : __builtin_ceil(icountAt(irq0Next) + 1e-6);
-  double soon = cpu.icount + 256;
+  // at least every EVENT_SLICE instructions (host input resets nextEvent, port writes set irqWindow: nothing waits for
+  // this; a longer slice lets compiled code run longer between calls)
+  double soon = cpu.icount + EVENT_SLICE;
+  if (waitActive && waitTarget < soon) soon = waitTarget; // (INT 15h/86h: retried when its time is up)
   const double sbAt = sb.nextEvent();
   if (sbAt < 1e299) { const double i = __builtin_ceil(icountAt(sbAt) + 1e-6); if (i < soon) soon = i; }
   nextEvent = nextTick < soon ? nextTick : soon;

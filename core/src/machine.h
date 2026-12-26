@@ -165,6 +165,7 @@ public:
    * in jitCode; a write there (cpu.smc, jitWritten) has the host throw that code away (host_jit_smc).
    */
   static constexpr uint32_t JIT_SLOTS = 16384, JIT_HOT = 50;
+  static constexpr double EVENT_SLICE = 2048;
   // key: cs << 16 | ip; fn: table index, 0 none yet, -1 can't; pc: the block to start at (0: the region's entry; a
   // block inside a region is a secondary entry: compiled code that stopped for an event goes on there; other code
   // may take its slot)
@@ -201,6 +202,7 @@ public:
     const uint32_t key = (cs << 16) | ip;
     JitEntry &e = jitSlot(key);
     if (e.fn <= 0 || e.pc > 0) e = JitEntry{key, fn, 0, pc};
+    cpu.codeLive = 1;
   }
   /** Bytes at linear [a, a + n) were written (by the CPU or a host service): throw away compiled code made from them. */
   void jitWritten(uint32_t a, uint32_t n);
