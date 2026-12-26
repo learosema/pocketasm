@@ -116,12 +116,14 @@
       <button id="btn-step" title="Step into (F7 or F11)"><span data-icon="stepInto"></span> Step</button>
       <button id="btn-over" title="Step over (F8 or F10)"><span data-icon="stepOver"></span> Over</button>
       <button id="btn-reset" title="Restart program (Ctrl+F2)"><span data-icon="restart"></span><span class="visually-hidden">Restart</span></button>
-      <select id="speed" aria-label="Speed" title="CPU speed. Slow-mo slows down the whole machine, including video and timer.">
+      <select id="speed" aria-label="Speed" title="CPU speed. Max: as fast as this device keeps up with real time. Slow-mo slows down the whole machine, including video and timer.">
         <option value="slowmo">Slow-mo</option>
         <option value="2000">Slow</option>
         <option value="20000" selected>Normal</option>
         <option value="100000">Fast</option>
+        <option value="300000">486</option>
         <option value="500000">Turbo</option>
+        <option value="max">Max</option>
       </select>
     </div>
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas><div id="capturehint" class="capturehint" role="status" hidden></div></div>

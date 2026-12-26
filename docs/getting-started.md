@@ -77,12 +77,18 @@ The speed list (next to the run buttons) sets how many instructions run per emul
 |---------|------|------|
 | Slow | 2,000 | a very slow PC |
 | Normal | 20,000 | about a 286 |
-| Fast | 100,000 | a 486 |
+| Fast | 100,000 | a 386 |
+| 486 | 300,000 | a 486 at 33 MHz |
 | Turbo | 500,000 | a Pentium |
+| Max | as many as this device keeps up with in real time (the list shows it: *Max (21 M/s)*) | as fast as it gets |
 | Slow-mo | 20,000, but the whole machine runs 20× slower | watching the code execute |
 
 Programs that wait for the vertical retrace or the timer run at the same pace at every setting; only the work between
-the frames gets faster.
+the frames gets faster. When a setting asks for more than the device can do (Turbo on a phone, a demo that mixes its
+music on the CPU), the program slows down and the sound stutters: **Max** avoids that. It measures how busy the
+emulation keeps the device and settles at about 70 % of it, slowing down quickly when it falls behind; while a program
+waits for a key it keeps its speed (some programs time their hardware with counted loops and fail on a much faster
+CPU, like Second Reality's Sound Blaster detection).
 
 ## Files, input and the command line
 

@@ -84,6 +84,7 @@ export class RemoteMachine {
       this.mouse = s.mouse;
       this.fpu = s.fpu;
       this.sse = s.sse;
+      this.liveIpf = s.ipf;
       this.memWin = s.memWin;
       this.pm = s.pm;
       if (s.font) this.fontRam = s.font;
@@ -139,10 +140,14 @@ export class RemoteMachine {
 
   /** Instructions per virtual video frame (the CPU speed). */
   get ipf() { return this._ipf; }
-  set ipf(v) { this._ipf = v; this._post({ cmd: 'speed', ipf: this._ipf, frameDiv: this._frameDiv }); }
+  set ipf(v) { this._ipf = v; this._postSpeed(); }
+  /** Max speed: the worker finds the instructions per frame this device can run in real time (liveIpf: what it uses). */
+  get autoSpeed() { return !!this._auto; }
+  set autoSpeed(v) { this._auto = !!v; this._postSpeed(); }
+  _postSpeed() { this._post({ cmd: 'speed', ipf: this._ipf, frameDiv: this._frameDiv, auto: !!this._auto }); }
   /** Slow-mo: the whole machine (CPU, video, timer) runs this many times slower. */
   get frameDiv() { return this._frameDiv; }
-  set frameDiv(v) { this._frameDiv = v; this._post({ cmd: 'speed', ipf: this._ipf, frameDiv: this._frameDiv }); }
+  set frameDiv(v) { this._frameDiv = v; this._postSpeed(); }
 
   /** Key event: `code` is KeyboardEvent.code, `key` KeyboardEvent.key. */
   key(code, key, down) { this._post({ cmd: 'key', scancode: keyToScancode(code), ascii: keyToAscii(key), down }); }

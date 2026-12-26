@@ -763,6 +763,22 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('speed Max: the worker finds the speed this device keeps up with, and the list shows it', async () => {
+    const page = await openApp(browser, server.url, { width: 1280, height: 800 });
+    await setSource(page, 'org 100h\n.l: inc ax\n  jmp .l\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await page.selectOption('#speed', 'max');
+    await run(page);
+    await page.waitForFunction(() => /^Max \(\d+ M\/s\)$/.test([...document.querySelectorAll('#speed option')].find((o) => o.value === 'max').textContent), null, { timeout: 15000 });
+    await page.waitForFunction(() => window.__pocketasm.machine.liveIpf !== 300000, null, { timeout: 15000 });
+    assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.speed')), 'max');
+    await page.selectOption('#speed', '20000');
+    await page.waitForFunction(() => window.__pocketasm.machine.liveIpf === 20000);
+    assert.equal(await page.textContent('#speed option[value=max]'), 'Max');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('debugger: registers, flags and memory can be edited while paused (hex fields; two digits move to the next byte)', async () => {
     const page = await openApp(browser, server.url, { width: 1280, height: 800 });
     await setSource(page, 'org 100h\n  nop\n  mov bx, [val]\n  adc bx, ax\n  ret\nval dw 1\n');

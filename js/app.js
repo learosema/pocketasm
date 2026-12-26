@@ -273,6 +273,7 @@ function openScreenWindow() {
   btn('stepOver', 'Over', stepOver, true);
   btn('restart', 'Restart', resetProgram);
   const speed = d.createElement('select');
+  speed.id = 'sw-speed';
   speed.setAttribute('aria-label', 'Speed');
   for (const o of $('speed').options) speed.append(new Option(o.text, o.value));
   speed.value = $('speed').value;
@@ -1232,7 +1233,17 @@ const SLOWMO = 20;
 function applySpeed() {
   const v = $('speed').value;
   machine.frameDiv = v === 'slowmo' ? SLOWMO : 1;
-  machine.ipf = v === 'slowmo' ? 20000 : +v;
+  machine.autoSpeed = v === 'max';
+  machine.ipf = v === 'slowmo' ? 20000 : v === 'max' ? 300000 : +v;
+  showMaxSpeed();
+}
+/** Max: the speed list says what this device runs now (millions of instructions per second). */
+function showMaxSpeed() {
+  const live = $('speed').value === 'max' && running && machine.liveIpf ? ` (${Math.round(machine.liveIpf * 70 / 1e6)} M/s)` : '';
+  for (const sel of [$('speed'), screenWin && !screenWin.closed && screenWin.document.getElementById('sw-speed')]) {
+    const o = sel && [...sel.options].find((x) => x.value === 'max');
+    if (o && o.textContent !== 'Max' + live) o.textContent = 'Max' + live;
+  }
 }
 $('speed').value = store.get('speed', '20000');
 if (!$('speed').value) $('speed').value = '20000';
@@ -1241,7 +1252,7 @@ if (!$('speed').value) $('speed').value = '20000';
 let drawnVersion = -1, waitShown = false;
 function renderLoop() {
   if (!running) return;
-  if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); }
+  if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); if ($('speed').value === 'max') showMaxSpeed(); }
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
   if (machine.cpu.waiting !== waitShown) {

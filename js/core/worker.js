@@ -10,6 +10,7 @@
 //
 // Messages from the UI: {cmd, id?, ...}. Replies: {type: 'reply', id, result, error}. Unprompted: {type: 'snap'}, {type: 'stop', result}.
 
+import { adaptIpf, AUTO_START, AUTO_WINDOW_MS } from './pace.js';
 import { Machine } from './machine.js';
 import { Drive, ATTR } from './dosfs.js';
 import { MEM_SIZE } from '../x86.js';
@@ -101,10 +102,23 @@ function snapshot() {
   lastSnap = performance.now();
 }
 
+// the Max speed (pace.js): busy time and length of the current measuring window, and whether work was dropped
+let autoSpeed = false, paceBusy = 0, paceSpan = 0, paceDropped = false;
+function pace(busy, span, dropped, idle) {
+  // (a machine waiting for a key or halted isn't measured: it would race ahead, and programs that time hardware with
+  // counted loops, like Second Reality's Sound Blaster detection, then fail on the faster CPU)
+  if (!autoSpeed || idle) return;
+  paceBusy += busy; paceSpan += span; paceDropped ||= dropped;
+  if (paceSpan < AUTO_WINDOW_MS) return;
+  m.ipf = adaptIpf(m.ipf, paceBusy, paceSpan, paceDropped);
+  paceBusy = paceSpan = 0; paceDropped = false;
+}
+
 function tick() {
   timer = 0;
   if (!running) return;
   const now = performance.now();
+  let dropped = false;
   const dt = Math.min(now - last, 100);
   last = now;
   let budget = dt * (m.ipf * 70 / frameDiv / 1000);
@@ -117,7 +131,7 @@ function tick() {
     // 'wait' (a BIOS service waiting for a key or a delay) lets virtual time pass like 'ok': keep going, or the
     // machine falls behind real time (and the sound runs dry)
     if (res !== 'ok' && res !== 'wait') break;
-    if (performance.now() - now > MAX_SLICE_MS) break; // too slow for real time: drop the rest
+    if (performance.now() - now > MAX_SLICE_MS) { dropped = budget > 0; break; } // too slow for real time: drop the rest
   }
   sendAudio();
   sendMidi();
@@ -128,6 +142,7 @@ function tick() {
     return;
   }
   if (performance.now() - lastSnap > 15) snapshot();
+  pace(performance.now() - now, dt, dropped, res === 'wait' || !!m.cpu.halted);
   timer = setTimeout(tick, 1);
 }
 
@@ -236,7 +251,10 @@ const COMMANDS = {
     fsVersion++;
   },
   fsApply({ changes }) { uiChange = true; try { for (const c of changes) applyFs(c); } finally { uiChange = false; } fsVersion++; },
-  speed({ ipf, frameDiv: fd }) { m.ipf = ipf; frameDiv = fd; },
+  speed({ ipf, frameDiv: fd, auto = false }) {
+    if (!(auto && autoSpeed)) m.ipf = auto ? AUTO_START : ipf; // (Max keeps the speed it found)
+    autoSpeed = auto; frameDiv = fd; paceBusy = paceSpan = 0; paceDropped = false;
+  },
   breakpoints({ list }) { m.breakpoints.clear(); for (const a of list) m.breakpoints.add(a); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
   mouse({ to, by, buttons }) {
