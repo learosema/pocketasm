@@ -1,7 +1,8 @@
-# A release: every push to main (or a manual run) is tested, built, published as a GitHub release named by its
-# TrunkVer (with the site as a .zip) and uploaded to pocketasm.app by FTPS.
+# A release: every push to main (or a manual run) is tested, built, uploaded to pocketasm.app by FTPS and then
+# published as a GitHub release named by its TrunkVer (with the site as a .zip): no release for a failed upload.
 #
-# Secrets: FTP_HOST, FTP_USER, FTP_PASSWORD, FTP_DIR (the site's folder on the server, e.g. /htdocs).
+# The server: pocketasm.app's host at the provider (its certificate is *.kasserver.com, so that name is the one that
+# verifies; a repository variable FTP_HOST overrides it). Secrets: FTP_USER, FTP_PASSWORD, FTP_DIR (the site's folder).
 name: Release
 
 on:
@@ -39,6 +40,32 @@ jobs:
         id: build
         run: npm run build:site -- --channel release --out _site
 
+      # lftp's mirror is rsync for FTP: only changed files go up. In three steps, so a browser that loads the site
+      # meanwhile never gets a new service worker with old files: everything but sw.js first, then sw.js (which
+      # starts the update in browsers), then the files the new version no longer has are removed (not dotfiles such as a
+      # .htaccess on the server).
+      - name: Upload to pocketasm.app (FTPS)
+        env:
+          FTP_HOST: ${{ vars.FTP_HOST || 'dd18434.kasserver.com' }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.FTP_PASSWORD }} # (lftp --env-password: never parsed as a command)
+          FTP_DIR: ${{ secrets.FTP_DIR }}
+        run: |
+          DIR=${FTP_DIR:-/}
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
+          getent hosts "$FTP_HOST" || echo "(the runner can't resolve $FTP_HOST)"
+          # (one line for lftp: in a multi-line -e, it keeps quotes as part of the words)
+          lftp -e "$(tr '\n' ' ' <<CMDS
+          set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
+          set net:max-retries 3; set net:timeout 30;
+          open --env-password -u "$FTP_USER" "$FTP_HOST";
+          mirror --reverse --only-newer --no-perms --parallel=4 --exclude-glob sw.js --verbose=1 _site "$DIR";
+          put -O "$DIR" _site/sw.js;
+          mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --exclude-glob '.*' --verbose=1 _site "$DIR";
+          bye
+          CMDS
+          )"
+
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,23 +73,3 @@ jobs:
         run: |
           (cd _site && zip -qr "../pocketasm-$VERSION.zip" .)
           gh release create "$VERSION" "pocketasm-$VERSION.zip" --target "$GITHUB_SHA" --title "PocketASM $VERSION" --generate-notes
-
-      # lftp's mirror is rsync for FTP: only changed files go up. In three steps, so a browser that loads the site
-      # meanwhile never gets a new service worker with old files: everything but sw.js first, then sw.js (which
-      # starts the update in browsers), then the files the new version no longer has are removed.
-      - name: Upload to pocketasm.app (FTPS)
-        env:
-          FTP_HOST: ${{ secrets.FTP_HOST }}
-          FTP_USER: ${{ secrets.FTP_USER }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
-          FTP_DIR: ${{ secrets.FTP_DIR }}
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq lftp
-          lftp -e "
-            set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
-            set net:max-retries 3; set net:timeout 30;
-            open -u \"$FTP_USER\",\"$FTP_PASSWORD\" \"$FTP_HOST\";
-            mirror --reverse --only-newer --no-perms --parallel=4 --exclude-glob sw.js --verbose=1 _site \"$FTP_DIR\";
-            put -O \"$FTP_DIR\" _site/sw.js;
-            mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --verbose=1 _site \"$FTP_DIR\";
-            bye"

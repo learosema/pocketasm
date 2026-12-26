@@ -28,11 +28,11 @@ Notes for anyone working on the code, people and coding agents alike. The help f
 
 - **`develop`** is the development version: every push is tested (`ci.yml`), built as **PocketASM (DEV)** and
   deployed to GitHub Pages (`pages.yml`, the domain in `CNAME`).
-- **`main`** is the release: a push (a PR from `develop`) or a manual run of `release.yml` tests, builds and publishes
-  a GitHub release with the site as a .zip, and uploads the site to **pocketasm.app** by FTPS (lftp mirror: all files,
-  then `sw.js`, then old files removed, so browsers never get a new service worker with old files). The FTP secrets
-  (`FTP_HOST`, `FTP_USER`, `FTP_PASSWORD`, `FTP_DIR`) are in the `pocketasm.app` environment, which only `main` can
-  deploy to.
+- **`main`** is the release: a push (a PR from `develop`) or a manual run of `release.yml` tests and builds, uploads
+  the site to **pocketasm.app** by FTPS (lftp mirror: all files, then `sw.js`, then old files removed, so browsers
+  never get a new service worker with old files), then publishes a GitHub release with the site as a .zip. The host is
+  in the workflow (the provider's name, which the certificate is for); `FTP_USER`, `FTP_PASSWORD` and `FTP_DIR` are
+  secrets. The job runs in the `pocketasm.app` environment, which only `main` can deploy to.
 - **Versions are [TrunkVers](https://trunkver.org)** made from the commit: `20261226193012.0.0-g1152d3f-<run>-<attempt>`
   (commit time UTC, hash, CI run). `npm run build:site -- --channel dev|release` builds the site into `_site/`
   locally (`tools/build-site.mjs`); `js/version.js` holds the version for the app (`local` in the repository).
