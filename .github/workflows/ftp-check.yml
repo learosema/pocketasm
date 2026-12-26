@@ -4,8 +4,6 @@ name: FTP check
 
 on:
   workflow_dispatch:
-  push:
-    branches: [fix/release-upload] # (the first check; removed before merging)
 
 permissions:
   contents: read

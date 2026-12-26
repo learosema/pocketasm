@@ -42,7 +42,8 @@ jobs:
 
       # lftp's mirror is rsync for FTP: only changed files go up. In three steps, so a browser that loads the site
       # meanwhile never gets a new service worker with old files: everything but sw.js first, then sw.js (which
-      # starts the update in browsers), then the files the new version no longer has are removed.
+      # starts the update in browsers), then the files the new version no longer has are removed (not dotfiles such as a
+      # .htaccess on the server).
       - name: Upload to pocketasm.app (FTPS)
         env:
           FTP_HOST: ${{ vars.FTP_HOST || 'dd18434.kasserver.com' }}
@@ -60,7 +61,7 @@ jobs:
           open --env-password -u "$FTP_USER" "$FTP_HOST";
           mirror --reverse --only-newer --no-perms --parallel=4 --exclude-glob sw.js --verbose=1 _site "$DIR";
           put -O "$DIR" _site/sw.js;
-          mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --verbose=1 _site "$DIR";
+          mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --exclude-glob '.*' --verbose=1 _site "$DIR";
           bye
           CMDS
           )"
