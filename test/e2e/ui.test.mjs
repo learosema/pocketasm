@@ -565,7 +565,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.keyboard.down('Control'); await page.keyboard.down('Alt'); await page.keyboard.up('Alt'); await page.keyboard.up('Control');
     assert.ok(!(await page.evaluate(() => document.querySelector('#screenwrap').classList.contains('captured'))));
     assert.equal(await hint(), 'click');
-    assert.equal(await app(page, (p) => p.machine.mem[0x417] & 0x0c), 0, 'Ctrl and Alt are not held in the program');
+    // (the shift state comes with a snapshot after the key-ups reached the worker: wait for it, don't read it at once)
+    await page.waitForFunction(() => (window.__pocketasm.machine.mem[0x417] & 0x0c) === 0, null, { timeout: 3000 })
+      .catch(async () => assert.fail(`Ctrl and Alt are still held in the program: ${await app(page, (p) => p.machine.mem[0x417])}`));
     await page.keyboard.press('Alt+g'); // not captured: Alt combinations stay the browser's
     await page.waitForTimeout(150);
     assert.equal((await keys()).length, 3);
@@ -630,7 +632,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
     move.push(['pointerup', 1, cx - 60, cy + 100]);
     await touch(move);
     await page.waitForFunction((x0) => window.__pocketasm.machine.mouse.x > x0 + 60, x0);
-    await page.waitForTimeout(150); // the last move arrived
+    // the last move arrived: the cursor stays put for 300 ms (under load a snapshot can come late)
+    await page.waitForFunction(() => new Promise((r) => { const x = window.__pocketasm.machine.mouse.x; setTimeout(() => r(window.__pocketasm.machine.mouse.x === x), 300); }));
     const m1 = await app(page, (p) => p.machine.mouse);
     assert.ok(m1.x > x0 + 60 && m1.x < x0 + 200, `moved right by the movement (${x0} -> ${m1.x}), not to the finger`);
     assert.equal(await w(0x1000), 0, 'moving is not a click');
@@ -1181,7 +1184,9 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       // a breakpoint on "int 21h" in the include file: the debugger opens that file when it stops there
       await app(page, (p) => { p.openFile('lib/print.inc'); p.editor.toggleBreakpoint(3); p.openFile('main.asm'); });
       await run(page);
-      await page.waitForFunction(() => window.__pocketasm.activePath === 'lib/print.inc' && window.__pocketasm.editor.current === 3);
+      await page.waitForFunction(() => window.__pocketasm.activePath === 'lib/print.inc' && window.__pocketasm.editor.current === 3, null, { timeout: 10000 })
+        .catch(async () => assert.fail('no stop at the breakpoint: ' + JSON.stringify(await app(page, (p) => ({ path: p.activePath, line: p.editor.current,
+          exited: p.machine.exited, out: p.machine.output, status: document.querySelector('#status').textContent, ok: p.result?.ok })))));
       assert.ok(await page.locator('.edtab.active:has-text("print.inc")').count());
       await page.click('#btn-pause'); // continue to the end
       await page.waitForFunction(() => window.__pocketasm.machine.exited);

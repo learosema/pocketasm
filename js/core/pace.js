@@ -6,8 +6,9 @@
 // by step. Instructions don't all cost the same: a tight loop polling a port runs many times faster than the work
 // between the polls. So the speed is held to what the harder work of the last few seconds allowed (a low percentile of
 // the recent windows: one slow window, a garbage collection, doesn't count): no racing ahead while the program polls,
-// then falling behind when it gets busy (the dropped time is what makes the sound stutter). Windows where the program
-// mostly waited (hlt, BIOS waits) say little about the device: the speed stays.
+// then falling behind when it gets busy (the dropped time is what makes the sound stutter). A window with little busy
+// time (the program mostly waited in hlt, or the device is far faster than the speed) measures the device roughly:
+// it may raise the speed step by step up to what it measured, never lower it.
 
 export const AUTO_MIN = 20000, AUTO_MAX = 1000000, AUTO_START = 300000, AUTO_WINDOW_MS = 100;
 const TARGET = 0.7;
@@ -25,14 +26,15 @@ export function adaptIpf(ipf, busy, span, dropped = false, ran = 0, history = []
   const load = busy / span;
   let next;
   if (ran > 0 && busy > 0) {
-    if (load < IDLE && !dropped) return ipf;
     const fits = TARGET * (ran / busy) * 1000 / 70; // the ipf at which the device would have been busy TARGET of the time
-    history.push(fits);
-    if (history.length > HISTORY) history.shift();
+    // a light window (little busy time) measures roughly: it can only raise the speed, and stays out of the history
+    const light = load < IDLE && !dropped;
+    if (!light) { history.push(fits); if (history.length > HISTORY) history.shift(); }
     const sorted = [...history].sort((a, b) => a - b);
-    const ceiling = sorted[Math.floor((sorted.length - 1) * PERCENTILE)];
+    const ceiling = sorted.length ? sorted[Math.floor((sorted.length - 1) * PERCENTILE)] : fits;
     next = Math.min(ipf * 1.1, ceiling);
-    if (fits < ipf) next = Math.min(next, fits);   // falling behind now: down to what fits at once
+    if (light) next = Math.max(ipf, Math.min(next, fits));
+    else if (fits < ipf) next = Math.min(next, fits); // falling behind now: down to what fits at once
     next = Math.max(next, ipf * 0.5);
   } else {
     let f = Math.min(1.1, Math.max(0.8, TARGET / Math.max(load, 0.01)));

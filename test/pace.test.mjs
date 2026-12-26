@@ -1,7 +1,7 @@
 // The Max speed (js/core/pace.js): instructions per frame that keep this device at about 70 % busy in real time.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { adaptIpf, AUTO_MIN, AUTO_MAX } from '../js/core/pace.js';
+import { adaptIpf, AUTO_START, AUTO_MIN, AUTO_MAX } from '../js/core/pace.js';
 
 describe('Max speed', () => {
   it('slows down quickly when the device falls behind, speeds up step by step while there is room', () => {
@@ -59,6 +59,13 @@ describe('Max speed', () => {
   });
   it('keeps the speed while the program mostly waits (says little about the device)', () => {
     assert.equal(adaptIpf(300000, 10, 100, false, 100000), 300000);
+  });
+  it('speeds up on a device far faster than the start speed (a light load is not waiting)', () => {
+    // 300 M/s (a tight loop, compiled, on a fast machine): at the start speed (21 M/s) the device is 7 % busy
+    let ipf = AUTO_START;
+    const h = [];
+    for (let i = 0; i < 40; i++) ipf = adaptIpf(ipf, ...window(ipf, 300), h);
+    assert.equal(ipf, AUTO_MAX, `up from 21 M/s to the limit: ${ipf * 70 / 1e6} M/s`);
   });
   it('stays within its limits', () => {
     assert.equal(adaptIpf(AUTO_MIN, 100, 100, true), AUTO_MIN);
