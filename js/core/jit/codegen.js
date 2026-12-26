@@ -18,8 +18,9 @@
 //   machine needs the run loop afterwards (interrupts may be deliverable, the VGA went planar, the mode changed), the
 //   region ends after the instruction.
 // - Divide errors and anything not compiled end the region before the instruction: the interpreter runs it.
-import { T, OP, uleb, sleb, module } from './wasm.js';
+import { T, OP, module } from './wasm.js';
 import { CF, PF, AF, ZF, SF, IF, DF, OF, ARITH, ES, CS, SS } from './x86.js';
+const TF = 256;
 
 // lazy flag kinds: fk = kind << 2 | size code (1: 8-bit, 2: 16-bit, 3: 32-bit); 0: $fl holds the flags
 const K = { ADD: 1, SUB: 2, LOG: 3, INC: 4, DEC: 5, ADC1: 6, SBB1: 7 };
@@ -32,23 +33,31 @@ const F_IN = 0, F_OUT = 1, F_VGA_RD = 2, F_VGA_WR = 3, F_RUN = 4, F_MAT = 5, F_L
 const G_FL = 0, G_VLO = 1, G_VL = 2;
 const NO_VGA = 0x40000000;
 
-/** A function body under construction, with block nesting depth for branches. */
+/** A function body under construction (straight into a byte buffer), with block nesting depth for branches. */
 class Fn {
-  constructor() { this.c = []; this.depth = 0; }
-  e(...xs) { for (const x of xs) this.c.push(x); return this; }
-  get(l) { return this.e(OP.local_get, ...uleb(l)); }
-  set(l) { return this.e(OP.local_set, ...uleb(l)); }
-  tee(l) { return this.e(OP.local_tee, ...uleb(l)); }
-  k(v) { return this.e(OP.i32_const, ...sleb(v | 0)); }
+  constructor() { this.buf = new Uint8Array(8192); this.n = 0; this.depth = 0; }
+  get c() { return this.buf.subarray(0, this.n); }
+  byte(x) {
+    if (this.n === this.buf.length) { const nb = new Uint8Array(this.buf.length * 2); nb.set(this.buf); this.buf = nb; }
+    this.buf[this.n++] = x;
+  }
+  u(v) { do { let x = v & 0x7f; v >>>= 7; if (v) x |= 0x80; this.byte(x); } while (v); return this; }
+  s(v) { for (;;) { const x = v & 0x7f; v >>= 7; if ((v === 0 && !(x & 0x40)) || (v === -1 && (x & 0x40))) { this.byte(x); return this; } this.byte(x | 0x80); } }
+  e(...xs) { for (let i = 0; i < xs.length; i++) this.byte(xs[i]); return this; }
+  get(l) { this.byte(OP.local_get); return this.u(l); }
+  set(l) { this.byte(OP.local_set); return this.u(l); }
+  tee(l) { this.byte(OP.local_tee); return this.u(l); }
+  k(v) { this.byte(OP.i32_const); return this.s(v | 0); }
   k64(v) {
     let n = BigInt(v);
-    const o = [];
-    for (;;) { const b = Number(n & 0x7fn); n >>= 7n; if ((n === 0n && !(b & 0x40)) || (n === -1n && (b & 0x40))) { o.push(b); break; } o.push(b | 0x80); }
-    return this.e(OP.i64_const, ...o);
+    this.byte(OP.i64_const);
+    for (;;) { const b = Number(n & 0x7fn); n >>= 7n; if ((n === 0n && !(b & 0x40)) || (n === -1n && (b & 0x40))) { this.byte(b); break; } this.byte(b | 0x80); }
+    return this;
   }
   /** memory access with an absolute offset */
-  mem(op, align, off) { return this.e(op, ...uleb(align), ...uleb(off >>> 0)); }
-  call(f) { return this.e(OP.call, ...uleb(f)); }
+  mem(op, align, off) { this.byte(op); this.u(align); return this.u(off >>> 0); }
+  call(fn) { this.byte(OP.call); return this.u(fn); }
+  br(d) { this.byte(OP.br); return this.u(d); }
   If(body, elseBody, type = T.void) {
     this.e(OP.if, type); this.depth++; body();
     if (elseBody) { this.e(OP.else); elseBody(); }
@@ -58,7 +67,7 @@ class Fn {
   Loop(body) {
     this.e(OP.block, T.void, OP.loop, T.void); this.depth += 2;
     const d0 = this.depth;
-    body(() => this.e(OP.br, ...uleb(this.depth - d0 + 1)), () => this.e(OP.br, ...uleb(this.depth - d0)));
+    body(() => this.br(this.depth - d0 + 1), () => this.br(this.depth - d0));
     this.depth -= 2; return this.e(OP.end, OP.end);
   }
 }
@@ -77,13 +86,15 @@ export function generate(reg, lay) {
   const f = new Fn();
   let blockNo = 0;
   const toL = () => N - 1 - blockNo + f.depth, toExit = () => N - blockNo + f.depth;
-  const brL = () => f.e(OP.br, ...uleb(toL())), brExit = () => f.e(OP.br, ...uleb(toExit()));
+  const brL = () => f.br(toL()), brExit = () => f.br(toExit());
   const exitTo = (ip) => { f.k(ip).set(L.ipx); brExit(); };
   const goTo = (target) => { if (reg.index.has(target)) { f.k(reg.index.get(target)).set(L.pc); brL(); } else exitTo(target); };
   const giveBack = (n) => { if (n) f.get(L.budget).k(n).e(OP.i32_add).set(L.budget); };
   /** end the region before x (the interpreter runs it) */
   const exitBefore = (x) => { giveBack(x.rem + 1); exitTo(x.addr); };
-  const mat = () => { f.get(L.fk).get(L.fr).get(L.fa).get(L.fb).get(L.fl).call(F_MAT).set(L.fl).k(0).set(L.fk); };
+  // the pending lazy operation as far as the code generator knows it (straight-line code in one block): { kind, sz }
+  let known = null;
+  const mat = () => { f.get(L.fk).get(L.fr).get(L.fa).get(L.fb).get(L.fl).call(F_MAT).set(L.fl).k(0).set(L.fk); known = null; };
   const and = (v) => { if (v !== -1) f.k(v).e(OP.i32_and); };
   const sx = (sz) => { if (sz === 1) f.k(24).e(OP.i32_shl).k(24).e(OP.i32_shr_s); else if (sz === 2) f.k(16).e(OP.i32_shl).k(16).e(OP.i32_shr_s); };
   // registers
@@ -157,7 +168,7 @@ export function generate(reg, lay) {
   const readE = (m, sz) => { if (m.mod === 3) getR(m.rm, sz); else { ea(m); load(sz, m.seg); } };
   /** write `local` to r/m (memory: at the address the last readE/ea computed) */
   const writeE = (m, sz, local) => { if (m.mod === 3) { f.get(local); setR(m.rm, sz); } else store(sz, m.seg, local); };
-  const lazy = (kind, sz) => { f.k((kind << 2) | SC[sz]).set(L.fk); };
+  const lazy = (kind, sz) => { f.k((kind << 2) | SC[sz]).set(L.fk); known = { kind, sz }; };
   /** ta op tb -> t (masked); flags lazy unless dead */
   const aluOp = (aop, sz, dead) => {
     const mk = MASK[sz];
@@ -167,6 +178,7 @@ export function generate(reg, lay) {
       if (dead) return;
       f.get(L.t).set(L.fr).get(L.ta).set(L.fa).get(L.tb).set(L.fb);
       f.k(((aop === 2 ? K.ADC1 : K.SBB1) << 2) | SC[sz]).k(((aop === 2 ? K.ADD : K.SUB) << 2) | SC[sz]).get(L.fl).k(CF).e(OP.i32_and, OP.select).set(L.fk);
+      known = null;
       return;
     }
     f.get(L.ta).get(L.tb);
@@ -178,7 +190,38 @@ export function generate(reg, lay) {
     f.get(L.t).set(L.fr).get(L.ta).set(L.fa).get(L.tb).set(L.fb);
     lazy(aop === 0 ? K.ADD : aop === 5 || aop === 7 ? K.SUB : K.LOG, sz);
   };
+  /** the condition straight from the lazy operation's operands, if the code generator knows it (else false) */
+  const condFast = (cc) => {
+    if (!known) return false;
+    const { kind, sz } = known, base = cc >> 1, sign = sz === 4 ? 0x80000000 : sz === 2 ? 0x8000 : 0x80;
+    const zf = () => f.get(L.fr).e(OP.i32_eqz);
+    const sf = () => f.get(L.fr).k(sign).e(OP.i32_and).k(0).e(OP.i32_ne);
+    const sxd = (l) => { f.get(l); sx(sz); };
+    if (kind === K.SUB) {
+      if (base === 0) f.get(L.fa).get(L.fb).e(OP.i32_xor).get(L.fa).get(L.fr).e(OP.i32_xor, OP.i32_and).k(sign).e(OP.i32_and).k(0).e(OP.i32_ne);
+      else if (base === 1) f.get(L.fa).get(L.fb).e(OP.i32_lt_u);
+      else if (base === 2) zf();
+      else if (base === 3) f.get(L.fa).get(L.fb).e(OP.i32_le_u);
+      else if (base === 4) sf();
+      else if (base === 6) { sxd(L.fa); sxd(L.fb); f.e(OP.i32_lt_s); }
+      else if (base === 7) { sxd(L.fa); sxd(L.fb); f.e(OP.i32_le_s); }
+      else return false;
+    } else if (kind === K.LOG) {
+      if (base === 0 || base === 1) f.k(0);
+      else if (base === 2 || base === 3) zf();
+      else if (base === 4 || base === 6) sf();
+      else if (base === 7) { zf(); sf(); f.e(OP.i32_or); }
+      else return false;
+    } else if (kind === K.INC || kind === K.DEC || kind === K.ADD) {
+      if (base === 2) zf(); else if (base === 4) sf();
+      else if (kind === K.ADD && base === 1) { f.get(L.fr).get(L.fa).e(OP.i32_lt_u); }
+      else return false;
+    } else return false;
+    if (cc & 1) f.e(OP.i32_eqz);
+    return true;
+  };
   const cond = (cc) => { // 0/1 on the stack
+    if (condFast(cc)) return;
     mat();
     const bit = (fl) => f.get(L.fl).k(fl).e(OP.i32_and);
     const base = cc >> 1;
@@ -201,6 +244,11 @@ export function generate(reg, lay) {
   const indirect = (sites) => { // the target IP in t: a known block, else exit there
     for (const a of sites) { if (!reg.index.has(a)) continue; f.get(L.t).k(a).e(OP.i32_eq); f.If(() => { f.k(reg.index.get(a)).set(L.pc); brL(); }); }
     f.get(L.t).set(L.ipx); brExit();
+  };
+  /** a far transfer done (CS set, the new IP in ta): report a write into compiled code, leave */
+  const farExit = () => {
+    f.get(L.hit); f.If(() => { f.k(lay.SMC).get(L.hit).mem(OP.i32_store, 2, 0); f.k(lay.SMCLEN).k(4).mem(OP.i32_store, 2, 0); });
+    f.get(L.ta).set(L.ipx); brExit();
   };
   /** instructions executed so far, this one included (for in/out) */
   const done = (x) => { f.get(L.b0).get(L.budget).e(OP.i32_sub).k(x.rem).e(OP.i32_sub); };
@@ -371,7 +419,7 @@ export function generate(reg, lay) {
             else f.k(0);
             f.set(L.fa);
             f.k((K.LOG << 2) | SC[sz]).get(L.t).k(0).k(0).get(L.fl).call(F_MAT);
-            f.get(L.tb).e(OP.i32_or).get(L.fa).k(11).e(OP.i32_shl, OP.i32_or).set(L.fl).k(0).set(L.fk);
+            f.get(L.tb).e(OP.i32_or).get(L.fa).k(11).e(OP.i32_shl, OP.i32_or).set(L.fl).k(0).set(L.fk); known = null;
           }
         } else {
           mat();
@@ -573,10 +621,38 @@ export function generate(reg, lay) {
         }
         if (x.call) { getSeg(CS); f.set(L.t); push(s, L.t); f.k(next).set(L.t); push(s, L.t); }
         setSeg(CS, L.tb);
-        f.get(L.hit); f.If(() => { f.k(lay.SMC).get(L.hit).mem(OP.i32_store, 2, 0); f.k(lay.SMCLEN).k(4).mem(OP.i32_store, 2, 0); });
-        f.get(L.ta).set(L.ipx); brExit();
+        farExit();
         return;
       }
+      case 'int': { // real mode: FLAGS, CS, IP onto the stack, IF and TF off, through the vector table (IDTR's base)
+        mat(); f.get(L.fl).k(0xffff).e(OP.i32_and).set(L.t); push(2, L.t);
+        getSeg(CS); f.set(L.t); push(2, L.t);
+        f.k(next).set(L.t); push(2, L.t);
+        f.get(L.fl).k(~(IF | TF)).e(OP.i32_and).set(L.fl);
+        f.k(lay.IDTBASE).mem(OP.i32_load, 2, 0).k(x.n * 4).e(OP.i32_add).k(0xfffff).e(OP.i32_and).set(L.addr);
+        f.get(L.addr).mem(OP.i32_load16_u, 0, M).set(L.ta);
+        f.get(L.addr).mem(OP.i32_load16_u, 0, M + 2).set(L.tb);
+        setSeg(CS, L.tb);
+        f.k(lay.TOOKINT).k(1).mem(OP.i32_store8, 0, 0);
+        farExit();
+        return;
+      }
+      case 'iret': case 'popf': {
+        const s = x.osz;
+        if (x.op === 'iret') { pop(s); f.get(L.tv).k(0xffff).e(OP.i32_and).set(L.ta); pop(s); f.get(L.tv).k(0xffff).e(OP.i32_and).set(L.tb); }
+        pop(s);
+        if (s === 2) f.get(L.fl).k(0xffff0000).e(OP.i32_and).get(L.tv).k(0xffff).e(OP.i32_and, OP.i32_or); else f.get(L.tv);
+        f.k(2).e(OP.i32_or).set(L.fl).k(0).set(L.fk); known = null;
+        f.k(lay.IRQW).k(1).mem(OP.i32_store8, 0, 0);
+        if (x.op === 'iret') { setSeg(CS, L.tb); farExit(); } else exitTo(next);
+        return;
+      }
+      case 'sti':
+        f.get(L.fl).k(IF).e(OP.i32_and, OP.i32_eqz);
+        f.If(() => { f.get(L.fl).k(IF).e(OP.i32_or).set(L.fl); f.k(lay.SHADOW).k(1).mem(OP.i32_store8, 0, 0); });
+        f.k(lay.IRQW).k(1).mem(OP.i32_store8, 0, 0);
+        exitTo(next);
+        return;
       case 'enter':
         f.get(L.r(5)).set(L.t); push(x.osz, L.t);
         getR(4, 2); setR(5, x.osz);
@@ -632,10 +708,11 @@ export function generate(reg, lay) {
   f.get(L.budget).set(L.b0);
   f.e(OP.block, T.void, OP.loop, T.void);
   for (let i = 0; i < N; i++) f.e(OP.block, T.void);
-  f.get(L.pc).e(OP.br_table, ...uleb(N), ...Array.from({ length: N }, (_, i) => uleb(i)).flat(), ...uleb(0));
+  f.get(L.pc).e(OP.br_table).u(N); for (let i = 0; i < N; i++) f.u(i); f.u(0);
   for (blockNo = 0; blockNo < N; blockNo++) {
     f.e(OP.end); // the block whose end leads here
     const bb = reg.blocks[blockNo];
+    known = null; // (a block can be reached from anywhere)
     // budget: leave before the block if it doesn't fit
     if (bb.count) { f.get(L.budget).k(bb.count).e(OP.i32_lt_s); f.If(() => exitTo(bb.addr)); f.get(L.budget).k(bb.count).e(OP.i32_sub).set(L.budget); }
     for (const x of bb.list) gen(x);

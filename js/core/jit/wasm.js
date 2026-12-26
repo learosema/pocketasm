@@ -19,9 +19,16 @@ export const OP = {
 };
 export const uleb = (n) => { const o = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; o.push(b); } while (n); return o; };
 export const sleb = (n) => { const o = []; for (;;) { const b = n & 0x7f; n >>= 7; if ((n === 0 && !(b & 0x40)) || (n === -1 && (b & 0x40))) { o.push(b); return o; } o.push(b | 0x80); } };
-const vec = (items) => [...uleb(items.length), ...items.flat()];
-const section = (id, bytes) => [id, ...uleb(bytes.length), ...bytes];
-const str = (s) => [...uleb(s.length), ...[...s].map((c) => c.charCodeAt(0))];
+/** A growable byte buffer (no spreading of big arrays: function bodies can be large). */
+class Bytes {
+  constructor(n = 4096) { this.b = new Uint8Array(n); this.n = 0; }
+  room(k) { if (this.n + k > this.b.length) { const nb = new Uint8Array(Math.max(this.b.length * 2, this.n + k)); nb.set(this.b.subarray(0, this.n)); this.b = nb; } }
+  byte(x) { this.room(1); this.b[this.n++] = x; }
+  bytes(a) { this.room(a.length); for (let i = 0; i < a.length; i++) this.b[this.n + i] = a[i]; this.n += a.length; }
+  u(n) { do { let x = n & 0x7f; n >>>= 7; if (n) x |= 0x80; this.byte(x); } while (n); }
+  str(s) { this.u(s.length); for (let i = 0; i < s.length; i++) this.byte(s.charCodeAt(i)); }
+  done() { return this.b.subarray(0, this.n); }
+}
 
 /**
  * module({ types: [[params], [results]], funcImports: [[module, name, type]], globals: [[type, initValue]] (mutable),
@@ -29,12 +36,26 @@ const str = (s) => [...uleb(s.length), ...[...s].map((c) => c.charCodeAt(0))];
  * one memory as env.mem. Function indices count the imported functions first.
  */
 export function module({ types, funcImports = [], globals = [], funcs, exports }) {
-  const typeSec = vec(types.map(([p, r]) => [0x60, ...vec(p.map((t) => [t])), ...vec(r.map((t) => [t]))]));
-  const importSec = vec([...funcImports.map(([m, n, t]) => [...str(m), ...str(n), 0x00, ...uleb(t)]), [...str('env'), ...str('mem'), 0x02, 0x00, ...uleb(1)]]);
-  const funcSec = vec(funcs.map((f) => uleb(f.type)));
-  const globalSec = vec(globals.map(([t, v]) => [t, 0x01, t === T.i64 ? OP.i64_const : OP.i32_const, ...sleb(v), OP.end]));
-  const exportSec = vec(exports.map(([n, i]) => [...str(n), 0x00, ...uleb(i)]));
-  const codeSec = vec(funcs.map((f) => { const b = [...vec(f.locals.map(([n, t]) => [...uleb(n), t])), ...f.body, OP.end]; return [...uleb(b.length), ...b]; }));
-  return new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0, 0, 0, ...section(1, typeSec), ...section(2, importSec), ...section(3, funcSec),
-    ...(globals.length ? section(6, globalSec) : []), ...section(7, exportSec), ...section(10, codeSec)]);
+  const out = new Bytes(1024 + funcs.reduce((a, f) => a + f.body.length + 16, 0));
+  const section = (id, fill) => { const s = new Bytes(); fill(s); out.byte(id); out.u(s.n); out.bytes(s.done()); };
+  out.bytes([0x00, 0x61, 0x73, 0x6d, 0x01, 0, 0, 0]);
+  section(1, (s) => { s.u(types.length); for (const [p, r] of types) { s.byte(0x60); s.u(p.length); s.bytes(p); s.u(r.length); s.bytes(r); } });
+  section(2, (s) => {
+    s.u(funcImports.length + 1);
+    for (const [m, n, t] of funcImports) { s.str(m); s.str(n); s.byte(0x00); s.u(t); }
+    s.str('env'); s.str('mem'); s.byte(0x02); s.byte(0x00); s.u(1);
+  });
+  section(3, (s) => { s.u(funcs.length); for (const f of funcs) s.u(f.type); });
+  if (globals.length) section(6, (s) => { s.u(globals.length); for (const [t, v] of globals) { s.byte(t); s.byte(0x01); s.byte(t === T.i64 ? OP.i64_const : OP.i32_const); s.bytes(sleb(v)); s.byte(OP.end); } });
+  section(7, (s) => { s.u(exports.length); for (const [n, i] of exports) { s.str(n); s.byte(0x00); s.u(i); } });
+  section(10, (s) => {
+    s.u(funcs.length);
+    for (const f of funcs) {
+      const b = new Bytes(f.body.length + 32);
+      b.u(f.locals.length); for (const [n, t] of f.locals) { b.u(n); b.byte(t); }
+      b.bytes(f.body); b.byte(OP.end);
+      s.u(b.n); s.bytes(b.done());
+    }
+  });
+  return out.done();
 }

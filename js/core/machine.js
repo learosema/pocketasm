@@ -100,7 +100,7 @@ export class Machine {
       return r;
     };
     // the JIT (js/core/jit/): made when the core first asks for compiled code
-    const hostJit = (cs, ip) => (this.jit ??= new Jit(x)).compile(cs, ip);
+    const hostJit = (cs, ip) => { const j = (this.jit ??= new Jit(x)); return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip); };
     const hostJitSmc = (lin, len) => this.jit?.invalidate(lin, len);
     x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime, host_dos: hostDos, host_jit: hostJit, host_jit_smc: hostJitSmc } }).exports;
     x._initialize?.();
@@ -152,6 +152,11 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /**
+   * Deferred compiling (jitDeferred = true): hot code waits in a queue until jitDrain(ms) compiles it, between time
+   * slices; else it's compiled the moment it gets hot. Returns the milliseconds it took.
+   */
+  jitDrain(ms) { return this.jit?.drain(ms) ?? 0; }
   /** { compiled, failed, dropped, ms, instrs (compiled instructions), regions (compiled now), runs (calls into compiled code), ran (instructions they ran) } */
   jitStats() {
     const v = new Float64Array(this.x.memory.buffer, this.x.pa_jit_stats(), 2);

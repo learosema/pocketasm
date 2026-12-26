@@ -2,8 +2,7 @@
 // instruction records and groups the code reachable from an entry point into a region of basic blocks (codegen.js
 // turns a region into one wasm function). Every record mirrors what the interpreter (core/src/cpu.cpp) does.
 //
-// Not compiled ('exit': the region ends there, the interpreter runs it): the FPU, MMX/SSE, int/into/int3/iret, hlt,
-// popf/sti, ins/outs, BCD adjustments, enter with a nesting level, protected-mode and system instructions, rdtsc,
+// Not compiled ('exit': the region ends there, the interpreter runs it): the FPU, MMX/SSE, into/int3, hlt, ins/outs, BCD adjustments, enter with a nesting level, protected-mode and system instructions, rdtsc,
 // cpuid, cmpxchg8b, and invalid encodings (the interpreter raises #UD).
 
 export const CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, IF = 512, DF = 1024, OF = 2048;
@@ -12,8 +11,9 @@ export const ES = 0, CS = 1, SS = 2, DS = 3, FS = 4, GS = 5;
 
 const unsupported = (addr, why) => ({ addr, op: 'exit', why, len: 0 });
 /** Ops that end a basic block (control flow). 'str' with a rep prefix ends one too (it falls through). */
-export const BRANCH = new Set(['jcc', 'jmp', 'call', 'ret', 'loop', 'jmpi', 'calli', 'far', 'fari', 'retf']);
-const NO_FALL = new Set(['jmp', 'ret', 'jmpi', 'far', 'fari', 'retf']);
+export const BRANCH = new Set(['jcc', 'jmp', 'call', 'ret', 'loop', 'jmpi', 'calli', 'far', 'fari', 'retf', 'int', 'iret', 'popf', 'sti']);
+// (int, iret, popf and sti end the region: a new CS, or interrupts may become deliverable)
+const NO_FALL = new Set(['jmp', 'ret', 'jmpi', 'far', 'fari', 'retf', 'int', 'iret', 'popf', 'sti']);
 
 /** One instruction at offset `ip` (bytes through rd(offset)). Returns { addr, len, op, ... } or op 'exit'. */
 export function decode(rd, ip) {
@@ -101,6 +101,7 @@ export function decode(rd, ip) {
     case 0x9a: { const off = imm(osz), s = w(); return done({ op: 'far', call: true, off, s, st: true }); }
     case 0x9b: return bad('fwait');
     case 0x9c: return done({ op: 'pushf', st: true });
+    case 0x9d: return done({ op: 'popf' });
     case 0x9e: return done({ op: 'sahf' });
     case 0x9f: return done({ op: 'lahf' });
     case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
@@ -126,6 +127,8 @@ export function decode(rd, ip) {
     case 0xc9: return done({ op: 'leave' });
     case 0xca: return done({ op: 'retf', n: w() });
     case 0xcb: return done({ op: 'retf', n: 0 });
+    case 0xcd: { const n = b(); return done({ op: 'int', n, st: true }); }
+    case 0xcf: return done({ op: 'iret' });
     case 0xd6: return done({ op: 'salc' });
     case 0xd7: return done({ op: 'xlat', seg: seg >= 0 ? seg : DS });
     case 0xe0: case 0xe1: case 0xe2: case 0xe3: { const x = s8(); return done({ op: 'loop', kind: op & 3, target: (i + x) & 0xffff }); }
@@ -151,6 +154,7 @@ export function decode(rd, ip) {
     case 0xf8: return done({ op: 'clc' });
     case 0xf9: return done({ op: 'stc' });
     case 0xfa: return done({ op: 'cli' });
+    case 0xfb: return done({ op: 'sti' });
     case 0xfc: return done({ op: 'cld' });
     case 0xfd: return done({ op: 'std' });
     case 0xfe: { const m = modrm(); if (m.reg > 1) return bad('fe'); return done({ op: 'incdec', dec: m.reg === 1, sz: 1, m, st: mem(m) }); }
@@ -214,7 +218,7 @@ function writes(x) {
 }
 function reads(x) {
   switch (x.op) {
-    case 'jcc': case 'setcc': case 'cmov': case 'pushf': return ARITH;
+    case 'jcc': case 'setcc': case 'cmov': case 'pushf': case 'int': return ARITH;
     case 'alu': case 'alui': return x.aop === 2 || x.aop === 3 ? CF : 0;
     case 'shift': return x.cnt === 'cl' ? ARITH : x.kind === 2 || x.kind === 3 ? CF : 0;
     case 'shd': return x.cnt === 'cl' ? ARITH : 0;
