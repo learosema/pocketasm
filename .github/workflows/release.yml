@@ -47,19 +47,19 @@ jobs:
         env:
           FTP_HOST: ${{ vars.FTP_HOST || 'dd18434.kasserver.com' }}
           FTP_USER: ${{ secrets.FTP_USER }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          LFTP_PASSWORD: ${{ secrets.FTP_PASSWORD }} # (lftp --env-password: never parsed as a command)
           FTP_DIR: ${{ secrets.FTP_DIR }}
         run: |
           DIR=${FTP_DIR:-/}
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
-          lftp -e "
+          getent hosts "$FTP_HOST" || echo "(the runner can't resolve $FTP_HOST)"
+          lftp -u "$FTP_USER" --env-password -e "
             set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
             set net:max-retries 3; set net:timeout 30;
-            open -u \"$FTP_USER\",\"$FTP_PASSWORD\" \"$FTP_HOST\";
             mirror --reverse --only-newer --no-perms --parallel=4 --exclude-glob sw.js --verbose=1 _site \"$DIR\";
             put -O \"$DIR\" _site/sw.js;
             mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --verbose=1 _site \"$DIR\";
-            bye"
+            bye" "$FTP_HOST"
 
       - name: Publish the GitHub release
         env:

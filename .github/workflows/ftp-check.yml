@@ -18,21 +18,21 @@ jobs:
         env:
           FTP_HOST: ${{ vars.FTP_HOST || 'dd18434.kasserver.com' }}
           FTP_USER: ${{ secrets.FTP_USER }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          LFTP_PASSWORD: ${{ secrets.FTP_PASSWORD }} # (lftp --env-password: never parsed as a command)
           FTP_DIR: ${{ secrets.FTP_DIR }}
         run: |
-          for v in FTP_USER FTP_PASSWORD FTP_DIR; do [ -n "${!v}" ] && echo "$v: set" || echo "$v: EMPTY"; done
+          for v in FTP_USER LFTP_PASSWORD FTP_DIR; do [ -n "${!v}" ] && echo "$v: set" || echo "$v: EMPTY"; done
           DIR=${FTP_DIR:-/}
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
           echo "pocketasm ftp check $GITHUB_RUN_ID" > check.txt
-          lftp -e "
+          getent hosts "$FTP_HOST" || echo "(the runner can't resolve $FTP_HOST)"
+          lftp -u "$FTP_USER" --env-password -e "
             set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
-            set net:max-retries 2; set net:timeout 20; set cmd:fail-exit true;
-            open -u \"$FTP_USER\",\"$FTP_PASSWORD\" \"$FTP_HOST\";
+            set net:max-retries 2; set net:timeout 20; set cmd:fail-exit true; debug 3 -t;
             echo '--- logged in, home folder:'; pwd;
             cd \"$DIR\";
             echo '--- the target folder (FTP_DIR):'; pwd; cls -l --sort=name;
             put -O . check.txt -o .pocketasm-ftp-check;
             echo '--- wrote a test file'; rm .pocketasm-ftp-check;
             echo '--- removed it: the settings work';
-            bye"
+            bye" "$FTP_HOST"
