@@ -9,7 +9,7 @@ inline uint64_t u(double v) { return uint64_t(v); }
 } // namespace
 
 uint32_t PitChannel::count(double t) const {
-  if (!counting) return reload & 0xffff;
+  if (!counting) return frozen; // (a control word stops the counter where it is, until a new count is loaded)
   if (!gate && (mode == 2 || mode == 3)) return (held >= 0 ? uint32_t(held) : reload) & 0xffff; // stopped: holds
   const uint64_t e = u(elapsed(*this, t));
   switch (mode) {
@@ -96,7 +96,10 @@ void Pit::write(uint32_t port, uint32_t v, double now) {
     if (mode > 5) mode -= 4; // 6, 7 are aliases of 2, 3
     c.mode = mode;
     c.bcd = uint8_t(v & 1);
-    c.counting = false; // waits for a new count
+    // the counter stops where it is and waits for a new count; reading it meanwhile gives that count (Second
+    // Reality measures a frame this way: count, one frame, control word, read)
+    if (c.counting) c.frozen = uint16_t(c.count(now));
+    c.counting = false;
     c.nullCount = true;
     c.writeHigh = false; c.readHigh = false; c.latched = false;
     if (sel == 0) changed0 = true;
@@ -109,7 +112,10 @@ void Pit::write(uint32_t port, uint32_t v, double now) {
     case 1: load(c, v, now); loaded = true; break;
     case 2: load(c, v << 8, now); loaded = true; break;
     default:
-      if (!c.writeHigh) { c.lowByte = uint8_t(v); c.writeHigh = true; if (c.mode == 0) c.counting = false; }
+      if (!c.writeHigh) {
+        c.lowByte = uint8_t(v); c.writeHigh = true;
+        if (c.mode == 0 && c.counting) { c.frozen = uint16_t(c.count(now)); c.counting = false; } // (mode 0: the first byte stops it)
+      }
       else { c.writeHigh = false; load(c, c.lowByte | (v << 8), now); loaded = true; }
   }
   if (loaded && (port & 3) == 0) changed0 = true;
