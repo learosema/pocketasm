@@ -3,8 +3,10 @@ name: CI
 
 on:
   push:
+    branches-ignore: [main, develop] # (those run it through their deploy workflows: pages.yml, release.yml)
   pull_request:
   workflow_dispatch:
+  workflow_call: # the deploy workflows run the tests first
 
 permissions:
   contents: read
