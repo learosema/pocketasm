@@ -402,7 +402,7 @@ void Machine::vgaChain4(bool on) {
 
 /** The CRTC takes the start address at the vertical retrace: a page flip shows from the next frame on. */
 void Machine::latchStart() {
-  const double f = __builtin_floor((cpu.icount - ipf_ * 0.9) / ipf_); // the last frame whose retrace has begun
+  const double f = __builtin_floor(frameNow() - 0.9); // the last frame whose retrace has begun
   if (f > latchFrame) { latchFrame = f; startLatched = vga.startAddress(); }
 }
 

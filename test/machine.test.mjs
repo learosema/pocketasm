@@ -116,6 +116,36 @@ msg db 'Hello, DOS!', 13, 10, '$'`);
       assert.equal(res, 'exit');
     });
 
+    it('keeps the retrace in step with the PIT when the speed changes (Max retunes it all the time)', () => {
+      // Second Reality times its page flips with the PIT, locked to the retrace once: the retrace must stay at the
+      // same PIT phase whatever the instructions per frame, or its flips land mid-frame (a seam in the scroller)
+      const { m, r } = run(`org 100h
+  mov dx, 3DAh
+again:
+@@: in al, dx
+  test al, 8
+  jnz @b
+@@: in al, dx
+  test al, 8
+  jz @b
+  inc word [count]
+  jmp again
+count dw 0`, { budget: 1 });
+      const at = (m.loadSeg << 4) + r.symbols.get('count').v, frame = 1193182 / 70;
+      const count = () => m.mem[at] | (m.mem[at + 1] << 8);
+      const speeds = [20000, 37000, 26000, 31000, 20000, 45000];
+      let seen = count(), edges = 0;
+      for (let i = 0; edges < 24 && i < 100000; i++) {
+        m.run(100);
+        if (count() === seen) continue;
+        seen = count(); edges++;
+        const phase = (m.x.pa_pit_now() / frame) % 1;
+        assert.ok(Math.abs(phase - 0.9) < 0.02, `retrace ${edges} began at frame phase ${phase.toFixed(3)}, ipf ${m.ipf}`);
+        if (edges % 4 === 0) m.ipf = speeds[edges / 4];
+      }
+      assert.equal(edges, 24);
+    });
+
     it('writes text mode output via B800 and teletype', () => {
       const { m } = run(`org 100h
   mov ax, 0B800h

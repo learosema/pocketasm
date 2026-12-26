@@ -338,9 +338,9 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
     case 0x3da: {
       vga.attrFlip = false; // reading the input status register resets the attribute controller's index/data flip-flop
       // vertical retrace is active during the last 10% of each virtual video frame
-      double t = __builtin_fmod(cpu.icount, ipf_);
-      uint32_t vr = t > ipf_ * 0.9 ? 8 : 0;
-      uint32_t dd = (vr || ((uint64_t(t) >> 4) & 1)) ? 1 : 0;
+      const double f = frameNow();
+      uint32_t vr = f - __builtin_floor(f) > 0.9 ? 8 : 0;
+      uint32_t dd = (vr || ((uint64_t(cpu.icount) >> 4) & 1)) ? 1 : 0;
       return vr | dd;
     }
     default: return 0xff;
