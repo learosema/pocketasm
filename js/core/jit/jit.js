@@ -4,17 +4,27 @@
 import { region } from './x86.js';
 import { generate } from './codegen.js';
 
+/** Does this engine have wasm tail calls (return_call_indirect)? Chrome 112, Firefox 121, Safari 18.2, Node 20. */
+const TAIL_CALLS = (() => {
+  try {
+    // (module (type (func)) (table 1 funcref) (func (return_call_indirect (type 0) (i32.const 0))))
+    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 4, 4, 1, 112, 0, 1,
+      10, 9, 1, 7, 0, 65, 0, 19, 0, 0, 11]));
+  } catch { return false; }
+})();
+
 export class Jit {
   /** x: the core's exports. */
   constructor(x) {
     this.x = x;
-    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 17);
+    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 20);
     this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9], VGAP: l[10], VGALO: l[11], VGALEN: l[12],
-      IDTBASE: l[13], IRQW: l[14], SHADOW: l[15], TOOKINT: l[16] };
+      IDTBASE: l[13], IRQW: l[14], SHADOW: l[15], TOOKINT: l[16], JE: l[17], JEMASK: l[18], IRQREADY: l[19] };
     this.mem = new Uint8Array(x.memory.buffer, this.lay.M, 0x100000);
     this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
     this.table = x.__indirect_function_table;
-    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out, vga_rd: x.pa_jit_vga_read, vga_wr: x.pa_jit_vga_write } };
+    this.chain = TAIL_CALLS; // (chained regions: see codegen.js chainExit)
+    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out, vga_rd: x.pa_jit_vga_read, vga_wr: x.pa_jit_vga_write, tbl: x.__indirect_function_table } };
     this.free = [];            // table slots to reuse
     this.regions = new Set();  // { cs, ip, slot, lins }
     this.byChunk = new Map();  // 256-byte chunk of linear memory -> the regions with code in it
@@ -53,7 +63,7 @@ export class Jit {
     if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
     let fn;
     try {
-      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay)), this.imports).exports.run;
+      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay, { chain: this.chain })), this.imports).exports.run;
     } catch (err) {
       this.stats.failed++;
       if (typeof console !== 'undefined') console.warn(`JIT: ${cs.toString(16)}:${ip.toString(16)}: ${err.message}`);

@@ -51,7 +51,7 @@ void SbDsp::startDma(double t, Dma8 m, uint32_t n, bool autoinit) {
   blockLen = n;
   consumed = 0;
   blockStart = t;
-  machine->cpu.irqWindow = 1; // events() picks up the new block end
+  machine->cpu.irqWindow = 2; // events() picks up the new block end
 }
 
 double SbDsp::nextEvent() const {
@@ -106,7 +106,7 @@ void SbDsp::command(double t) {
     case 0x48: blockSize = a; break;
     case 0x80: startDma(t, SILENCE, a + 1, false); break;
     case 0xd0: if (mode != NONE && !paused) { advance(t); paused = true; pauseStart = t; } break;
-    case 0xd4: if (paused) { blockStart += t - pauseStart; paused = false; machine->cpu.irqWindow = 1; } break;
+    case 0xd4: if (paused) { blockStart += t - pauseStart; paused = false; machine->cpu.irqWindow = 2; } break;
     case 0xd1: speaker = true; record(t, level); break;
     case 0xd3: speaker = false; record(t, level); break;
     case 0xd8: push(speaker ? 0xff : 0x00); break;
@@ -115,7 +115,7 @@ void SbDsp::command(double t) {
     case 0xe1: push(2); push(1); break;                                                     // version 2.01
     case 0xe4: testReg = args[0]; break;
     case 0xe8: push(testReg); break;
-    case 0xf2: pic->raise(IRQ); machine->cpu.irqWindow = 1; break;                           // trigger IRQ
+    case 0xf2: pic->raise(IRQ); machine->cpu.irqWindow = 2; break;                           // trigger IRQ
     case 0xf8: push(0); break;
     default: break;
   }

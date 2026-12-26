@@ -111,6 +111,34 @@ really draws 70 frames a second): 96% compiled, ~63 MIPS vs ~22 interpreted (~2.
 preset takes ~0.33 s instead of ~0.97 s; identical to the interpreter over 1,200 million instructions. The interpreter
 itself is as fast as on main (mandel +0.2% over 14 alternating runs).
 
+## Chaining (J5)
+
+Second Reality spends most of its time waiting for the next frame in a loop of tiny pieces (far call, `int 0FCh`,
+`sti`, an indirect call, `iret`, `retf`): about 6 instructions per call into compiled code, every call ending at a
+dynamic exit. The run loop's dispatch took ~22% of the time, `events()` after `sti`/`iret` ~11%.
+
+- **`irqWindow` 1 or 2:** `sti`, `popf`, `iret` and the end of an interrupt shadow set 1 (IF may have changed): the run
+  loop only checks `irqNow()` (IF, no shadow, a PIC request, a mouse event or a queued key) instead of running
+  `events()`; devices (PIC/PIT/DMA/SB writes), exceptions and paging set 2 (`events()` runs). Everything else
+  `events()` does is scheduled by `nextEvent`. Not with the trap flag: `run()` single-steps then (Second Reality's
+  unpacker decrypts itself under TF).
+- **Chaining:** at a dynamic exit a region looks up the next entry in the core's table (`jitE`, same hash as
+  `jitSlot`) and goes on with `return_call_indirect` (wasm tail calls: no stack growth), passing the count so far
+  (third parameter; `b0 = budget + acc`, so in/out see the chain's exact count). Only when: this region ran
+  something (one that stops before its first instruction would chain to itself), budget left, no stop from in/out,
+  no write into compiled code, no shadow, no TF, not into the BIOS, and `irqWindow` 0, or 1 with no interrupt to
+  deliver (`IRQREADY`: the run loop's view of the PIC, mouse and keyboard, recomputed after every port access from
+  compiled code, since reading a Sound Blaster port can raise IRQ 5). Engines without tail calls (feature-detected)
+  return to the run loop as before.
+- **Registers in and out:** the prologue is built after the body and loads only the registers and segment bases the
+  body uses; the epilogue stores only those it wrote. With chaining this is what made the difference: chaining alone
+  moved the cost of each boundary from C++ into wasm.
+
+Results (Node, i5-7200U): Second Reality 69 → 80 MIPS (+15%), the interpreter-in-asm benchmark +10%, the loop
+benchmarks unchanged; 6 → ~30 instructions per call from the run loop. Identical to the interpreter over 1200M
+instructions of Second Reality. Also found: the BIOS stubs' `iret` doesn't set `irqWindow`, so a pending IRQ waits
+until the program's next `sti`/`iret` (both paths alike).
+
 ## Testing
 
 `test/jit.test.mjs` runs every program twice, JIT off and on, for the same number of instructions, and compares
@@ -150,6 +178,6 @@ the core that often, and before each event the interpreter runs the part of the 
 
 ## Next
 
-- **Later:** the cost of each call (registers in and out), regions that call each other directly, flag liveness across blocks, compiling
+- **Later:** bigger regions (follow `call`/`ret` pairs inside a region), flag liveness across blocks, compiling
   in the background (a compile takes ~1–3 ms), code that patches itself in a loop (compile such bytes as data reads
   instead of recompiling).

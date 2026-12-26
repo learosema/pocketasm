@@ -35,7 +35,7 @@ const NO_VGA = 0x40000000;
 
 /** A function body under construction (straight into a byte buffer), with block nesting depth for branches. */
 class Fn {
-  constructor() { this.buf = new Uint8Array(8192); this.n = 0; this.depth = 0; }
+  constructor() { this.buf = new Uint8Array(8192); this.n = 0; this.depth = 0; this.used = new Uint8Array(64); } // used[local]: 1 read, 2 written
   get c() { return this.buf.subarray(0, this.n); }
   byte(x) {
     if (this.n === this.buf.length) { const nb = new Uint8Array(this.buf.length * 2); nb.set(this.buf); this.buf = nb; }
@@ -44,9 +44,9 @@ class Fn {
   u(v) { do { let x = v & 0x7f; v >>>= 7; if (v) x |= 0x80; this.byte(x); } while (v); return this; }
   s(v) { for (;;) { const x = v & 0x7f; v >>= 7; if ((v === 0 && !(x & 0x40)) || (v === -1 && (x & 0x40))) { this.byte(x); return this; } this.byte(x | 0x80); } }
   e(...xs) { for (let i = 0; i < xs.length; i++) this.byte(xs[i]); return this; }
-  get(l) { this.byte(OP.local_get); return this.u(l); }
-  set(l) { this.byte(OP.local_set); return this.u(l); }
-  tee(l) { this.byte(OP.local_tee); return this.u(l); }
+  get(l) { this.used[l] |= 1; this.byte(OP.local_get); return this.u(l); }
+  set(l) { this.used[l] |= 2; this.byte(OP.local_set); return this.u(l); }
+  tee(l) { this.used[l] |= 2; this.byte(OP.local_tee); return this.u(l); }
   k(v) { this.byte(OP.i32_const); return this.s(v | 0); }
   k64(v) {
     let n = BigInt(v);
@@ -76,13 +76,14 @@ class Fn {
  * lay: the core's addresses { R, S, IP, FL, M (memory base), CM (code map), SMC (smc address + 1), SMCLEN, CSLIN,
  * STOP (set by in/out when the run loop must take over) }. Returns the module's bytes.
  */
-export function generate(reg, lay) {
+export function generate(reg, lay, { chain = false } = {}) {
   const { R, S, M, CM } = lay;
   const N = reg.blocks.length;
-  // params: 0 budget, 1 pc (the block to start at); locals (i32): 2..9 r0-r7; 10 fk 11 fr 12 fa 13 fb 14 fl;
-  // 15..20 segment bases; 21 t 22 ta 23 tb 24 addr 25 ipx 26 b0 27 t2 28 off 29 hit 30 ex 31 eo 32 dl 33 tv; (i64) 34 q 35 q2
-  const L = { budget: 0, pc: 1, r: (n) => 2 + n, fk: 10, fr: 11, fa: 12, fb: 13, fl: 14, sb: (s) => 15 + s, t: 21, ta: 22, tb: 23,
-    addr: 24, ipx: 25, b0: 26, t2: 27, off: 28, hit: 29, ex: 30, eo: 31, dl: 32, tv: 33, q: 34, q2: 35 };
+  // params: 0 budget, 1 pc (the block to start at), 2 acc (instructions the regions before it in a chain ran);
+  // locals (i32): 3..10 r0-r7; 11 fk 12 fr 13 fa 14 fb 15 fl; 16..21 segment bases; 22 t 23 ta 24 tb 25 addr 26 ipx 27 b0
+  // 28 t2 29 off 30 hit 31 ex 32 eo 33 dl 34 tv; (i64) 35 q 36 q2
+  const L = { budget: 0, pc: 1, acc: 2, r: (n) => 3 + n, fk: 11, fr: 12, fa: 13, fb: 14, fl: 15, sb: (s) => 16 + s, t: 22, ta: 23, tb: 24,
+    addr: 25, ipx: 26, b0: 27, t2: 28, off: 29, hit: 30, ex: 31, eo: 32, dl: 33, tv: 34, q: 35, q2: 36 };
   const f = new Fn();
   let blockNo = 0;
   const toL = () => N - 1 - blockNo + f.depth, toExit = () => N - blockNo + f.depth;
@@ -698,14 +699,45 @@ export function generate(reg, lay) {
     if (x.st) smcExit(x);
   }
 
-  // entry: registers into locals
-  for (let n = 0; n < 8; n++) f.k(R + 4 * n).mem(OP.i32_load, 2, 0).set(L.r(n));
-  for (let s = 0; s < 6; s++) f.k(S + 2 * s).mem(OP.i32_load16_u, 1, 0).k(4).e(OP.i32_shl).set(L.sb(s));
-  f.k(lay.FL).mem(OP.i32_load, 2, 0).set(L.fl);
-  f.k(lay.VGAP).mem(OP.i32_load8_u, 0, 0);
-  f.If(() => { f.k(lay.VGALO).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VLO).k(lay.VGALEN).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VL); },
-    () => { f.k(NO_VGA).e(OP.global_set, G_VLO).k(0).e(OP.global_set, G_VL); });
-  f.get(L.budget).set(L.b0);
+  /**
+   * Chaining (with wasm tail calls): instead of returning to Machine::jitLoop, go straight on to the compiled entry at
+   * CS:IP when nothing needs the run loop: progress made, budget left (the next event is further away), no stop from in/out, no write
+   * into compiled code, no interrupt shadow, no trap flag, and sti/iret/popf with no interrupt to deliver (IRQREADY:
+   * the run loop's view of the PIC, mouse and keyboard, set before it called the first region).
+   */
+  function chainExit() {
+    f.get(L.budget).k(0).e(OP.i32_gt_s);
+    f.get(L.b0).get(L.acc).e(OP.i32_sub).get(L.budget).e(OP.i32_gt_s, OP.i32_and); // (this region ran something: one that stops before its first instruction would chain to itself)
+    f.k(lay.STOP).mem(OP.i32_load8_u, 0, 0).k(lay.SMC).mem(OP.i32_load, 2, 0).e(OP.i32_or).k(lay.SHADOW).mem(OP.i32_load8_u, 0, 0).e(OP.i32_or).e(OP.i32_eqz, OP.i32_and);
+    f.get(L.fl).k(TF).e(OP.i32_and, OP.i32_eqz, OP.i32_and);
+    f.If(() => {
+      // irqWindow: 0 goes on; 1 (sti/iret/popf) goes on (cleared) if no interrupt can be delivered; 2 (a device) stops
+      f.k(lay.IRQW).mem(OP.i32_load8_u, 0, 0).set(L.t);
+      f.get(L.t).e(OP.i32_eqz);
+      f.get(L.t).k(1).e(OP.i32_eq).get(L.fl).k(9).e(OP.i32_shr_u).k(lay.IRQREADY).mem(OP.i32_load8_u, 0, 0).e(OP.i32_and).k(1).e(OP.i32_and, OP.i32_eqz, OP.i32_and); // (IF is bit 9)
+      f.e(OP.i32_or);
+      f.If(() => {
+        f.k(lay.IRQW).k(0).mem(OP.i32_store8, 0, 0);
+        f.k(S + 2 * CS).mem(OP.i32_load16_u, 1, 0).set(L.ta);
+        f.get(L.ta).k(0xf000).e(OP.i32_ne); // (not into the BIOS: its services run in the core)
+        f.If(() => {
+          // key = CS << 16 | IP; its entry: jitE[(key ^ key >> 14 ^ key >> 20) & (JIT_SLOTS - 1)] ({ key, fn, count, pc })
+          f.get(L.ta).k(16).e(OP.i32_shl).get(L.ipx).k(0xffff).e(OP.i32_and, OP.i32_or).set(L.tb);
+          f.get(L.tb).get(L.tb).k(14).e(OP.i32_shr_u, OP.i32_xor).get(L.tb).k(20).e(OP.i32_shr_u, OP.i32_xor);
+          f.k(lay.JEMASK).e(OP.i32_and).k(4).e(OP.i32_shl).k(lay.JE).e(OP.i32_add).set(L.addr);
+          f.get(L.addr).mem(OP.i32_load, 2, 0).get(L.tb).e(OP.i32_eq);
+          f.get(L.addr).mem(OP.i32_load, 2, 4).k(0).e(OP.i32_gt_s).e(OP.i32_and);
+          f.If(() => {
+            f.get(L.budget).get(L.addr).mem(OP.i32_load, 2, 12).get(L.b0).get(L.budget).e(OP.i32_sub);
+            f.get(L.addr).mem(OP.i32_load, 2, 4);
+            f.e(OP.return_call_indirect).u(0).u(0); // type 0 (run), table 0 (the core's)
+          });
+        });
+      });
+    });
+  }
+
+  f.get(L.budget).get(L.acc).e(OP.i32_add).set(L.b0); // (counts include the regions before this one in a chain)
   f.e(OP.block, T.void, OP.loop, T.void);
   for (let i = 0; i < N; i++) f.e(OP.block, T.void);
   f.get(L.pc).e(OP.br_table).u(N); for (let i = 0; i < N; i++) f.u(i); f.u(0);
@@ -718,20 +750,34 @@ export function generate(reg, lay) {
     for (const x of bb.list) gen(x);
   }
   f.e(OP.end, OP.end); // loop, exit block
-  // write back
-  for (let n = 0; n < 8; n++) f.k(R + 4 * n).get(L.r(n)).mem(OP.i32_store, 2, 0);
+  // write back (the registers the region wrote: region boundaries are frequent, chained or not)
+  const wrote = (n) => f.used[L.r(n)] & 2;
+  for (let n = 0; n < 8; n++) if (wrote(n)) f.k(R + 4 * n).get(L.r(n)).mem(OP.i32_store, 2, 0);
   f.k(lay.IP).get(L.ipx).mem(OP.i32_store, 2, 0);
   mat(); f.k(lay.FL).get(L.fl).mem(OP.i32_store, 2, 0);
+  if (chain) chainExit();
   f.get(L.b0).get(L.budget).e(OP.i32_sub);
+
+  // entry (emitted last, placed first): the registers and segment bases the region uses into locals
+  const pro = new Fn();
+  for (let n = 0; n < 8; n++) if (f.used[L.r(n)]) pro.k(R + 4 * n).mem(OP.i32_load, 2, 0).set(L.r(n));
+  for (let s = 0; s < 6; s++) if (f.used[L.sb(s)]) pro.k(S + 2 * s).mem(OP.i32_load16_u, 1, 0).k(4).e(OP.i32_shl).set(L.sb(s));
+  pro.k(lay.FL).mem(OP.i32_load, 2, 0).set(L.fl);
+  pro.k(lay.VGAP).mem(OP.i32_load8_u, 0, 0);
+  pro.If(() => { pro.k(lay.VGALO).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VLO).k(lay.VGALEN).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VL); },
+    () => { pro.k(NO_VGA).e(OP.global_set, G_VLO).k(0).e(OP.global_set, G_VL); });
+  const body = new Uint8Array(pro.n + f.n);
+  body.set(pro.c); body.set(f.c, pro.n);
 
   const i32 = T.i32;
   return module({
-    types: [[[i32, i32], [i32]], [[i32, i32, i32, i32, i32], [i32]], [[i32, i32], [i32]], [[i32, i32, i32], [i32]], [[i32, i32, i32, i32], []],
+    types: [[[i32, i32, i32], [i32]], [[i32, i32, i32, i32, i32], [i32]], [[i32, i32], [i32]], [[i32, i32, i32], [i32]], [[i32, i32, i32, i32], []],
       [[i32, i32, i32, i32, i32, i32], [i32]], [[i32], [i32]], [[i32, i32], []]],
     funcImports: [['env', 'io_in', 3], ['env', 'io_out', 4], ['env', 'vga_rd', 6], ['env', 'vga_wr', 7]],
+    table: chain,
     globals: [[i32, 0], [i32, NO_VGA], [i32, 0]],
     funcs: [
-      { type: 0, locals: [[32, i32], [2, T.i64]], body: f.c },
+      { type: 0, locals: [[32, i32], [2, T.i64]], body },
       { type: 1, locals: [[3, i32]], body: matBody() },
       { type: 2, locals: [], body: ld16Body() },
       { type: 3, locals: [[3, i32]], body: st16Body() },

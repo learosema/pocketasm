@@ -180,6 +180,7 @@ public:
   uint32_t jitSmcAddr = 0; // compiled code wrote into compiled code: the address + 1 (it returned right after the write)
   uint32_t jitSmcLen = 0;
   double jitIc0 = 0;       // icount when compiled code was called (in/out set the exact count meanwhile)
+  uint8_t jitIrqReady = 0; // (for chained regions) an interrupt could be delivered if IF were set: PIC, mouse, keyboard
   uint8_t jitStop = 0;     // set by in/out from compiled code: the run loop must take over (it returns then)
   /** in/out from compiled code: `done` instructions ran so far (the in/out included). */
   uint32_t jitIn(uint32_t port, int sz, uint32_t done) {
@@ -194,7 +195,10 @@ public:
     cpu.icount = ic; jitCheck();
     if (cpu.vgaPlanar != planar || cpu.vgaLo != lo || cpu.vgaLen != len) jitStop = 1; // (compiled code read the VGA's map at its entry)
   }
-  void jitCheck() { jitStop = cpu.irqWindow || !cpu.realFast || cpu.csD || cpu.ssB || cpu.halted || exited || !jitOn ? 1 : 0; }
+  void jitCheck() {
+    jitStop = cpu.irqWindow || !cpu.realFast || cpu.csD || cpu.ssB || cpu.halted || exited || !jitOn ? 1 : 0;
+    jitIrqReady = (!noIrq && (pic.pending() >= 0 || mouse.pending || scanLen)) ? 1 : 0; // (a port access can raise an IRQ: SB DMA)
+  }
   /** compiled code in a planar VGA mode: a byte in the VGA's window [vgaLo, vgaLo + vgaLen) */
   uint32_t jitVgaRead(uint32_t a) { return vga.read(a - cpu.vgaLo); }
   void jitVgaWrite(uint32_t a, uint32_t v) { vga.write(a - cpu.vgaLo, uint8_t(v)); }
@@ -330,6 +334,7 @@ private:
   void vgaChain4(bool on);
   void syncVgaMap() { cpu.vgaPlanar = vga.planarWindow(cpu.vgaLo, cpu.vgaLen) ? 1 : 0; }
   void latchStart();
+  bool irqNow() const;
   uint32_t startLatched = 0;   // CRTC start address as of the last vertical retrace (page flips take effect then)
   double latchFrame = -1;      // the virtual frame whose retrace latched it
   bool events();
