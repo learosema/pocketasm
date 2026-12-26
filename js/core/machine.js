@@ -152,10 +152,10 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
-  /** { compiled, failed, dropped, ms, instrs (compiled instructions), runs (calls into compiled code), ran (instructions they ran) } */
+  /** { compiled, failed, dropped, ms, instrs (compiled instructions), regions (compiled now), runs (calls into compiled code), ran (instructions they ran) } */
   jitStats() {
     const v = new Float64Array(this.x.memory.buffer, this.x.pa_jit_stats(), 2);
-    return { compiled: 0, failed: 0, dropped: 0, ms: 0, instrs: 0, ...this.jit?.stats, runs: v[0], ran: v[1] };
+    return { compiled: 0, failed: 0, dropped: 0, ms: 0, instrs: 0, ...this.jit?.stats, regions: this.jit?.regions.size ?? 0, runs: v[0], ran: v[1] };
   }
 
   /**

@@ -1470,6 +1470,21 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       await settings(page, async () => assert.ok(await page.isEnabled('#set-main')));
     });
 
+    it('compiles hot code unless "Compile hot code (JIT)" is off (this device)', async () => {
+      await settings(page, async () => assert.ok(await page.isChecked('#set-jit')));
+      await setSource(page, `org 100h\n        mov cx, 0\nl:      add ax, cx\n        loop l\n        jmp l`);
+      await run(page);
+      await page.waitForFunction(async () => (await window.__pocketasm.machine.jitStats()).ran > 100000, null, { polling: 200 });
+      await page.click('#btn-pause');
+      await settings(page, () => page.uncheck('#set-jit'));
+      assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.jit')), 'off');
+      const s = await app(page, (p) => p.machine.jitStats());
+      assert.equal(s.on, false);
+      assert.equal(s.regions, 0); // (turning it off throws the compiled code away)
+      await settings(page, () => page.check('#set-jit'));
+      assert.equal((await app(page, (p) => p.machine.jitStats())).on, true);
+    });
+
     it('hides the folder trust setting for projects in the browser', async () => {
       await settings(page, async () => assert.ok(await page.locator('#set-trust-row').isHidden()));
     });

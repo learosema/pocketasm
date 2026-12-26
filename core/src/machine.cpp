@@ -1003,7 +1003,7 @@ void Machine::jitLoop(double limit) {
   CPU &c = cpu;
   bool probe = true;
   for (;;) {
-    if (probe && !c.shadow && !c.vgaPlanar && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
+    if (probe && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
       const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
       JitEntry &e = jitSlot(key);
       if (e.key == key) {

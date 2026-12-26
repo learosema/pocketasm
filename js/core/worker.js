@@ -16,6 +16,7 @@ import { Drive, ATTR } from './dosfs.js';
 import { MEM_SIZE } from '../x86.js';
 
 const m = new Machine();
+m.jitEnabled = true; // (compiled hot code: on by default, Settings can turn it off)
 
 // DOS drives: the project's drives (C: and pasm.json "drives") come from the UI, which owns the project; what a program
 // changes on them goes back to the UI ({type: 'fs'}), which saves it.
@@ -274,6 +275,8 @@ const COMMANDS = {
   audio({ port, rate }) { audioPort = port; m.audioRate = rate; },
   mute({ on }) { muted = !!on; },
   midiMode({ mode }) { m.midiMode = mode; },
+  jit({ on }) { m.jitEnabled = on; },
+  jitStats() { return { on: m.jitEnabled, ...m.jitStats() }; },
   midiIn({ bytes }) { for (const b of bytes) m.midiIn(b); },
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
   /** The debugger's memory view at a linear address (beyond 1 MB, protected mode): sent with every snapshot. null: none. */
@@ -283,7 +286,7 @@ const COMMANDS = {
 };
 let memWin = null;
 
-const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply']); // no snapshot needed afterwards
+const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats']); // no snapshot needed afterwards
 
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();

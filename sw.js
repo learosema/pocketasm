@@ -1,5 +1,5 @@
 // Cache-first app shell. Bump VERSION when files change so that clients pick up the update.
-const VERSION = 'pocketasm-v60';
+const VERSION = 'pocketasm-v61';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/asm.js', 'js/nasm.js', 'js/x86.js', 'js/remote.js', 'js/core/machine.js', 'js/core/worker.js', 'js/core/pace.js', 'js/core/dosfs.js',
   'js/core/jit/jit.js', 'js/core/jit/x86.js', 'js/core/jit/codegen.js', 'js/core/jit/wasm.js',

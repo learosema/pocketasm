@@ -1355,6 +1355,10 @@ for (const id of ['midiout', 'midiin']) $(id).addEventListener('pointerdown', ()
 $('midiout').addEventListener('focus', () => { midi.request(); }, { once: true });
 $('midiout').addEventListener('change', () => { store.set('midiout', $('midiout').value); midi.setOutput($('midiout').value); });
 $('midiin').addEventListener('change', () => { store.set('midiin', $('midiin').value); midi.setInput($('midiin').value); });
+// the JIT (compiled hot code): on unless turned off on this device
+$('set-jit').checked = store.get('jit', 'on') !== 'off';
+machine.jit = $('set-jit').checked;
+$('set-jit').addEventListener('change', () => { store.set('jit', $('set-jit').checked ? 'on' : 'off'); machine.jit = $('set-jit').checked; });
 
 $('run-sound').addEventListener('click', () => $('btn-sound').click());
 $('btn-sound').addEventListener('click', () => {

@@ -6,6 +6,11 @@ The trap flag works like on the CPU: while TF is set, INT 1 follows every instru
 protected demos and games decrypt their code that way). An `.exe` is loaded like DOS loads it: the program image its
 header describes; data appended to the file (a demo's music and pictures) stays in the file for the program to read.
 
+Hot code runs compiled: in plain real mode, code that runs often is translated to WebAssembly while the program runs
+(a JIT), which makes CPU-heavy programs several times faster. It behaves exactly like the interpreter, instruction for
+instruction, and code that changes itself is noticed byte by byte. The debugger always steps with the interpreter;
+Settings › This device › *Compile hot code (JIT)* turns it off.
+
 ## Memory
 
 | Address | What's there |
