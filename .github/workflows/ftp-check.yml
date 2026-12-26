@@ -1,0 +1,38 @@
+# Checks the FTPS settings for pocketasm.app without deploying: logs in (certificate verified), shows the target folder,
+# writes a small test file there and removes it again. Run it from the Actions tab.
+name: FTP check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/release-upload] # (the first check; removed before merging)
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in, list, write and remove a test file
+        env:
+          FTP_HOST: ${{ vars.FTP_HOST || 'dd18434.kasserver.com' }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ secrets.FTP_DIR }}
+        run: |
+          for v in FTP_USER FTP_PASSWORD FTP_DIR; do [ -n "${!v}" ] && echo "$v: set" || echo "$v: EMPTY"; done
+          DIR=${FTP_DIR:-/}
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
+          echo "pocketasm ftp check $GITHUB_RUN_ID" > check.txt
+          lftp -e "
+            set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
+            set net:max-retries 2; set net:timeout 20; set cmd:fail-exit true;
+            open -u \"$FTP_USER\",\"$FTP_PASSWORD\" \"$FTP_HOST\";
+            echo '--- logged in, home folder:'; pwd;
+            cd \"$DIR\";
+            echo '--- the target folder (FTP_DIR):'; pwd; cls -l --sort=name;
+            put -O . check.txt -o .pocketasm-ftp-check;
+            echo '--- wrote a test file'; rm .pocketasm-ftp-check;
+            echo '--- removed it: the settings work';
+            bye"
