@@ -1,8 +1,8 @@
 # A release: every push to main (or a manual run) is tested, built, uploaded to pocketasm.app by FTPS and then
 # published as a GitHub release named by its TrunkVer (with the site as a .zip): no release for a failed upload.
 #
-# Secrets: FTP_HOST (the server's name, optionally with :port; ftp:// and a path are ignored), FTP_USER, FTP_PASSWORD,
-# FTP_DIR (the site's folder on the server, e.g. /htdocs).
+# The server: pocketasm.app's host at the provider (its certificate is *.kasserver.com, so that name is the one that
+# verifies; a repository variable FTP_HOST overrides it). Secrets: FTP_USER, FTP_PASSWORD, FTP_DIR (the site's folder).
 name: Release
 
 on:
@@ -45,25 +45,17 @@ jobs:
       # starts the update in browsers), then the files the new version no longer has are removed.
       - name: Upload to pocketasm.app (FTPS)
         env:
-          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_HOST: ${{ vars.FTP_HOST || 'dd18434.kasserver.com' }}
           FTP_USER: ${{ secrets.FTP_USER }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
           FTP_DIR: ${{ secrets.FTP_DIR }}
         run: |
-          # the host as typed into a secret: without spaces, scheme or path (says what it removed, never the value)
-          HOST=$(printf %s "$FTP_HOST" | tr -d '[:space:]')
-          [ "$HOST" != "$FTP_HOST" ] && echo "FTP_HOST: removed whitespace"
-          case "$HOST" in *://*) echo "FTP_HOST: removed the scheme"; HOST=${HOST#*://};; esac
-          case "$HOST" in */*) echo "FTP_HOST: removed a path"; HOST=${HOST%%/*};; esac
-          case "$HOST" in *@*) echo "FTP_HOST: removed user@"; HOST=${HOST##*@};; esac
-          [ -z "$HOST" ] && { echo "FTP_HOST is empty"; exit 1; }
-          getent hosts "${HOST%%:*}" >/dev/null || { echo "FTP_HOST: the name doesn't resolve (${#HOST} characters)"; exit 1; }
           DIR=${FTP_DIR:-/}
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp >/dev/null
           lftp -e "
             set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
             set net:max-retries 3; set net:timeout 30;
-            open -u \"$FTP_USER\",\"$FTP_PASSWORD\" \"$HOST\";
+            open -u \"$FTP_USER\",\"$FTP_PASSWORD\" \"$FTP_HOST\";
             mirror --reverse --only-newer --no-perms --parallel=4 --exclude-glob sw.js --verbose=1 _site \"$DIR\";
             put -O \"$DIR\" _site/sw.js;
             mirror --reverse --delete --only-newer --no-perms --exclude-glob sw.js --verbose=1 _site \"$DIR\";
