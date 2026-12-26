@@ -486,3 +486,6 @@ dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, ca
 #pm .pmtab summary { cursor: pointer; color: var(--dim); }
 #pm .pmd { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 5ch; text-indent: -5ch; font-size: 12px; }
 #pm .pmd.np { color: var(--dim); }
+
+/* the speed select shows Max's live speed ("Max (18 M/s)"): one digit or two mustn't move the buttons next to it */
+#speed, #sw-speed { min-width: 10em; font-variant-numeric: tabular-nums; }
