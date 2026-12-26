@@ -1485,6 +1485,17 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       assert.equal((await app(page, (p) => p.machine.jitStats())).on, true);
     });
 
+    it('keeps the speed select\'s width when Max\'s live speed goes from two digits to one', async () => {
+      const at = (label) => page.evaluate((t) => {
+        const sel = document.querySelector('#speed'), max = [...sel.options].find((o) => o.value === 'max');
+        max.text = t; sel.value = 'max';
+        return { w: sel.getBoundingClientRect().width, next: document.querySelector('#btn-screen, #speed + *').getBoundingClientRect().left };
+      }, label);
+      const two = await at('Max (88 M/s)'), one = await at('Max (5 M/s)');
+      assert.deepEqual(one, two);
+      await page.evaluate(() => { const sel = document.querySelector('#speed'); [...sel.options].find((o) => o.value === 'max').text = 'Max'; sel.value = '20000'; });
+    });
+
     it('hides the folder trust setting for projects in the browser', async () => {
       await settings(page, async () => assert.ok(await page.locator('#set-trust-row').isHidden()));
     });
