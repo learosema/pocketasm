@@ -61,6 +61,11 @@ function applyFs({ letter, path, data, dir, deleted }) {
 let frameDiv = 1;
 let running = false;
 let last = 0, lastSnap = 0, timer = 0;
+// While running, the UI asks for a picture at each display refresh ('frame'), so what it draws is as fresh as the
+// time slices allow and evenly spaced. Without those requests (a hidden tab, a test) snapshots follow the clock.
+const FRAME_MIN_MS = 8; // at most this often (a 144 Hz display doesn't need every refresh)
+const PULL_TIMEOUT_MS = 100; // no request for this long: back to the clock
+let lastPull = -1e9, snapWanted = false;
 let outSent = 0;
 const free = []; // memory buffers the UI gave back
 let audioPort = null, muted = false, audioSent = 0; // PC speaker samples go straight to the AudioWorklet
@@ -102,6 +107,7 @@ function snapshot() {
     },
   }, [buf]);
   lastSnap = performance.now();
+  snapWanted = false;
 }
 
 // the Max speed (pace.js): busy time and length of the current measuring window, and whether work was dropped
@@ -147,7 +153,8 @@ function tick() {
     return;
   }
   const jitMs = m.jitDrain(JIT_DRAIN_MS);
-  if (performance.now() - lastSnap > 15) snapshot();
+  const t = performance.now();
+  if (snapWanted ? t - lastSnap >= FRAME_MIN_MS : t - lastPull > PULL_TIMEOUT_MS && t - lastSnap > 15) snapshot();
   pace(performance.now() - now - jitMs, dt, dropped, res === 'wait' || !!m.cpu.halted, m.cpu.icount - m.idled - ic0); // (compiling isn't the program's speed)
   timer = setTimeout(tick, 1);
 }
@@ -287,11 +294,16 @@ const COMMANDS = {
   /** The debugger's memory view at a linear address (beyond 1 MB, protected mode): sent with every snapshot. null: none. */
   /** The debugger edits a register, the flags or memory (see Machine.edit). */
   edit({ change }) { m.edit(change); },
+  /** The UI is about to draw: a snapshot now (between two time slices), or after the next slice if the last was very recent. */
+  frame() {
+    lastPull = performance.now();
+    if (!running || lastPull - lastSnap >= FRAME_MIN_MS) snapshot(); else snapWanted = true;
+  },
   memWindow({ addr, len }) { memWin = addr == null ? null : { addr: addr >>> 0, len: Math.min(len | 0, 256) }; },
 };
 let memWin = null;
 
-const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats']); // no snapshot needed afterwards
+const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
 
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();

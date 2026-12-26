@@ -144,6 +144,8 @@ export class RemoteMachine {
   /** Max speed: the worker finds the instructions per frame this device can run in real time (liveIpf: what it uses). */
   get autoSpeed() { return !!this._auto; }
   set autoSpeed(v) { this._auto = !!v; this._postSpeed(); }
+  /** Asks for a fresh snapshot for the next display refresh (the worker leaves out requests that come too close). */
+  requestFrame() { this._post({ cmd: 'frame' }); }
   _postSpeed() { this._post({ cmd: 'speed', ipf: this._ipf, frameDiv: this._frameDiv, auto: !!this._auto }); }
   /** Slow-mo: the whole machine (CPU, video, timer) runs this many times slower. */
   get frameDiv() { return this._frameDiv; }

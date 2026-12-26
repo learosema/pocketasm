@@ -1249,10 +1249,12 @@ function showMaxSpeed() {
 $('speed').value = store.get('speed', '20000');
 if (!$('speed').value) $('speed').value = '20000';
 
-// While running, the display follows the worker's snapshots: draw the newest one once per display frame.
+// While running, the display follows the worker's snapshots: draw the newest one once per display frame, and ask
+// for the next (so the pictures come at the display's pace, not the worker's clock).
 let drawnVersion = -1, waitShown = false;
 function renderLoop() {
   if (!running) return;
+  machine.requestFrame?.();
   if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); if ($('speed').value === 'max') showMaxSpeed(); }
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
