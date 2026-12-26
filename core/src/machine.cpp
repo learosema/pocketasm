@@ -941,7 +941,7 @@ int Machine::run(double budget) {
     else if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
       c.stepPaged();
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
-    } else if (jitOn && c.realFast && !c.csD && !untilOn && !bpCount) {
+    } else if (jitOn && c.realFast && !c.csD && !c.ssB && !untilOn && !bpCount) {
       jitLoop(limit);
     } else {
       c.step();
@@ -968,16 +968,17 @@ int Machine::run(double budget) {
 /* ------------------------------------------------------------ the JIT */
 
 void Machine::jitFlush() {
-  for (auto &e : jitE) e = JitEntry{0xffffffffu, 0, 0};
+  for (auto &e : jitE) e = JitEntry{0xffffffffu, 0, 0, 0};
   if (cpu.codeLive) host_jit_smc(0, 0x100000);
   __builtin_memset(jitCode, 0, sizeof jitCode);
   cpu.codeLive = 0;
   jitSmcAddr = 0;
 }
 
-void Machine::jitDrop(uint32_t cs, uint32_t ip) {
+/** Drops the entry cs:ip if it calls `fn` (another region may own that slot by now). */
+void Machine::jitDrop(uint32_t cs, uint32_t ip, int32_t fn) {
   JitEntry &e = jitSlot((cs << 16) | ip);
-  if (e.key == ((cs << 16) | ip)) e = JitEntry{0xffffffffu, 0, 0};
+  if (e.key == ((cs << 16) | ip) && e.fn == fn) e = JitEntry{0xffffffffu, 0, 0, 0};
 }
 
 void Machine::jitWritten(uint32_t a, uint32_t n) {
@@ -1002,15 +1003,16 @@ void Machine::jitLoop(double limit) {
   CPU &c = cpu;
   bool probe = true;
   for (;;) {
-    if (probe && !c.shadow && !c.vgaPlanar && c.s[CS] != BIOS_SEG) {
+    if (probe && !c.shadow && !c.vgaPlanar && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
       const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
       JitEntry &e = jitSlot(key);
       if (e.key == key) {
         if (e.fn > 0) {
           const double room = (nextEvent < limit ? nextEvent : limit) - c.icount;
-          const int32_t n = reinterpret_cast<int32_t (*)(int32_t)>(uintptr_t(e.fn))(room > 1e6 ? 1000000 : int32_t(room));
+          jitIc0 = c.icount;
+          const int32_t n = reinterpret_cast<int32_t (*)(int32_t, int32_t)>(uintptr_t(e.fn))(room > 1e6 ? 1000000 : int32_t(room), int32_t(e.pc));
           if (n > 0) {
-            c.icount += n; jitRuns++; jitInstr += n;
+            c.icount += n; jitRuns++; jitInstr += n; jitStop = 0;
             if (__builtin_expect(jitSmcAddr != 0, 0)) { const uint32_t a = jitSmcAddr - 1; jitSmcAddr = 0; host_jit_smc(a, jitSmcLen); }
             if (!(c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited))) return;
             continue;
@@ -1019,10 +1021,10 @@ void Machine::jitLoop(double limit) {
           e.fn = -1; // (while compiling, and for good if it can't)
           const int32_t f = host_jit(c.s[CS], c.ip);
           JitEntry &e2 = jitSlot(key); // (the host may have dropped entries meanwhile)
-          if (f > 0) { e2 = JitEntry{key, f, 0}; c.codeLive = 1; }
+          if (f > 0) { e2 = JitEntry{key, f, 0, 0}; c.codeLive = 1; }
           continue;
         }
-      } else if (e.fn <= 0) e = JitEntry{key, 0, 1}; // (compiled entries stay until their code is written or flushed)
+      } else if (e.fn <= 0 || e.pc > 0) e = JitEntry{key, 0, 1, 0}; // (regions' entries stay until their code is written or flushed)
     }
     c.step();
     probe = c.ip - c.ipStart > 15u;

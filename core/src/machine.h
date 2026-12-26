@@ -165,16 +165,38 @@ public:
    * in jitCode; a write there (cpu.smc, jitWritten) has the host throw that code away (host_jit_smc).
    */
   static constexpr uint32_t JIT_SLOTS = 16384, JIT_HOT = 50;
-  struct JitEntry { uint32_t key; int32_t fn; uint32_t count; }; // key: cs << 16 | ip; fn: table index, 0 none yet, -1 can't
+  // key: cs << 16 | ip; fn: table index, 0 none yet, -1 can't; pc: the block to start at (0: the region's entry; a
+  // block inside a region is a secondary entry: compiled code that stopped for an event goes on there; other code
+  // may take its slot)
+  struct JitEntry { uint32_t key; int32_t fn; uint32_t count; uint32_t pc; };
   JitEntry jitE[JIT_SLOTS];
   uint8_t jitCode[0x100000 / 8 + 4];
   uint8_t jitOn = 0;
   uint32_t jitSmcAddr = 0; // compiled code wrote into compiled code: the address + 1 (it returned right after the write)
   uint32_t jitSmcLen = 0;
+  double jitIc0 = 0;       // icount when compiled code was called (in/out set the exact count meanwhile)
+  uint8_t jitStop = 0;     // set by in/out from compiled code: the run loop must take over (it returns then)
+  /** in/out from compiled code: `done` instructions ran so far (the in/out included). */
+  uint32_t jitIn(uint32_t port, int sz, uint32_t done) {
+    const double ic = cpu.icount; cpu.icount = jitIc0 + done;
+    const uint32_t v = portIn(port & 0xffff, sz);
+    cpu.icount = ic; jitCheck(); return v;
+  }
+  void jitOut(uint32_t port, int sz, uint32_t v, uint32_t done) {
+    const double ic = cpu.icount; cpu.icount = jitIc0 + done;
+    portOut(port & 0xffff, sz, v);
+    cpu.icount = ic; jitCheck();
+  }
+  void jitCheck() { jitStop = cpu.irqWindow || cpu.vgaPlanar || !cpu.realFast || cpu.csD || cpu.ssB || cpu.halted || exited || !jitOn ? 1 : 0; }
   double jitRuns = 0, jitInstr = 0; // statistics: calls into compiled code, instructions they ran
   void jitEnable(bool on) { if (!on) jitFlush(); jitOn = on; }
   void jitFlush();
-  void jitDrop(uint32_t cs, uint32_t ip);
+  void jitDrop(uint32_t cs, uint32_t ip, int32_t fn);
+  void jitAdd(uint32_t cs, uint32_t ip, int32_t fn, uint32_t pc) {
+    const uint32_t key = (cs << 16) | ip;
+    JitEntry &e = jitSlot(key);
+    if (e.fn <= 0 || e.pc > 0) e = JitEntry{key, fn, 0, pc};
+  }
   /** Bytes at linear [a, a + n) were written (by the CPU or a host service): throw away compiled code made from them. */
   void jitWritten(uint32_t a, uint32_t n);
   JitEntry &jitSlot(uint32_t key) { return jitE[(key ^ (key >> 14) ^ (key >> 20)) & (JIT_SLOTS - 1)]; }
