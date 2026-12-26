@@ -100,6 +100,7 @@ EXPORT(pa_poke) int pa_poke(uint32_t lin, uint32_t v) {
   const int64_t p = M.cpu.peekLin(lin);
   if (p < 0) return 0;
   M.cpu.mem[p] = uint8_t(v);
+  M.jitWritten(uint32_t(p), 1);
   return 1;
 }
 /** The debugger edits a segment register (real mode: the base follows, like mov sreg). */
@@ -108,6 +109,21 @@ EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseIn
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
 EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }
+// the JIT (see Machine::jitLoop): on/off, flush, drop one entry, bytes written by the host (JS), where things are
+EXPORT(pa_jit_enable) void pa_jit_enable(int on) { M.jitEnable(on != 0); }
+EXPORT(pa_jit_flush) void pa_jit_flush() { M.jitFlush(); }
+EXPORT(pa_jit_drop) void pa_jit_drop(uint32_t cs, uint32_t ip) { M.jitDrop(cs, ip); }
+EXPORT(pa_jit_written) void pa_jit_written(uint32_t lin, uint32_t n) { M.jitWritten(lin, n); }
+static uint32_t jitLayout[8];
+EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
+  const uint32_t l[8] = { uint32_t(uintptr_t(M.cpu.r)), uint32_t(uintptr_t(M.cpu.s)), uint32_t(uintptr_t(&M.cpu.ip)),
+    uint32_t(uintptr_t(&M.cpu.fl)), uint32_t(uintptr_t(M.mem)), uint32_t(uintptr_t(M.jitCode)),
+    uint32_t(uintptr_t(&M.jitSmcAddr)), uint32_t(uintptr_t(&M.jitSmcLen)) };
+  for (int i = 0; i < 8; i++) jitLayout[i] = l[i];
+  return jitLayout;
+}
+static double jitStats[2];
+EXPORT(pa_jit_stats) double *pa_jit_stats() { jitStats[0] = M.jitRuns; jitStats[1] = M.jitInstr; return jitStats; }
 EXPORT(pa_step_one) int pa_step_one() { return M.stepOne(); }
 EXPORT(pa_step_over) int pa_step_over(uint32_t nextAddr) { return M.stepOver(nextAddr); }
 EXPORT(pa_set_until) void pa_set_until(uint32_t cs, uint32_t ip, uint32_t sp) { M.setUntil(cs, ip, sp); }

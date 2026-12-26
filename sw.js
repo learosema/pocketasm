@@ -1,7 +1,8 @@
 // Cache-first app shell. Bump VERSION when files change so that clients pick up the update.
-const VERSION = 'pocketasm-v58';
+const VERSION = 'pocketasm-v59';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/asm.js', 'js/nasm.js', 'js/x86.js', 'js/remote.js', 'js/core/machine.js', 'js/core/worker.js', 'js/core/pace.js', 'js/core/dosfs.js',
+  'js/core/jit/jit.js', 'js/core/jit/x86.js', 'js/core/jit/codegen.js', 'js/core/jit/wasm.js',
   'js/core/pocketasm-core.wasm', 'js/audio-worklet.js', 'js/midi.js', 'js/cp437.js', 'js/editor.js', 'js/export.js',
   'js/examples.js', 'js/snippets.js', 'js/files.js', 'js/help.js', 'js/screen.js', 'js/theme.js', 'js/project.js', 'js/explorer.js', 'js/landing.js', 'js/zip.js', 'js/disasm.js', 'js/simd.js', 'js/display.js', 'js/states.js', 'js/disasm-source.js', 'js/descriptors.js', 'js/openurl.js', 'js/gamepad.js', 'js/icons.js', 'js/menubar.js',
   'docs/index.md', 'docs/getting-started.md', 'docs/projects.md', 'docs/assembler.md', 'docs/instructions.md', 'docs/machine.md', 'docs/bios-dos.md',

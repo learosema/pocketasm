@@ -157,7 +157,11 @@ uint32_t CPU::rw(int seg, uint32_t off) const {
 void CPU::ww(int seg, uint32_t off, uint32_t v) {
   if (__builtin_expect(realFast && !vgaPlanar, 1)) {
     const uint32_t o = off & 0xffff, a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
-    if (o < 0xffff && a < 0xfffff) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
+    if (o < 0xffff && a < 0xfffff) {
+      mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8);
+      if (__builtin_expect(codeAt(a, 2), 0)) smc(a, 2);
+      return;
+    }
   }
   if (__builtin_expect(pmCheck, 0) && !limitOk(seg, off, 2, true)) return;
   const uint32_t om = offMask[seg], o = off & om;
@@ -173,6 +177,8 @@ void CPU::ww(int seg, uint32_t off, uint32_t v) {
   wb(seg, o, v); wb(seg, o + 1, v >> 8);
 }
 
+void CPU::smc(uint32_t a, uint32_t n) { bus->jitWritten(a, n); }
+
 /* ------------------------------------------------------------ segments and modes */
 
 /** The masks for IP, SP and addresses: from the code segment's D bit, the stack segment's B bit, PE and A20. */
@@ -183,6 +189,7 @@ void CPU::updateModes() {
   bool wide = false;
   for (int i = 0; i < 6; i++) wide |= offMask[i] != 0xffff;
   realFast = !cached && !wide && addrMask == 0xfffff;
+  if (!realFast && codeLive) bus->jitFlush(); // (only plain real mode checks writes against compiled code)
   pmCheck = pe() ? 1 : 0;
   const uint8_t pg = pe() && (cr[0] & 0x80000000u) ? 1 : 0;
   if (pg != pgOn) irqWindow = 1; // (the run loop picks step() or stepPaged() again)
@@ -943,6 +950,12 @@ void CPU::stringOp(int op, int sz, int rep) {
       for (int k = 0; k < sz; k++) m[(db + ((di + k) & 0xffff)) & am] = b[k];
       di = (di + d) & 0xffff;
       if (kind == MOVS) si = (si + d) & 0xffff;
+    }
+    if (__builtin_expect(codeLive, 0) && realFast) { // the JIT: compiled code among the written bytes?
+      const int32_t di0 = int32_t(r[7] & 0xffff), total = int32_t(cx) * sz;
+      const int32_t lo = d == uint32_t(sz) ? di0 : di0 + sz - total, hi = lo + total;
+      if (lo >= 0 && hi <= 0x10000 && db + uint32_t(hi) <= 0x100000) bus->jitWritten(db + uint32_t(lo), uint32_t(total));
+      else bus->jitWritten(0, 0x100000); // (wraps around the segment or memory: rare)
     }
     setReg(7, 2, di);
     if (kind == MOVS) setReg(6, 2, si);

@@ -131,6 +131,7 @@ public:
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }
     mem[a] = uint8_t(v);
+    if (__builtin_expect(realFast, 1) && __builtin_expect(codeAt(a, 1), 0)) smc(a, 1); // compiled code there (the JIT)
   }
   uint32_t rw(int seg, uint32_t off) const;
   void ww(int seg, uint32_t off, uint32_t v);
@@ -281,6 +282,16 @@ public:
   // while TF is on: only popf, iret and task switches turn it on, and they leave the fast path anyway)
   uint8_t tookInt = 0; // the instruction went into an interrupt (INT n, an exception): no trap after it
   void traceStep();
+  // the JIT (machine.cpp, js/core/jit/): a bit per byte of the first MB that compiled code was made from; a write there
+  // throws that code away (smc). Only plain real mode compiles code; leaving it flushes everything (updateModes).
+  uint8_t *codeMap = nullptr;
+  uint8_t codeLive = 0; // some code is compiled (the map isn't empty)
+  /** Do the `n` (1 or 2) bytes at linear address `a` (< 1 MB) hold compiled code? */
+  bool codeAt(uint32_t a, uint32_t n) const {
+    uint16_t w; __builtin_memcpy(&w, codeMap + (a >> 3), 2);
+    return (w >> (a & 7)) & (n == 1 ? 1u : 3u);
+  }
+  __attribute__((noinline)) void smc(uint32_t a, uint32_t n);
 };
 
 } // namespace pa

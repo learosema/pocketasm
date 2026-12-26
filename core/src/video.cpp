@@ -553,6 +553,7 @@ void Machine::vesaSetBank(uint32_t bank) {
   vesaSync();
   vesaBank = bank;
   std::memcpy(mem + VGA_BASE, svga + bank * 0x10000, 0x10000);
+  jitWritten(VGA_BASE, 0x10000);
 }
 
 /** AX=4F02h: BX = mode (bit 15: keep the memory, bit 14: linear frame buffer, not available). VGA modes go to AH=00h. */

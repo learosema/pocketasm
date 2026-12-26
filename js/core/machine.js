@@ -6,6 +6,7 @@
 
 import { MEM_SIZE, keyToScancode, keyToAscii } from '../x86.js';
 import { DosFs, isExe } from './dosfs.js';
+import { Jit } from './jit/jit.js';
 
 const WASM_URL = new URL('./pocketasm-core.wasm', import.meta.url);
 
@@ -93,8 +94,15 @@ export class Machine {
       new Int32Array(x.memory.buffer, ptr, 8).set([d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getDay(),
         d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()]);
     };
-    const hostDos = (ah) => this.dos.int21(ah, this);
-    x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime, host_dos: hostDos } }).exports;
+    const hostDos = (ah) => {
+      const d = this.dos, r = d.int21(ah, this);
+      if (d.wroteHi >= d.wroteLo) { x.pa_jit_written(d.wroteLo, d.wroteHi - d.wroteLo + 1); d.wroteLo = 0x100000; d.wroteHi = -1; }
+      return r;
+    };
+    // the JIT (js/core/jit/): made when the core first asks for compiled code
+    const hostJit = (cs, ip) => (this.jit ??= new Jit(x)).compile(cs, ip);
+    const hostJitSmc = (lin, len) => this.jit?.invalidate(lin, len);
+    x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime, host_dos: hostDos, host_jit: hostJit, host_jit_smc: hostJitSmc } }).exports;
     x._initialize?.();
     this.x = x;
     const buf = x.memory.buffer;
@@ -141,6 +149,15 @@ export class Machine {
 
   reset() { this.x.pa_reset(); this.output = ''; }
 
+  /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
+  get jitEnabled() { return !!this._jitOn; }
+  set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /** { compiled, failed, dropped, ms, instrs (compiled instructions), runs (calls into compiled code), ran (instructions they ran) } */
+  jitStats() {
+    const v = new Float64Array(this.x.memory.buffer, this.x.pa_jit_stats(), 2);
+    return { compiled: 0, failed: 0, dropped: 0, ms: 0, instrs: 0, ...this.jit?.stats, runs: v[0], ran: v[1] };
+  }
+
   /**
    * The whole machine as it is now: { coreId, mem (a copy of the core's memory: CPU, RAM, video, sound chips, BIOS and
    * DOS data), dos (handles, DTA, … from dosfs.js), output }. Only call it between run()/step calls.
@@ -157,6 +174,7 @@ export class Machine {
     if (s.coreId !== coreId || s.mem.length !== this.x.memory.buffer.byteLength) throw new Error('This state was saved by another version of PocketASM');
     const ipf = this.ipf, bps = [...this.breakpoints];
     new Uint8Array(this.x.memory.buffer).set(s.mem);
+    this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; // (compiled code isn't part of a state)
     this.ipf = ipf;
     this.breakpoints.clear(); for (const a of bps) this.breakpoints.add(a);
     if (this._audioRate) this.audioRate = this._audioRate;
@@ -313,7 +331,10 @@ export class Machine {
       else this.x.pa_set_ip(value >>> 0);
     }
     if (fl !== undefined) this.x.pa_set_fl((fl & 0x3d7fd5) | 2); // (the defined bits but VM; bit 1 is always set)
-    if (poke) poke.bytes.forEach((b, i) => { if (poke.linear) this.x.pa_poke((poke.lin + i) >>> 0, b); else this.mem[(poke.lin + i) & 0xfffff] = b; });
+    if (poke) poke.bytes.forEach((b, i) => {
+      if (poke.linear) this.x.pa_poke((poke.lin + i) >>> 0, b);
+      else { this.mem[(poke.lin + i) & 0xfffff] = b; this.x.pa_jit_written((poke.lin + i) & 0xfffff, 1); }
+    });
   }
 
   /** `n` bytes (at most 256) at a linear address, through paging: { bytes, mapped } (the debugger's memory view). */
