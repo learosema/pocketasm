@@ -8,12 +8,12 @@ export class Jit {
   /** x: the core's exports. */
   constructor(x) {
     this.x = x;
-    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 10);
-    this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9] };
+    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 13);
+    this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9], VGAP: l[10], VGALO: l[11], VGALEN: l[12] };
     this.mem = new Uint8Array(x.memory.buffer, this.lay.M, 0x100000);
     this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
     this.table = x.__indirect_function_table;
-    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out } };
+    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out, vga_rd: x.pa_jit_vga_read, vga_wr: x.pa_jit_vga_write } };
     this.free = [];            // table slots to reuse
     this.regions = new Set();  // { cs, ip, slot, lins }
     this.byChunk = new Map();  // 256-byte chunk of linear memory -> the regions with code in it

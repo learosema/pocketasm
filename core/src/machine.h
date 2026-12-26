@@ -184,10 +184,15 @@ public:
   }
   void jitOut(uint32_t port, int sz, uint32_t v, uint32_t done) {
     const double ic = cpu.icount; cpu.icount = jitIc0 + done;
+    const uint8_t planar = cpu.vgaPlanar; const uint32_t lo = cpu.vgaLo, len = cpu.vgaLen;
     portOut(port & 0xffff, sz, v);
     cpu.icount = ic; jitCheck();
+    if (cpu.vgaPlanar != planar || cpu.vgaLo != lo || cpu.vgaLen != len) jitStop = 1; // (compiled code read the VGA's map at its entry)
   }
-  void jitCheck() { jitStop = cpu.irqWindow || cpu.vgaPlanar || !cpu.realFast || cpu.csD || cpu.ssB || cpu.halted || exited || !jitOn ? 1 : 0; }
+  void jitCheck() { jitStop = cpu.irqWindow || !cpu.realFast || cpu.csD || cpu.ssB || cpu.halted || exited || !jitOn ? 1 : 0; }
+  /** compiled code in a planar VGA mode: a byte in the VGA's window [vgaLo, vgaLo + vgaLen) */
+  uint32_t jitVgaRead(uint32_t a) { return vga.read(a - cpu.vgaLo); }
+  void jitVgaWrite(uint32_t a, uint32_t v) { vga.write(a - cpu.vgaLo, uint8_t(v)); }
   double jitRuns = 0, jitInstr = 0; // statistics: calls into compiled code, instructions they ran
   void jitEnable(bool on) { if (!on) jitFlush(); jitOn = on; }
   void jitFlush();

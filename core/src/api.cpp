@@ -115,18 +115,21 @@ EXPORT(pa_jit_flush) void pa_jit_flush() { M.jitFlush(); }
 EXPORT(pa_jit_drop) void pa_jit_drop(uint32_t cs, uint32_t ip, int32_t fn) { M.jitDrop(cs, ip, fn); }
 EXPORT(pa_jit_add) void pa_jit_add(uint32_t cs, uint32_t ip, int32_t fn, uint32_t pc) { M.jitAdd(cs, ip, fn, pc); }
 EXPORT(pa_jit_written) void pa_jit_written(uint32_t lin, uint32_t n) { M.jitWritten(lin, n); }
-static uint32_t jitLayout[10];
+static uint32_t jitLayout[13];
 EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
-  const uint32_t l[10] = { uint32_t(uintptr_t(M.cpu.r)), uint32_t(uintptr_t(M.cpu.s)), uint32_t(uintptr_t(&M.cpu.ip)),
+  const uint32_t l[13] = { uint32_t(uintptr_t(M.cpu.r)), uint32_t(uintptr_t(M.cpu.s)), uint32_t(uintptr_t(&M.cpu.ip)),
     uint32_t(uintptr_t(&M.cpu.fl)), uint32_t(uintptr_t(M.mem)), uint32_t(uintptr_t(M.jitCode)),
     uint32_t(uintptr_t(&M.jitSmcAddr)), uint32_t(uintptr_t(&M.jitSmcLen)), uint32_t(uintptr_t(&M.cpu.csLin)),
-    uint32_t(uintptr_t(&M.jitStop)) };
-  for (int i = 0; i < 10; i++) jitLayout[i] = l[i];
+    uint32_t(uintptr_t(&M.jitStop)), uint32_t(uintptr_t(&M.cpu.vgaPlanar)), uint32_t(uintptr_t(&M.cpu.vgaLo)),
+    uint32_t(uintptr_t(&M.cpu.vgaLen)) };
+  for (int i = 0; i < 13; i++) jitLayout[i] = l[i];
   return jitLayout;
 }
 // in/out from compiled code (imported by every compiled module)
 EXPORT(pa_jit_in) uint32_t pa_jit_in(uint32_t port, int sz, uint32_t done) { return M.jitIn(port, sz, done); }
 EXPORT(pa_jit_out) void pa_jit_out(uint32_t port, int sz, uint32_t v, uint32_t done) { M.jitOut(port, sz, v, done); }
+EXPORT(pa_jit_vga_read) uint32_t pa_jit_vga_read(uint32_t a) { return M.jitVgaRead(a); }
+EXPORT(pa_jit_vga_write) void pa_jit_vga_write(uint32_t a, uint32_t v) { M.jitVgaWrite(a, v); }
 static double jitStats[2];
 EXPORT(pa_jit_stats) double *pa_jit_stats() { jitStats[0] = M.jitRuns; jitStats[1] = M.jitInstr; return jitStats; }
 EXPORT(pa_step_one) int pa_step_one() { return M.stepOne(); }

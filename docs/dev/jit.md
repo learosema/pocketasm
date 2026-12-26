@@ -79,6 +79,16 @@ near), `loop`/`loopz`/`loopnz`/`jcxz`.
 - **Not compiled** (the region ends there): FPU, MMX/SSE, `int`/`iret`/`hlt`, `popf`/`sti`, `ins`/`outs`, BCD
   adjustments, `enter` with nesting, system instructions, `rdtsc`, `cpuid`, `cmpxchg8b`, invalid encodings.
 
+## The machine (J3)
+
+- **Planar VGA** (16-colour modes, mode X): accesses that touch the VGA's window go to the core (`pa_jit_vga_read`/
+  `pa_jit_vga_write`) byte by byte, low byte first, like the interpreter's `rb`/`wb` (the latches see the same order).
+  The window comes from the core at the entry (module globals); an `out` that changes it ends the region.
+- **Interrupts:** `sti`, `popf`, `iret` and `int` stay with the interpreter; after an `out` that may make an interrupt
+  deliverable (`irqWindow`) the region ends.
+- **In the app:** on by default (the worker turns it on); Settings › This device › *Compile hot code (JIT)* turns it
+  off per device (`localStorage` `pocketasm.jit`; Lea picked variant A of the round 8 wireframes).
+
 ## Testing
 
 `test/jit.test.mjs` runs every program twice, JIT off and on, for the same number of instructions, and compares
@@ -111,13 +121,14 @@ The spike reached up to 22×: the core runs `events()` at least every 256 instru
 the core that often, and before each event the interpreter runs the part of the budget that doesn't fit a whole block
 (J4). J2 gives about the same numbers on these benchmarks (blit: `rep movsw` runs compiled now).
 
-**Real programs need J3:** Second Reality's effects run in mode X (unchained, `vgaPlanar`), Keen 4 in planar EGA:
-compiled code doesn't run while the VGA is planar yet, so the demo still runs ~95% interpreted.
+**Second Reality** (Sound Blaster music, mode X; Node): identical to the interpreter over 400 million instructions,
+~80% compiled; 300 million instructions take 9.4 s instead of 13.7 s, so one emulated second at the 486 preset
+(21 million instructions) takes ~0.65 s instead of ~0.96 s. What's left: its main loop polls with `int 16h`, its own
+`int 0FCh`, `iret` and far calls, which end each region after ~5 instructions (J4).
 
 ## Next
 
-- **J3:** VGA planar memory (compiled code calls the core), interrupts (`irqWindow` after `sti`/`popf`/`out`), the
-  Settings switch (on by default; wireframe first), Second Reality with Sound Blaster at Max against main.
-- **J4:** the 256-instruction event slice, regions that call each other directly, flag liveness across blocks, compiling
+- **J4:** `int`/`iret` in compiled code (Second Reality's polling loop), the 256-instruction event slice, the cost of
+  each call (registers in and out), regions that call each other directly, flag liveness across blocks, compiling
   in the background (a compile takes ~1–3 ms), code that patches itself in a loop (compile such bytes as data reads
   instead of recompiling).

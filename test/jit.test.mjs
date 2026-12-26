@@ -42,6 +42,7 @@ function state(m) {
   const mem = m.mem;
   let digest = 0;
   for (let i = 0; i < 0x100000; i++) digest = (Math.imul(digest, 31) + mem[i]) | 0;
+  for (let p = 0; p < 4; p++) { const pl = new Uint8Array(m.x.memory.buffer, m.x.pa_vga_plane(p), 0x10000); for (let i = 0; i < 0x10000; i++) digest = (Math.imul(digest, 31) + pl[i]) | 0; }
   return { r: [...m.cpu.r].map((v) => v.toString(16)), s: [...m.cpu.s], ip: m.cpu.ip.toString(16), fl: m.cpu.fl.toString(16),
     icount: m.cpu.icount, exited: m.x.pa_get_exited(), error: m.cpu.error, digest };
 }
@@ -531,6 +532,104 @@ diff dw 0
 flag db 0`;
       const { stats } = twin(src, { budget: 3e6 });
       assert.ok(stats.ran > 100000, JSON.stringify(stats));
+    });
+
+    it('mode X (unchained 256 colours): plane masks, latch copies (write mode 1), reads through read map select', () => {
+      const src = `org 100h
+        mov ax, 13h
+        int 10h
+        mov dx, 3c4h
+        mov ax, 0604h         ; unchain (chain 4 off)
+        out dx, ax
+        mov ax, 0a000h
+        mov es, ax
+        mov cx, 300
+frame:  push cx
+        mov dx, 3c4h
+        mov ax, 0f02h         ; all planes
+        out dx, ax
+        xor di, di
+        mov ax, cx
+        mov bx, 800
+fill:   stosb
+        add al, 3
+        dec bx
+        jnz fill
+        mov ax, 0102h         ; plane 0 only
+        out dx, ax
+        mov di, 100
+        mov al, cl
+        mov bx, 200
+p0:     xor [es:di], al        ; read (latches) and write one plane
+        inc di
+        dec bx
+        jnz p0
+        mov dx, 3ceh
+        mov ax, 4105h         ; write mode 1: copy the latches
+        out dx, ax
+        mov dx, 3c4h
+        mov ax, 0f02h
+        out dx, ax
+        push ds
+        push es
+        pop ds
+        xor si, si
+        mov di, 4000h
+        mov cx, 400
+        rep movsb             ; latch copy, 4 planes at once
+        pop ds
+        mov dx, 3ceh
+        mov ax, 4005h         ; write mode 0
+        out dx, ax
+        mov ax, 0204h         ; read plane 2
+        out dx, ax
+        mov si, 4000h
+        mov bx, 100
+        xor ax, ax
+rd:     add al, [es:si]
+        adc ah, 0
+        inc si
+        dec bx
+        jnz rd
+        add [sum], ax
+        pop cx
+        loop frame
+        ${exit}
+sum dw 0`;
+      const { stats } = twin(src, { budget: 4e6 });
+      assert.ok(stats.ran > 1e6, JSON.stringify(stats));
+    });
+
+    it('mode 12h: write mode 2 with the bit mask, through word writes', () => {
+      const src = `org 100h
+        mov ax, 12h
+        int 10h
+        mov ax, 0a000h
+        mov es, ax
+        mov dx, 3ceh
+        mov ax, 0205h         ; write mode 2
+        out dx, ax
+        mov cx, 200
+rows:   mov ax, cx
+        and ax, 7
+        mov ah, 80h
+        xchg al, ah
+        mov al, 8
+        out dx, ax            ; bit mask
+        mov di, cx
+        shl di, 4
+        mov bx, 40
+        mov ax, cx
+px:     mov ah, al
+        xchg [es:di], ax      ; a word: two bytes through the latches
+        inc ax
+        add di, 2
+        dec bx
+        jnz px
+        loop rows
+        ${exit}`;
+      const { stats } = twin(src, { budget: 2e6 });
+      assert.ok(stats.ran > 10000, JSON.stringify(stats));
     });
 
     it('a divide error leaves the region before the div: the program\'s own handler runs', () => {

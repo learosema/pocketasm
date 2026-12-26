@@ -11,6 +11,9 @@
 // - Memory: byte addresses wrap at 1 MB (A20 off); words and dwords at the end of a segment wrap inside it (helpers do
 //   those byte by byte, like the interpreter's rw/rd). Every store checks the core's code map: a write into compiled
 //   code ends the region right after that instruction and tells the core where (it throws the code away).
+// - A planar VGA mode (16 colours, mode X): accesses that touch the VGA's window go to the core's VGA byte by byte, low
+//   byte first (the latches see the interpreter's order). The window is read at the entry; an out that changes it
+//   ends the region.
 // - in/out call the core (with the instruction count so far, so retrace and timer reads see the right time); if the
 //   machine needs the run loop afterwards (interrupts may be deliverable, the VGA went planar, the mode changed), the
 //   region ends after the instruction.
@@ -23,8 +26,11 @@ const K = { ADD: 1, SUB: 2, LOG: 3, INC: 4, DEC: 5, ADC1: 6, SBB1: 7 };
 const SC = { 1: 1, 2: 2, 4: 3 };
 const MASK = { 1: 0xff, 2: 0xffff, 4: -1 };
 // functions: the imports first
-const F_IN = 0, F_OUT = 1, F_RUN = 2, F_MAT = 3, F_LD16 = 4, F_ST16 = 5, F_LD32 = 6, F_ST32 = 7, F_SHIFT = 8, F_SHD = 9;
-const G_FL = 0; // the flags a helper computed
+const F_IN = 0, F_OUT = 1, F_VGA_RD = 2, F_VGA_WR = 3, F_RUN = 4, F_MAT = 5, F_LD16 = 6, F_ST16 = 7, F_LD32 = 8, F_ST32 = 9,
+  F_SHIFT = 10, F_SHD = 11, F_VLD8 = 12, F_VST8 = 13;
+// globals: the flags a helper computed; the VGA window while the VGA is planar (else a start beyond memory, length 0)
+const G_FL = 0, G_VLO = 1, G_VL = 2;
+const NO_VGA = 0x40000000;
 
 /** A function body under construction, with block nesting depth for branches. */
 class Fn {
@@ -114,9 +120,17 @@ export function generate(reg, lay) {
   const fast = (sz) => { // can the access be one load/store?
     f.get(L.off).k(0x10000 - sz).e(OP.i32_le_u).get(L.addr).k(0x100000 - sz).e(OP.i32_le_u).e(OP.i32_and);
   };
+  /** does the access touch the VGA's window (planar modes only)? */
+  const ovl = (sz) => {
+    f.get(L.addr).e(OP.global_get, G_VLO); if (sz > 1) f.k(sz - 1).e(OP.i32_sub);
+    f.e(OP.i32_sub, OP.global_get, G_VL); if (sz > 1) f.k(sz - 1).e(OP.i32_add);
+    f.e(OP.i32_lt_u);
+  };
+  /** one plain access: inside the segment and memory, outside the VGA window */
+  const plain = (sz) => { fast(sz); ovl(sz); f.e(OP.i32_eqz, OP.i32_and); };
   const load = (sz, seg) => { // the value on the stack
-    if (sz === 1) { f.get(L.addr).mem(OP.i32_load8_u, 0, M); return; }
-    fast(sz);
+    if (sz === 1) { ovl(1); f.If(() => f.get(L.addr).call(F_VGA_RD), () => f.get(L.addr).mem(OP.i32_load8_u, 0, M), T.i32); return; }
+    plain(sz);
     f.If(() => f.get(L.addr).mem(sz === 2 ? OP.i32_load16_u : OP.i32_load, 0, M),
       () => f.get(L.sb(seg)).get(L.off).call(sz === 2 ? F_LD16 : F_LD32), T.i32);
   };
@@ -124,8 +138,8 @@ export function generate(reg, lay) {
   const store = (sz, seg, local) => {
     const bits = (n) => { f.get(L.addr).k(3).e(OP.i32_shr_u).mem(OP.i32_load16_u, 0, CM).get(L.addr).k(7).e(OP.i32_and, OP.i32_shr_u).k((1 << n) - 1).e(OP.i32_and);
       f.If(() => f.get(L.addr).k(1).e(OP.i32_add).set(L.hit)); };
-    if (sz === 1) { f.get(L.addr).get(local).mem(OP.i32_store8, 0, M); bits(1); return; }
-    fast(sz);
+    if (sz === 1) { ovl(1); f.If(() => f.get(L.addr).get(local).call(F_VGA_WR), () => { f.get(L.addr).get(local).mem(OP.i32_store8, 0, M); bits(1); }); return; }
+    plain(sz);
     f.If(() => { f.get(L.addr).get(local).mem(sz === 2 ? OP.i32_store16 : OP.i32_store, 0, M); bits(sz); },
       () => { f.get(L.sb(seg)).get(L.off).get(local).call(sz === 2 ? F_ST16 : F_ST32).tee(L.t2); f.If(() => f.get(L.t2).set(L.hit)); });
   };
@@ -612,6 +626,9 @@ export function generate(reg, lay) {
   for (let n = 0; n < 8; n++) f.k(R + 4 * n).mem(OP.i32_load, 2, 0).set(L.r(n));
   for (let s = 0; s < 6; s++) f.k(S + 2 * s).mem(OP.i32_load16_u, 1, 0).k(4).e(OP.i32_shl).set(L.sb(s));
   f.k(lay.FL).mem(OP.i32_load, 2, 0).set(L.fl);
+  f.k(lay.VGAP).mem(OP.i32_load8_u, 0, 0);
+  f.If(() => { f.k(lay.VGALO).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VLO).k(lay.VGALEN).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VL); },
+    () => { f.k(NO_VGA).e(OP.global_set, G_VLO).k(0).e(OP.global_set, G_VL); });
   f.get(L.budget).set(L.b0);
   f.e(OP.block, T.void, OP.loop, T.void);
   for (let i = 0; i < N; i++) f.e(OP.block, T.void);
@@ -632,18 +649,21 @@ export function generate(reg, lay) {
 
   const i32 = T.i32;
   return module({
-    types: [[[i32, i32], [i32]], [[i32, i32, i32, i32, i32], [i32]], [[i32, i32], [i32]], [[i32, i32, i32], [i32]], [[i32, i32, i32, i32], []], [[i32, i32, i32, i32, i32, i32], [i32]]],
-    funcImports: [['env', 'io_in', 3], ['env', 'io_out', 4]],
-    globals: [[i32, 0]],
+    types: [[[i32, i32], [i32]], [[i32, i32, i32, i32, i32], [i32]], [[i32, i32], [i32]], [[i32, i32, i32], [i32]], [[i32, i32, i32, i32], []],
+      [[i32, i32, i32, i32, i32, i32], [i32]], [[i32], [i32]], [[i32, i32], []]],
+    funcImports: [['env', 'io_in', 3], ['env', 'io_out', 4], ['env', 'vga_rd', 6], ['env', 'vga_wr', 7]],
+    globals: [[i32, 0], [i32, NO_VGA], [i32, 0]],
     funcs: [
       { type: 0, locals: [[32, i32], [2, T.i64]], body: f.c },
       { type: 1, locals: [[3, i32]], body: matBody() },
-      { type: 2, locals: [], body: ld16Body(M) },
-      { type: 3, locals: [[3, i32]], body: st16Body(M, CM) },
+      { type: 2, locals: [], body: ld16Body() },
+      { type: 3, locals: [[3, i32]], body: st16Body() },
       { type: 2, locals: [], body: ld32Body() },
       { type: 3, locals: [[1, i32]], body: st32Body() },
       { type: 1, locals: [[10, i32]], body: shiftBody() },
       { type: 5, locals: [[6, i32], [1, T.i64]], body: shdBody() },
+      { type: 6, locals: [], body: vld8Body(M) },
+      { type: 2, locals: [], body: vst8Body(M, CM) },
     ],
     exports: [['run', F_RUN]],
   });
@@ -667,29 +687,44 @@ function sizes(g, sc, mask, sign) {
 }
 
 /** ld16(base, off): the word at base + off whose second byte wraps (offset FFFFh -> 0, linear FFFFFh -> 0). */
-function ld16Body(M) {
+function ld16Body() {
   const g = new Fn();
   const lin = (offExpr) => { g.get(0); offExpr(); g.e(OP.i32_add).k(0xfffff).e(OP.i32_and); };
-  lin(() => g.get(1)); g.mem(OP.i32_load8_u, 0, M);
-  lin(() => g.get(1).k(1).e(OP.i32_add).k(0xffff).e(OP.i32_and)); g.mem(OP.i32_load8_u, 0, M).k(8).e(OP.i32_shl);
+  lin(() => g.get(1)); g.call(F_VLD8);
+  lin(() => g.get(1).k(1).e(OP.i32_add).k(0xffff).e(OP.i32_and)); g.call(F_VLD8).k(8).e(OP.i32_shl);
   g.e(OP.i32_or);
   return g.c;
 }
 
 /** st16(base, off, v): stores like ld16 reads; returns the address + 1 of a byte that holds compiled code, else 0. */
-function st16Body(M, CM) {
-  // params 0 base 1 off 2 v; locals 3 a0 4 a1 5 hit
+function st16Body() {
+  // params 0 base 1 off 2 v; locals 3 a1 4 hit0 5 hit1
   const g = new Fn();
-  g.get(0).get(1).e(OP.i32_add).k(0xfffff).e(OP.i32_and).set(3);
-  g.get(0).get(1).k(1).e(OP.i32_add).k(0xffff).e(OP.i32_and, OP.i32_add).k(0xfffff).e(OP.i32_and).set(4);
-  g.get(3).get(2).mem(OP.i32_store8, 0, M);
-  g.get(4).get(2).k(8).e(OP.i32_shr_u).mem(OP.i32_store8, 0, M);
-  const check = (l) => {
-    g.get(l).k(3).e(OP.i32_shr_u).mem(OP.i32_load8_u, 0, CM).get(l).k(7).e(OP.i32_and, OP.i32_shr_u).k(1).e(OP.i32_and);
-    g.If(() => g.get(l).k(1).e(OP.i32_add).set(5));
-  };
-  check(4); check(3);
-  g.get(5);
+  g.get(0).get(1).k(1).e(OP.i32_add).k(0xffff).e(OP.i32_and, OP.i32_add).k(0xfffff).e(OP.i32_and).set(3);
+  g.get(0).get(1).e(OP.i32_add).k(0xfffff).e(OP.i32_and).get(2).call(F_VST8).set(4);
+  g.get(3).get(2).k(8).e(OP.i32_shr_u).call(F_VST8).set(5);
+  g.get(4).get(5).get(4).e(OP.select); // the first byte's hit if any, else the second's
+  return g.c;
+}
+
+/** vld8(a): a byte of memory, or of the VGA while it is planar and `a` is in its window. */
+function vld8Body(M) {
+  const g = new Fn();
+  g.get(0).e(OP.global_get, G_VLO).e(OP.i32_sub, OP.global_get, G_VL).e(OP.i32_lt_u);
+  g.If(() => g.get(0).call(F_VGA_RD), () => g.get(0).mem(OP.i32_load8_u, 0, M), T.i32);
+  return g.c;
+}
+
+/** vst8(a, v): stores like vld8 reads; returns a + 1 if the byte holds compiled code, else 0. */
+function vst8Body(M, CM) {
+  const g = new Fn();
+  g.get(0).e(OP.global_get, G_VLO).e(OP.i32_sub, OP.global_get, G_VL).e(OP.i32_lt_u);
+  g.If(() => { g.get(0).get(1).call(F_VGA_WR).k(0); }, () => {
+    g.get(0).get(1).mem(OP.i32_store8, 0, M);
+    g.get(0).k(1).e(OP.i32_add).k(0);
+    g.get(0).k(3).e(OP.i32_shr_u).mem(OP.i32_load8_u, 0, CM).get(0).k(7).e(OP.i32_and, OP.i32_shr_u).k(1).e(OP.i32_and);
+    g.e(OP.select);
+  }, T.i32);
   return g.c;
 }
 

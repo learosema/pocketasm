@@ -197,6 +197,11 @@ export class RemoteMachine {
   }
 
   /** MIDI out: 'synth' (built-in OPL2 General MIDI), 'external' (messages go to onMidi(messages)) or 'off'. */
+  /** Compile hot code to WebAssembly (the worker's machine: on unless turned off). */
+  get jit() { return this._jit ?? true; }
+  set jit(v) { this._jit = !!v; this._post({ cmd: 'jit', on: !!v }); }
+  /** The JIT's counters (see Machine.jitStats). */
+  jitStats() { return this._call('jitStats'); }
   get midiMode() { return this._midiMode || 'synth'; }
   set midiMode(v) { this._midiMode = v; this._post({ cmd: 'midiMode', mode: v }); }
   /** Bytes from a MIDI input device. */
