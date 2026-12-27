@@ -87,7 +87,7 @@ const nasmSyntax = (options) => {
       const n = translate.number(text, (msg) => fail(no, msg.replace(/^%if/, '%rotate'))) % args.length;
       args.push(...args.splice(0, n < 0 ? n + args.length : n));
     },
-    line: (text, no) => translate.line(translate.join(translate.plain(text), no), no),
+    line: (text, no) => translate.line(translate.join(translate.prepare(text, no), no), no),
     end: (no) => translate.end(no),
     state: () => translate.conds.length,
     reset(n) { translate.conds.length = n; },
@@ -316,7 +316,7 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
       const { no } = lines[i];
       if (++done > MOST_LINES + rawLines.length) fail(no, `macros and repeated blocks make more than ${MOST_LINES} lines`);
       if (depth > 200) fail(no, 'macro nesting too deep');
-      const source = frame ? syntax.fill(lines[i].text, frame) : lines[i].text, text = syntax.line(source, no);
+      const source = frame ? syntax.fill(lines[i].text, frame, no) : lines[i].text, text = syntax.line(source, no);
       if (text === null) { // a macro's definition or a repeated block
         const block = syntax.define(lines, i, unique, source);
         i = block.next;
