@@ -467,7 +467,7 @@ export const MNEMONICS = new Set([
   ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...SIMD_MNEMONICS, 'pause', 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */

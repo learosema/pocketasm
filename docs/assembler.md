@@ -24,8 +24,8 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes; integers and expressions exactly up to 64 bits) and ten-byte values (FPU) |
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
-| `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
-| `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`) |
+| `equ` `restore` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back |
+| `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; both can be set again, `%undef name` removes one) |
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |

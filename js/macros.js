@@ -8,7 +8,6 @@
 import { NasmLines, macroHeader, outsideText, PARAMETER, LOCAL } from './nasm.js';
 
 const IDENT = '[A-Za-z_.@][\\w.@$]*';
-const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Splits at `sep`, but not inside quotes or brackets. */
 export function splitTop(s, sep = ',') {
@@ -50,7 +49,8 @@ const fail = (line, msg) => { throw Object.assign(new Error(msg), { macroLine: l
  * A syntax: define(lines, i) -> the macro that's defined at lines[i]: { name, macro, next (the line after it) };
  * macro: { min, max (parameters), rest (the last one takes the rest of the line), params, body: [text] }
  * use(macro, args, unique) -> the body's lines for one use
- * line(text, no) -> the line for the assembler; null where a macro's definition starts; end(no): after the last line
+ * line(text, no) -> the line for the assembler, with the text constants replaced; null where a macro's definition starts;
+ * end(no): after the last line
  */
 
 const nasmSyntax = (options) => {
@@ -72,13 +72,26 @@ const nasmSyntax = (options) => {
       return body.map((l) => outsideText(l, (code) => code.replace(LOCAL, local)))
         .map((l) => outsideText(l, (code) => code.replace(PARAMETER, (_, d) => args[d - 1] || defaults[d - 1 - min] || '')));
     },
-    line: (text, no) => translate.line(text, no),
+    line(text, no) { const s = translate.line(text, no); return s && translate.expand(s, translate.texts); },
     end: (no) => translate.end(no),
   };
 };
 
 const FASM_HEADER = new RegExp(`^\\s*macro\\s+(${IDENT})\\s*([^{]*)(\\{.*)?$`, 'i');
-const fasmSyntax = {
+/** FASM's text constants: name equ value, restore name. A value is taken as it is at that line (`x equ x+1` adds up). */
+const fasmConstants = () => {
+  const all = new Map(); // name -> its values, the last one counts
+  const equ = new RegExp(`^\\s*(${IDENT})\\s+equ\\b\\s*(.*)$`, 'i');
+  const expand = (s) => (all.size ? outsideText(s, (code) => code.replace(/[\w.@$]+/g, (w) => all.get(w)?.at(-1) ?? w)) : s);
+  return (s) => {
+    const c = equ.exec(s), restore = /^\s*restore\s+(.*)$/i.exec(s);
+    if (c) { const value = expand(c[2].trim()); if (all.has(c[1])) all.get(c[1]).push(value); else all.set(c[1], [value]); return ''; }
+    if (restore) { for (const n of restore[1].split(',')) { const values = all.get(n.trim()); if (values?.pop() !== undefined && !values.length) all.delete(n.trim()); } return ''; }
+    return expand(s);
+  };
+};
+
+const fasmSyntax = (constants = fasmConstants()) => ({
   define(lines, i) {
     const m = FASM_HEADER.exec(stripComment(lines[i].text)), { no } = lines[i];
     // name, name* (required), name=default; the last one with & takes the rest of the line, commas included
@@ -119,9 +132,9 @@ const fasmSyntax = {
     }
     return lines.map((l) => outsideText(l, (code) => code.replace(new RegExp(IDENT, 'g'), (w) => names.get(w) ?? w)));
   },
-  line(text) { const s = stripComment(text); return FASM_HEADER.test(s) ? null : s; },
+  line(text) { const s = stripComment(text); return FASM_HEADER.test(s) ? null : constants(s); },
   end() {},
-};
+});
 
 /* ------------------------------------------------------------------ expanding */
 
@@ -131,11 +144,10 @@ const fasmSyntax = {
  * instruction only with its own number of parameters. Errors are thrown with `macroLine`.
  */
 export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction = () => false } = {}) {
-  const macros = new Map(), syntax = nasm ? nasmSyntax({ mz, macro: (name) => macros.get(name.toLowerCase()) }) : fasmSyntax;
-  const constants = [], out = [];
+  const macros = new Map(), syntax = nasm ? nasmSyntax({ mz, macro: (name) => macros.get(name.toLowerCase()) }) : fasmSyntax();
+  const out = [];
   let count = 0;
   const unique = (name) => `${name}__${++count}`;
-  const constant = new RegExp(`^\\s*(${IDENT})\\s+equ\\s+(.*)$`, 'i');
   const use = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`);
 
   /** The parameters of a use; null: not this macro but the instruction of that name. */
@@ -166,11 +178,7 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
         continue;
       }
       i++;
-      const c = constant.exec(text);
-      if (c) { constants.push([new RegExp(`(?<![\\w.@$])${escRe(c[1])}(?![\\w.@$])`, 'g'), c[2].trim()]); continue; }
-      let s = text;
-      for (const [name, value] of constants) s = outsideText(s, (code) => code.replace(name, () => value));
-      const u = use.exec(s), macro = u && macros.get(u[2].toLowerCase());
+      const s = text, u = use.exec(s), macro = u && macros.get(u[2].toLowerCase());
       const args = macro ? parameters(u[2], macro, u[3], no) : null;
       if (!args) { out.push({ text: s, no }); continue; }
       if (u[1]) out.push({ text: u[1] + ':', no });

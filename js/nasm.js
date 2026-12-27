@@ -53,6 +53,7 @@ export class NasmLines {
     this.macro = macro;
     this.fasm = fasm; // for the user: only what FASM knows
     this.defines = new Map(); // %define / %assign name -> value text ('' for a flag)
+    this.texts = new Map(); // the ones of %define only: they're replaced in the source (%assign makes a constant)
     this.constants = new Map(); // name equ number (for %if)
     this.lookup = { has: (n) => this.defines.has(n) || this.constants.has(n), get: (n) => this.defines.get(n) ?? this.constants.get(n) };
     this.conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
@@ -60,10 +61,10 @@ export class NasmLines {
 
   get active() { return !this.conds.length || this.conds[this.conds.length - 1].on; }
 
-  /** Constants in `text` replaced by their values (for %ifidn and the like). */
-  expand(text, depth = 0) {
-    const out = outsideText(text, (code) => code.replace(new RegExp(IDENT, 'g'), (w) => this.defines.get(w) ?? w));
-    return out === text || depth > 20 ? out : this.expand(out, depth + 1);
+  /** The constants of `map` in `text` replaced by their values, and the ones in those; a name isn't replaced in its own value. */
+  expand(text, map = this.defines, within = []) {
+    if (!map.size) return text;
+    return outsideText(text, (code) => code.replace(/[\w.@$?]+/g, (w) => (map.has(w) && !within.includes(w) ? this.expand(map.get(w), map, [...within, w]) : w)));
   }
 
   /** Whether the condition of %if<n><kind> holds. */
@@ -118,14 +119,16 @@ export class NasmLines {
 
   /** A line that isn't %if... or %macro. */
   translate(s, no) {
-    let t = s.trim(), m;
+    let t = s.trim(), m, assigned; // (the value of %assign, with the constants as they were before it)
     if ((m = new RegExp(`^%(?:define|assign|xdefine)\\s+(${IDENT})(?:\\s+(.*))?$`, 'i').exec(t))) {
       let value = (m[2] ?? '').trim();
       // %assign takes the value now (`%assign i i+1`); one that needs the assembler (a label) stays as it is
       if (/^%assign/i.test(t)) try { value = String(condValue(value, this.lookup, (msg) => { throw new Error(msg); })); } catch { value = value === m[1] || new RegExp(`(?<![\\w.@$])${m[1].replace(/[.$?]/g, '\\$&')}(?![\\w.@$])`).test(value) ? '0' : value; }
+      if (/^%assign/i.test(t)) assigned = this.fasm ? m[2] : this.expand(m[2] ?? '', this.texts);
       this.defines.set(m[1], value);
+      if (/^%define/i.test(t)) this.texts.set(m[1], value); else this.texts.delete(m[1]);
     }
-    if ((m = new RegExp(`^%undef\\s+(${IDENT})\\s*$`, 'i').exec(t))) { this.defines.delete(m[1]); return ''; }
+    if ((m = new RegExp(`^%undef\\s+(${IDENT})\\s*$`, 'i').exec(t))) { this.defines.delete(m[1]); this.texts.delete(m[1]); return ''; }
     if (new RegExp(`^%define\\s+${IDENT}\\s*$`, 'i').test(t)) return ''; // a flag for %ifdef
 
     // [bits 16] / [org 100h] style directives
@@ -146,8 +149,8 @@ export class NasmLines {
     if (/^bits\s+16\b/i.test(t)) return 'use16';
     if (/^bits\s+32\b/i.test(t)) return 'use32';
 
-    if ((m = new RegExp(`^%define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return `${m[1]} equ ${m[2]}`;
-    if ((m = new RegExp(`^%assign\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return `${m[1]} = ${m[2]}`;
+    if ((m = new RegExp(`^%define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return this.fasm ? `${m[1]} equ ${m[2]}` : '';
+    if ((m = new RegExp(`^%assign\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return `${m[1]} = ${assigned}`;
     if ((m = /^%(error|fatal|warning)\b\s*(.*)$/i.exec(t))) { if (/^w/i.test(m[1])) return ''; failAt(no, m[2].replace(/^(['"])(.*)\1$/, '$2') || `%${m[1]}`); }
     if (/^%/.test(t)) return t; // unsupported preprocessor directive: reported by the assembler
 
