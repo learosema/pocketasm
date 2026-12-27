@@ -1058,6 +1058,53 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('a big executable: the page stays usable while it is disassembled, and the editor draws only the lines in view', async () => {
+    const page = await openApp(browser, server.url);
+    let src = 'org 100h\n';
+    for (let i = 0; i < 6000; i++) src += `  cmp ax, ${i}\n  jz .n${i}\n  inc bx\n.n${i}:\n`;
+    const bytes = Buffer.from(assemble(src + '  ret\n', { syntax: 'nasm' }).bytes).toString('base64');
+    await app(page, `(p) => { p.project.write('BIG.COM', Uint8Array.from(atob('${bytes}'), (c) => c.charCodeAt(0))); p.explorer.render(); p.openFile('BIG.COM'); }`);
+    await page.click('#pairbar [data-pair=create]');
+    // (a page that blocks would answer only when it's done)
+    assert.match(await page.textContent('#pairbar'), /Disassembling BIG\.COM…/);
+    assert.equal(await page.locator('#pairbar button').count(), 0);
+    assert.equal(await app(page, (p) => p.project.files.has('BIG.ASM')), false);
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'BIG.ASM', null, { timeout: 60000 });
+    assert.match(await page.textContent('#status'), /assembles to exactly BIG\.COM/);
+    const lines = await app(page, (p) => p.editor.value.split('\n').length);
+    assert.ok(lines > 20000, `${lines} lines`);
+    assert.ok(await page.locator('.ed-hl .hl').count() < 500);
+    // scrolled into the middle: the right lines, at the right place, and breakpoints and the current line work there
+    await app(page, (p) => p.editor.goto(15000));
+    await page.waitForSelector('.gl[data-line="15000"]');
+    const at = await page.evaluate(() => {
+      const ed = window.__pocketasm.editor, g = document.querySelector('.gl[data-line="15000"]'), h = ed.hl.children[14999 - ed.first], ta = ed.ta.getBoundingClientRect();
+      return { text: h.textContent, line: ed.value.split('\n')[14999], dy: [g, h].map((e) => Math.round(e.getBoundingClientRect().top - ta.top - 14999 * ed.lineHeight())) };
+    });
+    assert.equal(at.text.trimEnd(), at.line.trimEnd());
+    assert.deepEqual(at.dy, [0, 0], 'the number and the highlighted text are on the line');
+    await page.click('.gl[data-line="15000"]');
+    assert.ok(await app(page, (p) => p.editor.breakpoints.has(15000)));
+    await app(page, (p) => p.editor.setCurrent(15003));
+    assert.ok(await page.locator('.gl.bp[data-line="15000"]').count() && await page.locator('.gl.cur[data-line="15003"]').count());
+    await app(page, (p) => { p.editor.scroll.scrollTop = 0; });
+    await page.waitForSelector('.gl[data-line="1"]');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('source written while the executable is disassembled is kept', async () => {
+    const page = await openApp(browser, server.url);
+    await app(page, (p) => { p.project.write('HI.COM', Uint8Array.of(0xb4, 0x4c, 0xcd, 0x21)); p.explorer.render(); p.openFile('HI.COM'); });
+    await page.waitForSelector('#pairbar [data-pair=create]');
+    // (both in one go: the worker can't have answered yet)
+    await app(page, (p) => { document.querySelector('#pairbar [data-pair=create]').click(); p.project.write('HI.ASM', '; mine\n'); });
+    await page.waitForFunction(() => /changed while HI\.COM was disassembled/.test(document.querySelector('#status').textContent));
+    assert.equal(await app(page, (p) => p.project.readText('HI.ASM')), '; mine\n');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('an .EXE and its source: create it (the MZ header, segments, seg_XXXX), it matches, and the source runs as an .EXE', async () => {
     const page = await openApp(browser, server.url);
     const exe = assemble(`format MZ

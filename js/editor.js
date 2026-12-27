@@ -34,6 +34,8 @@ export function highlightLine(line) {
   return out + esc(line.slice(last));
 }
 
+const AROUND = 100; // lines drawn above and below the visible ones
+
 export class Editor {
   constructor(root, { onChange, onBreakpoint } = {}) {
     this.onChange = onChange;
@@ -54,6 +56,10 @@ export class Editor {
       if (el) this.toggleBreakpoint(+el.dataset.line);
     });
     this.lineH = 0;
+    this.lines = [''];
+    this.first = this.last = 0; // the drawn lines (0-based, last exclusive)
+    this.scroll.addEventListener('scroll', () => this.paint());
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.paint()).observe(this.scroll); // (also when a hidden editor appears)
   }
 
   get value() { return this.ta.value; }
@@ -128,8 +134,9 @@ export class Editor {
   setCurrent(line, reveal = true) {
     line = line || 0;
     if (line !== this.current) {
-      for (const el of [this.gutter.children[this.current - 1], this.hl.children[this.current - 1]]) el?.classList.remove('cur');
-      for (const el of [this.gutter.children[line - 1], this.hl.children[line - 1]]) el?.classList.add('cur');
+      const drawn = (n) => (n ? [this.gutter.children[n - 1 - this.first], this.hl.children[n - 1 - this.first]] : []);
+      for (const el of drawn(this.current)) el?.classList.remove('cur');
+      for (const el of drawn(line)) el?.classList.add('cur');
       this.current = line;
     }
     if (line && reveal) this.reveal(line);
@@ -157,21 +164,34 @@ export class Editor {
     return this.lineH;
   }
 
+  /** The text or the marks changed. */
   render() {
-    const lines = this.ta.value.split('\n');
-    let g = '', h = '';
+    const lines = this.lines = this.ta.value.split('\n');
     let longest = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const n = i + 1;
-      const cls = (this.breakpoints.has(n) ? ' bp' : '') + (this.errors.has(n) ? ' err' : '') + (this.current === n ? ' cur' : '');
-      g += `<div class="gl${cls}" data-line="${n}">${n}</div>`;
-      h += `<div class="hl${cls}">${highlightLine(lines[i]) || ' '}</div>`;
-      if (lines[i].length > longest) longest = lines[i].length;
-    }
-    this.gutter.innerHTML = g;
-    this.hl.innerHTML = h;
-    this.ta.style.height = lines.length * this.lineHeight() + 'px';
+    for (const l of lines) if (l.length > longest) longest = l.length;
+    const height = lines.length * this.lineHeight() + 'px';
+    this.gutter.style.height = this.hl.style.height = this.ta.style.height = height;
+    this.gutter.style.width = `calc(${String(lines.length).length}ch + 16px)`; // (as wide as the last number, wherever it's scrolled to)
     this.ta.style.width = `calc(${longest + 4}ch)`;
     this.hl.style.minWidth = this.ta.style.width;
+    this.paint(true);
+  }
+
+  /** Draws the lines in view and some around them (a big file has 100,000 lines); the padding stands for those above. */
+  paint(force = false) {
+    const lh = this.lineHeight(), n = this.lines.length;
+    const top = Math.floor(this.scroll.scrollTop / lh), bottom = top + Math.ceil((this.scroll.clientHeight || 800) / lh);
+    if (!force && (top >= this.first || !this.first) && (bottom <= this.last || this.last === n)) return;
+    const first = this.first = Math.max(0, Math.min(top, n) - AROUND), last = this.last = Math.min(n, bottom + AROUND);
+    let g = '', h = '';
+    for (let i = first; i < last; i++) {
+      const no = i + 1;
+      const cls = (this.breakpoints.has(no) ? ' bp' : '') + (this.errors.has(no) ? ' err' : '') + (this.current === no ? ' cur' : '');
+      g += `<div class="gl${cls}" data-line="${no}">${no}</div>`;
+      h += `<div class="hl${cls}">${highlightLine(this.lines[i]) || ' '}</div>`;
+    }
+    this.gutter.style.paddingTop = this.hl.style.paddingTop = first * lh + 'px';
+    this.gutter.innerHTML = g;
+    this.hl.innerHTML = h;
   }
 }
