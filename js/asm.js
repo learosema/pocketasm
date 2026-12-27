@@ -5,7 +5,7 @@
 // the 8086/186 instruction set and the commonly used 386 additions, the x87 FPU (dq/dt, float constants).
 // MMX, SSE, SSE2 (the table in simd.js), cpuid/xadd/cmpxchg/cmpxchg8b, the protected-mode system instructions.
 // use32 / bits 32 (32-bit code).
-// FASM: if / else if / else / end if. Not supported: repeat, while, struc, virtual (see issue #120).
+// Structures: NASM's struc and istruc, FASM's virtual (its struc: macros.js).
 
 import { expandMacros, splitTop } from './macros.js';
 import { UNI_TO_CP437 } from './cp437.js';
@@ -160,6 +160,14 @@ function evalExpr(text, ctx) {
     // segment values (MZ): `reloc` counts how often a load segment is added; only + and - can carry it
     const reloc = op === '+' ? (l.reloc || 0) + (r.reloc || 0) : op === '-' ? (l.reloc || 0) - (r.reloc || 0) : 0;
     if ((l.reloc || r.reloc) && op !== '+' && op !== '-') err('a segment value can only be added to or subtracted from');
+    // registers (FASM: labels of `virtual at bx`): added, or the same ones subtracted
+    let regs = null;
+    if (l.regs || r.regs) {
+      const [x, y] = [l, r].map((e) => e.regs ?? []);
+      if (op === '+') regs = [...x, ...y];
+      else if (op === '-' && (!y.length || x.join() === y.join())) regs = y.length ? null : x;
+      else if (!undef) err('an address with a register can only be added to');
+    }
     let v;
     if ((op === '/' || op === '//' || op === 'mod' || op === '%') && (b === 0 || b === 0n)) { if (!undef) err('division by zero'); v = 0; }
     else if (isBig(a) || isBig(b)) v = norm(bigApply(op, a, b, ctx.nasm));
@@ -180,7 +188,7 @@ function evalExpr(text, ctx) {
       // not exact as a number (beyond 2^53, bitwise beyond 32 bits): the same with BigInts
       if (v === null || !Number.isSafeInteger(v)) v = norm(bigApply(op, a, b, ctx.nasm));
     }
-    return reloc ? { v, undef, reloc } : { v, undef };
+    return { v, undef, ...(reloc ? { reloc } : {}), ...(regs ? { regs } : {}) };
   };
 
   const unary = () => {
@@ -188,7 +196,7 @@ function evalExpr(text, ctx) {
     if (!t) err('unexpected end of expression');
     const op = opName(t);
     const neg = (v) => (isBig(v) ? norm(ctx.nasm ? BigInt.asIntN(64, -v) : -v) : -v);
-    if (op === '-') { pos++; const r = unary(); return r.reloc ? { v: neg(r.v), undef: r.undef, reloc: -r.reloc } : { v: neg(r.v), undef: r.undef }; }
+    if (op === '-') { pos++; const r = unary(); if (r.regs) err('an address with a register can only be added to'); return r.reloc ? { v: neg(r.v), undef: r.undef, reloc: -r.reloc } : { v: neg(r.v), undef: r.undef }; }
     if (op === '+') { pos++; return unary(); }
     if (op === 'not' || op === '~') { pos++; const r = unary(); if (r.reloc) err('a segment value can only be added to or subtracted from'); return { v: isBig(r.v) ? norm(-r.v - 1n) : -r.v - 1, undef: r.undef }; }
     // NASM: `seg label` is the (relocatable) segment of a label
@@ -212,6 +220,7 @@ function evalExpr(text, ctx) {
     }
     if (t.t === 'i') {
       const lower = t.v.toLowerCase();
+      if (ctx.regsAllowed && REGS.get(lower)?.k === 'r' && REGS.get(lower).size > 1) return { v: 0, undef: false, regs: [lower] };
       if (REGS.has(lower)) err(`register '${t.v}' not allowed in this expression`);
       return ctx.sym(t.v);
     }
@@ -475,7 +484,7 @@ export const MNEMONICS = new Set([
   ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...SIMD_MNEMONICS, 'pause', 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore', 'repeat', 'while', 'break', 'rept', 'irp', 'irps']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore', 'repeat', 'while', 'break', 'rept', 'irp', 'irps', 'struc', 'virtual']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -546,6 +555,8 @@ class Assembler {
       this.errors = [];
       this.pending = new Map();
       this.pc = 0;
+      this.virtual = []; // open `virtual` (FASM), `struc` or `absolute` (NASM): { word, no, start, regs, pc: where it goes on after it, name }
+      this.instance = null; // NASM: the open `istruc`: { name, start, no }
       this.org = null;
       code32 = false;
       this.regsLoad = false; // %pragma pocketasm regs r,rm: `mov ax, bx` as 8B C3 instead of 89 D8
@@ -572,6 +583,8 @@ class Assembler {
       }
       if (this.at < this.lines.length) { this.errors = [{ line: this.ifs.find((c) => c.loop)?.no ?? this.curLine, msg: `this loop doesn't end (after ${MOST_STEPS} lines)` }]; break; }
       for (const { no, loop } of this.ifs) this.errors.push({ line: no, msg: `'${loop ?? 'if'}' without 'end ${loop ?? 'if'}'` });
+      for (const { no, word } of this.virtual) if (word !== 'absolute') this.errors.push({ line: no, msg: `'${word}' without '${word === 'struc' ? 'endstruc' : 'end virtual'}'` });
+      if (this.instance) this.errors.push({ line: this.instance.no, msg: "'istruc' without 'iend'" });
       const same = pass > 1 && symsEqual(this.syms, prev) && this.anon.length === prevAnon.length && this.anon.every((v, i) => v === prevAnon[i]);
       prev = this.syms;
       prevAnon = this.anon;
@@ -657,8 +670,9 @@ class Assembler {
   /* -------------------------------------------------------------- symbols and expressions */
 
   sym(name) {
-    if (name === '$') return { v: this.pc, undef: false };
-    if (name === '$$') return { v: this.org ?? 0, undef: false };
+    const virtual = this.virtual.at(-1), regs = virtual?.regs ? { regs: virtual.regs } : {};
+    if (name === '$') return { v: this.pc, undef: false, ...regs };
+    if (name === '$$') return { v: virtual ? (this.nasm ? 0 : virtual.start) : this.org ?? 0, undef: false, ...regs };
     const low = name.toLowerCase();
     if (low === '@b' || low === '@r') {
       if (!this.anon.length) err("no previous '@@' label");
@@ -671,7 +685,7 @@ class Assembler {
     if (name[0] === '.') name = this.lastGlobal + name;
     this.isUsed.add(name);
     let s = this.syms.get(name) || this.prev.get(name);
-    if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.big ?? s.v, undef: false, size: s.size };
+    if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.big ?? s.v, undef: false, size: s.size, ...(s.regs ? { regs: s.regs } : {}) };
     if (!this.pending.has(name)) this.pending.set(name, this.curLine);
     return { v: 0, undef: true, size: 0 };
   }
@@ -691,7 +705,7 @@ class Assembler {
   /** A word at `off` in the current segment holds a segment value: the loader adds the load segment (MZ). */
   addReloc(off) {
     if (!this.mz) err('segment values need the MZ (.exe) output format');
-    this.relocs.push({ seg: this.segIdx, off });
+    if (!this.virtual.length) this.relocs.push({ seg: this.segIdx, off });
   }
 
   define(name, v, size = 0) {
@@ -705,10 +719,21 @@ class Assembler {
     if (name[0] === '.') name = this.lastGlobal + name;
     else this.lastGlobal = name;
     if (this.syms.has(name) && !this.syms.get(name).isConst) err(`symbol '${name}' is already defined`);
-    this.syms.set(name, this.mz ? { v, size, seg: this.segIdx } : { v, size });
+    const virtual = this.virtual.at(-1);
+    this.syms.set(name, virtual ? { v, size, ...(virtual.regs ? { regs: virtual.regs } : {}) } : this.mz ? { v, size, seg: this.segIdx } : { v, size });
   }
 
-  value(text) { return evalExpr(text, this); }
+  value(text) {
+    const r = evalExpr(text, this);
+    if (r.regs) err(`'${text.trim()}' has a register in its address (from 'virtual at'): it only works in [ ]`);
+    return r;
+  }
+
+  /** The value of an address: { v, undef, regs: the names of the registers in it (if any) }. */
+  address(text, regsAllowed = false) {
+    this.regsAllowed = regsAllowed;
+    try { return evalExpr(text, this); } finally { this.regsAllowed = false; }
+  }
 
   /** FASM: `if` / `else if` / `else` / `end if`, loops; true for such a line, and for one in a branch that isn't assembled. */
   conditional(ln) {
@@ -798,6 +823,7 @@ class Assembler {
   emit(ln, bytes, res = false) {
     if (this.collect) { // inside `times`: the repetitions become one statement (see times())
       for (const b of bytes) this.collect.push(b);
+      if (!res) this.collect.data = true;
       this.pc += bytes.length;
       return;
     }
@@ -807,6 +833,11 @@ class Assembler {
       while (bytes.length < old) bytes.push(0x90);
     }
     this.sizeMemo.set(key, Math.max(bytes.length, this.sizeMemo.get(key) ?? 0));
+    if (this.virtual.length) { // only the addresses count
+      if (this.nasm && !res && bytes.length) err(`${this.virtual.at(-1).word === 'struc' ? "a 'struc' has no contents" : "nothing can be put at an 'absolute' address"}: only resb, resw, ... can be in it`);
+      this.pc += bytes.length;
+      return;
+    }
     const st = { line: ln.no, addr: this.pc, bytes };
     if (this.mz) { st.lin = this.segs[this.segIdx].base + this.pc; st.seg = this.segIdx; if (res) st.res = true; }
     this.stmts.push(st);
@@ -977,11 +1008,89 @@ class Assembler {
     this.collect = bytes;
     try { for (let i = 0; i < n; i++) { this.round = i + 1; this.statement(inner); this.repeating = true; } } finally { this.collect = outer; this.repeating = repeating; this.round = round; }
     this.pc = pc0;
-    this.emit(ln, bytes);
+    this.emit(ln, bytes, this.virtual.length > 0 && !bytes.data);
   }
 
-  directive(ln, word, rest) {
+  /** NASM's structures: struc name[, offset] / endstruc, istruc name / at member, data / iend; true if it's one of them. */
+  structure(ln, word, rest) {
+    const inst = this.instance;
+    // zeros up to `offset` from the start of the instance
+    const fill = (offset) => {
+      const n = offset.undef ? 0 : offset.v - (this.pc - inst.start);
+      if (n < 0) err(word === 'at' ? `'at ${splitTop(rest)[0].trim()}': there's already something at that place` : `the data is ${-n} byte${n === -1 ? '' : 's'} longer than '${inst.name}'`);
+      this.emit(ln, new Array(n).fill(0));
+    };
     switch (word) {
+      case 'struc': {
+        const [name, offset] = splitTop(rest).map((x) => x.trim()), start = offset ? this.value(offset).v : 0;
+        if (!new RegExp(`^${IDENT}$`).test(name)) err('struc needs a name');
+        if (this.virtual.at(-1)?.word === 'struc') err("a 'struc' can't be inside another one");
+        this.virtual.push({ word, no: ln.no, start, pc: this.pc, name });
+        this.pc = start;
+        this.define(name, start);
+        return true;
+      }
+      case 'endstruc': {
+        if (this.virtual.at(-1)?.word !== 'struc') err("'endstruc' without 'struc'");
+        const s = this.virtual.pop();
+        this.syms.set(`${s.name}_size`, { v: this.pc - s.start, size: 0 });
+        this.pc = this.virtual.at(-1)?.start ?? s.pc; // (nasm goes back to where the `absolute` around it starts)
+        return true;
+      }
+      case 'absolute': { // absolute address: up to the next section
+        const start = this.value(rest).v;
+        if (this.virtual.at(-1)?.word === 'struc') err("'absolute' can't be inside 'struc'");
+        this.endAbsolute();
+        this.virtual.push({ word, no: ln.no, start, pc: this.pc });
+        this.pc = start;
+        return true;
+      }
+      case 'pasm_section': this.endAbsolute(); return true;
+      case 'istruc':
+        if (inst) err("an 'istruc' can't be inside another one");
+        if (!new RegExp(`^${IDENT}$`).test(rest.trim())) err('istruc needs the name of a struc');
+        this.instance = { name: rest.trim(), start: this.pc, no: ln.no };
+        return true;
+      case 'at': {
+        if (!inst) err("'at' outside of 'istruc'");
+        const [member] = splitTop(rest), data = rest.slice(member.length + 1).trim();
+        if (!member.trim()) err("'at' needs a member of the struc");
+        fill(this.value(`${member.trim()[0] === '.' ? inst.name : ''}${member.trim()} - ${inst.name}`));
+        if (data) this.statement({ ...ln, text: data });
+        return true;
+      }
+      case 'iend':
+        if (!inst) err("'iend' without 'istruc'");
+        this.instance = null;
+        fill(this.value(`${inst.name}_size`));
+        return true;
+      default: return false;
+    }
+  }
+
+  /** The program goes on where it was before `absolute`. */
+  endAbsolute() { if (this.virtual.at(-1)?.word === 'absolute') this.pc = this.virtual.pop().pc; }
+
+  directive(ln, word, rest) {
+    if (this.nasm && word === 'segment') this.endAbsolute();
+    if (this.nasm && this.structure(ln, word, rest)) return true;
+    if (this.virtual.length && ['org', 'format', 'segment'].includes(word)) err(`'${word}' can't be inside '${this.virtual.at(-1).word}'`);
+    switch (word) {
+      case 'virtual': { // virtual [at address] ... end virtual
+        if (this.nasm) return false;
+        const at = /^at\b\s*(.+)$/i.exec(rest.trim());
+        if (rest.trim() && !at) err("'virtual at address' or 'virtual' expected");
+        const { v, regs } = at ? this.address(at[1], true) : this.sym('$');
+        this.virtual.push({ word, no: ln.no, start: v, regs, pc: this.pc });
+        this.pc = v;
+        return true;
+      }
+      case 'end': {
+        if (this.nasm || rest.trim().toLowerCase() !== 'virtual') return false;
+        if (!this.virtual.length) err("'end virtual' without 'virtual'");
+        this.pc = this.virtual.pop().pc;
+        return true;
+      }
       case 'org': {
         const v = this.value(rest);
         if (this.org !== null && this.stmts.some((s) => s.bytes.length)) err('org must come before any code or data');
@@ -1022,7 +1131,7 @@ class Assembler {
         if (n <= 0 || (n & (n - 1)) !== 0) err('alignment must be a power of two');
         const pad = (n - (this.pc % n)) % n;
         const fill = parts[1] ? this.value(parts[1]).v & 0xff : 0x90;
-        this.emit(ln, new Array(pad).fill(fill));
+        this.emit(ln, new Array(pad).fill(fill), this.virtual.length > 0);
         return true;
       }
       case 'db': case 'dw': case 'dd': case 'dq': case 'dt': {
@@ -1192,7 +1301,8 @@ class Assembler {
       if (r.reg.k !== 'r' || r.reg.size === 1) err(`invalid address register '${r.reg.name}'`);
       if (r.sign < 0) err('a register cannot be subtracted in an address');
     }
-    const disp = dispParts.length ? this.value('0' + dispParts.join('')) : { v: 0, undef: false };
+    const { regs: labelRegs = [], ...disp } = dispParts.length ? this.address('0' + dispParts.join('')) : { v: 0, undef: false };
+    for (const name of labelRegs) regs.push({ reg: REGS.get(name), scale: 1, sign: 1 });
     if (disp.reloc) err('a segment value cannot be a memory address');
     let size = base.size, fromLabel = false;
     if (!size && dispParts.length) {
