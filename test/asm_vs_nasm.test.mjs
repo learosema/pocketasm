@@ -1,5 +1,10 @@
 // Differential test: assemble ~13,800 one-line programs with nasm and with js/asm.js and compare the bytes.
 import { describe, it } from 'node:test';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { assemble } from '../js/asm.js';
 import assert from 'node:assert/strict';
 import { skipUnless } from './helpers.mjs';
 import { makeTool, compareLines, compareJumps, formatDiffs } from './differential.mjs';
@@ -59,5 +64,19 @@ describe('assembler vs nasm (instruction variants)', { skip: skipUnless('nasm', 
     const r = compareJumps(nasm32, jumpLines);
     assert.ok(r.total > 0);
     assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'nasm'));
+  });
+});
+
+describe('strict (NASM: an immediate keeps the size as written)', { skip: skipUnless('nasm', ['-v']) }, () => {
+  it('encodes like nasm', () => {
+    const src = ['org 100h', ...['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp'].flatMap((op) => ['ax', 'bx', 'word [bx]'].flatMap((d) => [`${op} ${d}, strict word 5`, `${op} ${d}, strict byte 5`, `${op} ${d}, 5`])),
+      'cmp eax, strict dword 5', 'add ecx, strict dword -1', 'push strict word 5', 'push strict byte 5', 'push strict dword 5', 'imul ax, bx, strict word 3', 'cmp ax, strict word l', 'l:'].join('\n') + '\n';
+    const dir = mkdtempSync(join(tmpdir(), 'strict-'));
+    writeFileSync(join(dir, 'a.asm'), src);
+    const n = spawnSync('nasm', ['-f', 'bin', '-o', join(dir, 'a.bin'), join(dir, 'a.asm')], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
+    const r = assemble(src, { syntax: 'nasm' });
+    assert.deepEqual(r.errors, []);
+    assert.equal(Buffer.from(r.bytes).toString('hex'), readFileSync(join(dir, 'a.bin')).toString('hex'));
   });
 });

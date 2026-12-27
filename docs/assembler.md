@@ -122,6 +122,9 @@ fewer the results are the same when a power of two divides the value exactly, an
 differ: `dd -15 / 4` is -3 (nasm: -4), `dd -15 / 3` is -5 (nasm: 55555550h) and `dd -15 % 4` is -3 (nasm: 1). `//`, the
 signed division, gives the same result in both.
 
+NASM's `strict` keeps an immediate at the size you write: `cmp ax, strict word 5` is 3D 05 00, `cmp ax, 5` the shorter
+83 F8 05 (also for `push` and `imul`).
+
 ## Memory operands
 
 `[bx]`, `[bx+si+4]`, `[bp-2]`, `[label]`, `[es:di]` (segment override), and with 32-bit registers `[ebx+ecx*4+8]`

@@ -1084,11 +1084,12 @@ class Assembler {
     if (!t) err('missing operand');
     const o = { size: 0, near: false, short: false, far: false };
     for (;;) {
-      const m = /^(byte|word|dword|qword|tword|tbyte|oword|dqword|xmmword|ptr|near|short|far)\b\s*/i.exec(t);
-      if (!m) break;
+      const m = /^(byte|word|dword|qword|tword|tbyte|oword|dqword|xmmword|ptr|near|short|far|strict)\b\s*/i.exec(t);
+      if (!m || (m[1].toLowerCase() === 'strict' && !this.nasm)) break;
       const w = m[1].toLowerCase();
       t = t.slice(m[0].length);
-      if (w === 'byte') o.size = 1; else if (w === 'word') o.size = 2; else if (w === 'dword') o.size = 4;
+      if (w === 'strict') o.strict = true; // NASM: the size as written, no shorter immediate
+      else if (w === 'byte') o.size = 1; else if (w === 'word') o.size = 2; else if (w === 'dword') o.size = 4;
       else if (w === 'qword') o.size = 8; else if (w === 'tword' || w === 'tbyte') o.size = 10;
       else if (w === 'oword' || w === 'dqword' || w === 'xmmword') o.size = 16;
       else if (w === 'near') o.near = true; else if (w === 'short') o.short = true; else if (w === 'far') o.far = true;
@@ -1628,7 +1629,7 @@ class Assembler {
         if (a.k === 'r' && a.n === 0) e.body.push(base + 4, ...le(b.val, 1));
         else { e.body.push(0x80); this.rm(e, idx, a); e.body.push(...le(b.val, 1)); }
       } else {
-        const short = !b.undef && !b.reloc && fits8(b.val, s);
+        const short = !b.undef && !b.reloc && fits8(b.val, s) && !(b.strict && b.size > 1);
         if (a.k === 'r' && a.n === 0 && !short) e.body.push(base + 5, ...le(b.val, s));
         else if (short) { e.body.push(0x83); this.rm(e, idx, a); e.body.push(b.val & 0xff); }
         else { e.body.push(0x81); this.rm(e, idx, a); e.body.push(...le(b.val, s)); }
@@ -1681,7 +1682,7 @@ class Assembler {
     e.size(dst.size);
     if (!imm) { e.body.push(0x0f, 0xaf); this.rm(e, dst.n, src); return e.bytes(); }
     this.imm(imm, dst.size);
-    if (!imm.undef && !imm.reloc && fits8(imm.val, dst.size)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
+    if (!imm.undef && !imm.reloc && fits8(imm.val, dst.size) && !(imm.strict && imm.size > 1)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
     else { e.body.push(0x69); this.rm(e, dst.n, src); e.body.push(...le(imm.val, dst.size)); }
     return e.bytes();
   }
@@ -1768,7 +1769,7 @@ class Assembler {
       const s = o.size === 4 || (code32 && o.size !== 2) ? 4 : 2;
       e.size(s);
       this.imm(o, s);
-      if (!o.undef && !o.reloc && fits8(o.val, s) && (this.nasm || !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
+      if (!o.undef && !o.reloc && fits8(o.val, s) && (this.nasm ? !(o.strict && o.size > 1) : !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
       e.body.push(0x68, ...le(o.val, s)); return e.bytes();
     }
     if (o.k === 'm') {

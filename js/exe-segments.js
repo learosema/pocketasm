@@ -107,9 +107,10 @@ function compile(d, sg, seg) {
 /**
  * insns: Map position -> { d, sg, ip } (positions in the image, sg: the code segment as a paragraph of the image);
  * entry: the program's first instruction; segAt(p): the fixed-up word at p, or null; tableAt(insn): the positions its
- * jump table leads to, or null. Returns Map position -> { ds, es, ah }: the known values before each instruction it reaches.
+ * jump table leads to, or null; others: routines nothing visible calls (looked at only where the program's own paths
+ * don't come by, with nothing known at their start). Returns Map position -> { ds, es, ah }: the known values before each instruction it reaches.
  */
-export function segmentsAt(insns, entry, segAt, tableAt) {
+export function segmentsAt(insns, entry, segAt, tableAt, others = []) {
   const code = new Map(); // position -> { run, next, to: [positions] | null (can't be followed), kind }
   for (const [p, ins] of insns) {
     const { d, sg, ip } = ins, t = d.text, next = sg * 16 + ((ip + d.len) & 0xffff);
@@ -198,5 +199,7 @@ export function segmentsAt(insns, entry, segAt, tableAt) {
   }
 
   /* 2. the program */
-  return follow([[entry, fresh({})]], { calls: true });
+  const at = follow([[entry, fresh({})]], { calls: true });
+  for (const [p, s] of follow(others.filter((x) => !at.has(x)).map((x) => [x, fresh({})]), {})) if (!at.has(p)) at.set(p, s);
+  return at;
 }

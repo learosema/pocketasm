@@ -247,7 +247,7 @@ function parseExpr(toks, i) {
   return text === null ? null : { text, end: i, converted };
 }
 
-const KEYWORDS = new Set(['byte', 'word', 'dword', 'qword', 'short', 'near', 'far', 'ptr', 'dup']);
+const KEYWORDS = new Set(['strict', 'byte', 'word', 'dword', 'qword', 'short', 'near', 'far', 'ptr', 'dup']);
 const OPERATOR_TOKENS = new Set(['|', '^', '&', '<<', '>>', '+', '-', '*', '/', '//', '%']);
 const NOT_START = new Set([',', '[', ']', '{', '}', ':', '=']);
 
