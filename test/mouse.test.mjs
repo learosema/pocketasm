@@ -15,6 +15,12 @@ function load(src) {
 }
 
 describe('INT 33h mouse driver', () => {
+  it('counts as used once a program reads the mouse, also without a reset; asking for the version is not using it', () => {
+    const used = (ax) => { const { m } = load(`org 100h\n  mov ax, ${ax}\n  int 33h\n  int3\n  ret`); m.run(100); return m.mouse.installed; };
+    for (const ax of [0, 1, 3, 5, 6, 0x0b, 0x0c, 0x21]) assert.equal(used(ax), true, `AX = ${ax}`);
+    for (const ax of [2, 0x15, 0x24]) assert.equal(used(ax), false, `AX = ${ax}`);
+  });
+
   it('is found (the vector is not an IRET) and resets: AX = FFFFh, 2 buttons, the cursor hidden in the middle', () => {
     const { m, word } = load(`org 100h
   mov ax, 3533h
