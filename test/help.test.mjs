@@ -36,7 +36,7 @@ describe('help', () => {
     it('a directive, also after a label', () => {
       assert.deepEqual(topic('org 100h'), { page: 'assembler.md', section: 'directives', key: 'org' });
       assert.deepEqual(topic('msg db "hi", 0'), { page: 'assembler.md', section: 'directives', key: 'db' });
-      for (const l of ['%rep 4', '%endrep', 'repeat 4', 'rept 3 i {']) assert.equal(topic(l).key, '%rep', l);
+      for (const l of ['%rep 4', '%endrep', 'repeat 4', 'rept 3 i {', 'match a+b, x {']) assert.equal(topic(l).key, '%rep', l);
       for (const l of ['struc point', 'endstruc', 'istruc point', 'virtual at 0']) assert.equal(topic(l).key, 'struc', l);
       assert.equal(topic("%substr c 'abc' 2").key, '%strlen');
       assert.equal(topic('%pop').key, '%push');

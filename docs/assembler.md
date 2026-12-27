@@ -24,10 +24,10 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes; integers and expressions exactly up to 64 bits) and ten-byte values (FPU) |
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
-| `equ` `restore` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back |
+| `equ` `restore` `define` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back. `define X text` (FASM) takes the text as it's written, without replacing the constants in it |
 | `%define` `%xdefine` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; `%xdefine` takes the constants in its value as they are now; both can be set again, `%undef name` removes one); also [with parameters](#macros): `%define arg(n) [bp+2+2*n]` |
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
-| `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
+| `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` `match` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `%strlen` `%substr` `%strcat` `%defstr` `%deftok` | `%strlen n 'abc'` | — | constants from texts, see [Macros](#macros) |
 | `%push` `%pop` `%repl` `%ifctx` | `%push loop` | — | names for macros that belong together, see [Macros](#macros) |
@@ -441,6 +441,17 @@ Before it assembles, with the text of the block (the count can use `equ` constan
 - `rept 4 i { … }`: `i` is replaced by 1, 2, 3, 4; `rept 4 i:0` starts at 0
 - `irp r, ax, bx, <1, 2> { … }`: once for each part of the list; `< >` keeps commas together
 - `irps r, ax bx cx { … }`: once for each symbol
+- `match pattern, text { … }`: once if the text looks like the pattern, otherwise not at all. Names in the pattern stand for
+  parts of the text; signs, and words after a `=`, must be there as they are:
+
+```fasm
+macro let line {                ; let ax = 5, let ax + 5
+        match a==b, line \{ mov a, b \}
+        match a+b, line \{ add a, b \}
+}
+        let     ax = 5
+        let     ax + 5
+```
 
 Such a block inside a macro or another block is written with `\{` and `\}`.
 
@@ -448,4 +459,4 @@ When NASM source is converted to FASM, `%rep` becomes `repeat`.
 
 ## Not supported
 
-Structures, `group`, `wrt`, and output formats other than a flat binary and MZ.
+`group`, `wrt`, `fix`, `load`, `store`, and output formats other than a flat binary and MZ.
