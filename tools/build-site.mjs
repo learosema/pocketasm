@@ -5,7 +5,8 @@
 // The version is a TrunkVer (https://trunkver.org): the commit's time, its hash and the CI run, e.g.
 // 20261226193012.0.0-g1152d3f-12345678901-1. Sortable, valid semver, made from the commit: nobody bumps anything.
 // It goes into sw.js (the service worker's cache name: each deploy is a new app version for installed browsers) and
-// into js/version.js. The `dev` channel (GitHub Pages) is named "PocketASM (DEV)"; `release` is pocketasm.app.
+// into js/version.js. The `dev` channel (GitHub Pages) is named "PocketASM (DEV)" and has the
+// yellow icons of icons/dev, so both can be installed side by side; `release` is pocketasm.app.
 
 import { cpSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, relative, resolve } from 'node:path';
@@ -35,6 +36,12 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 for (const f of FILES) cpSync(join(ROOT, f), join(out, f), { recursive: true, filter: (src) => relative(ROOT, src) !== join('docs', 'dev') });
 if (channel === 'dev' && existsSync(join(ROOT, 'CNAME'))) cpSync(join(ROOT, 'CNAME'), join(out, 'CNAME'));
+
+// icons/dev has the same file names as the release's icons: on the dev site they take their place
+if (channel === 'dev') {
+  for (const f of readdirSync(join(ROOT, 'icons', 'dev'))) cpSync(join(ROOT, 'icons', 'dev', f), join(out, f === 'favicon.svg' ? f : join('icons', f)));
+}
+rmSync(join(out, 'icons', 'dev'), { recursive: true });
 
 const edit = (file, fn) => { const p = join(out, file), s = readFileSync(p, 'utf8'), t = fn(s); if (t === s) throw new Error(`${file}: nothing replaced`); writeFileSync(p, t); };
 edit('sw.js', (s) => s.replace(/const VERSION = '[^']*';/, `const VERSION = 'pocketasm-${version}';`));
