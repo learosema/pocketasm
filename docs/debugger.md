@@ -85,9 +85,9 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   `cmp` before it gives their size) become `dw` lists of labels (`tab_0130`), and the code they point at is followed
   too. Everything else stays `db` (data, or code reached in ways it can't see). An instruction that assembles to other
   bytes than the file has (the same instruction can often be encoded in two ways) is written as `db` with the
-  instruction in a comment. Where most of the program's instructions between two registers use the other encoding than
-  PocketASM's (many compilers do that), the source starts with `%pragma pocketasm regs r,rm` and they stay instructions
-  (see [Assembler](assembler.md)). In a FASM project the file is called *HELLO.nasm*, as the disassembly is NASM syntax.
+  instruction in a comment. Where the program's instructions between two registers use the other encoding than
+  PocketASM's (many compilers do that), a line `%pragma pocketasm regs r,rm` comes before them and they stay instructions
+  (see [Assembler](assembler.md)). A program made of parts with different encodings gets such a line at each change. In a FASM project the file is called *HELLO.nasm*, as the disassembly is NASM syntax.
 - **Comments say what the code does** where that's certain. Interrupts and ports: `int 0x21  ; DOS: open a file to read:
   "LEVEL1.DAT"`, `out dx, al  ; VGA: palette index`, `mov es, ax  ; ES = graphics memory`. PocketASM follows the values
   of AX, BX, CX, DX, DS and ES through the program; where several paths lead to different values, or after a call, there's
