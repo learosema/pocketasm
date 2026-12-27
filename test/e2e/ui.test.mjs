@@ -199,15 +199,24 @@ describe('UI (browser)', { skip: skipReason }, () => {
       const runAndWait = async (src) => {
         await setSource(page, src);
         await run(page);
-        await page.waitForFunction(() => window.__pocketasm.machine.cpu.waiting);
-        await page.waitForTimeout(100);
+        // this program waits for a key (not the one before it, which may still be there right after Run)
+        await page.waitForFunction((bytes) => {
+          const m = window.__pocketasm.machine, base = (m.loadSeg << 4) + 0x100;
+          return m.cpu.waiting && bytes.every((b, i) => m.mem[base + i] === b);
+        }, [...assemble(src).bytes]);
+        await page.waitForTimeout(100); // drawn
+      };
+      /** The cell once it's drawn as expected (the picture follows the machine by a frame or more), or as it is after 5 s. */
+      const drawnCell = async (at, expected) => {
+        const end = Date.now() + 5000;
+        for (;;) { const c = await cell(...at); if (expected(c) || Date.now() > end) return c; await page.waitForTimeout(20); }
       };
 
       it('draws text mode pixel-exact with the VGA font in 9-dot cells (720x400)', async () => {
         await runAndWait('org 100h\n  push 0B800h\n  pop es\n  mov word [es:0], 0FC4h\n  mov word [es:2], 0FC4h\n  mov word [es:4], 0F41h\n  xor ax, ax\n  int 16h\n');
         assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [720, 400]);
         // the horizontal line (C4h) runs through both cells without a gap, including the 9th column
-        const line = await cell(0, 0, 18, 16);
+        const line = await drawnCell([0, 0, 18, 16], (c) => c.includes('##################'));
         assert.ok(line.includes('##################'), line.join('\n'));
         // 'A' (VGA 8x16): row 2 = 10h, row 7 = FEh; the 9th column stays blank
         const a = await cell(18, 0, 9, 16);
@@ -219,7 +228,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('shows a glyph the program redefines with INT 10h AX=1100h', async () => {
         await runAndWait('org 100h\n  push 0B800h\n  pop es\n  mov word [es:0], 0F41h\n  push cs\n  pop es\n  mov ax, 1100h\n  mov bp, solid\n  mov cx, 1\n  mov dx, 41h\n  mov bx, 1000h\n  int 10h\n  xor ax, ax\n  int 16h\nsolid db 16 dup (0FFh)\n');
-        assert.deepEqual(await cell(0, 0, 8, 16), Array(16).fill('########'));
+        const solid = Array(16).fill('########');
+        assert.deepEqual(await drawnCell([0, 0, 8, 16], (c) => c.join() === solid.join()), solid);
       });
 
       it('shows Mode X (320x240) and scrolls it with the start address', async () => {
