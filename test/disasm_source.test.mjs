@@ -354,3 +354,10 @@ segment d\nptrs dw f1, f2`);
     assert.equal(out.asDb, 0);
   });
 });
+
+it('many equal bytes in a row are one times line (.COM and .EXE), up to the next label', () => {
+  const com = roundTrip(ok('org 100h\n mov al, [buf + 100]\n ret\nbuf: times 300 db 0\n db 1, 2').bytes);
+  assert.match(com.text, /times 0x64 db 0x0\n\ndat_\w+:\n {8}times 0xc8 db 0x0\n {8}db 0x1, 0x2/);
+  const { out } = exeRoundTrip(ok('format MZ\nentry c:s\nsegment c\ns: mov ax, 4c00h\n int 21h\n db 500 dup 0FFh', { syntax: 'fasm' }).bytes);
+  assert.match(out.text, /times 0x1f4 db 0xff/);
+});

@@ -18,6 +18,7 @@ import { segmentsAt } from './exe-segments.js';
 
 const PREFIX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf2, 0xf3]);
 const h4 = (v) => v.toString(16).padStart(4, '0');
+const SAME = 32; // this many equal bytes in a row are one `times` line
 /** INT 21h services (AH) that take a pointer in DS:DX. */
 const DS_DX = new Set([0x09, 0x0a, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1a, 0x21, 0x22, 0x23, 0x24, 0x25, 0x27, 0x28,
   0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3f, 0x40, 0x41, 0x43, 0x4b, 0x4e, 0x56, 0x5a, 0x5b]);
@@ -167,8 +168,12 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
         a += 2 * entries.length;
       } else {
         // data up to the next label or instruction, 16 bytes a line at most; text in quotes
+        const data = (b) => b < end && !insns.has(b) && !tables.has(b) && (b === a || !labelOf.has(b));
         let b = a;
-        while (b < end && b - a < 16 && !insns.has(b) && !tables.has(b) && (b === a || !labelOf.has(b))) b++;
+        while (data(b) && at(b) === at(a)) b++;
+        if (b - a >= SAME) { push(`        times ${hx(b - a)} db ${hx(at(a))}`, a); a = b; continue; }
+        b = a;
+        while (b - a < 16 && data(b)) b++;
         push('        db ' + dbList(bytes.subarray(a - org, b - org)), a);
         a = b;
       }
@@ -568,8 +573,12 @@ function disassembleExe(bytes, name) {
         continue;
       }
       if (relocAt.has(p) && p + 1 < N && owner[p + 1] === -1) { push(`        dw ${segRef(word(p))}`); p += 2; continue; }
+      const data = (q) => q < N && !insns.has(q) && !tables.has(q) && !relocAt.has(q) && (q === p || (!labelOf.has(q) && !(segs.has(q / 16) && q % 16 === 0)));
       let q = p;
-      while (q < N && q - p < 16 && !insns.has(q) && !tables.has(q) && !relocAt.has(q) && (q === p || (!labelOf.has(q) && !(segs.has(q / 16) && q % 16 === 0)))) q++;
+      while (data(q) && at(q) === at(p)) q++;
+      if (q - p >= SAME) { push(`        times ${hx(q - p)} db ${hx(at(p))}`); p = q; continue; }
+      q = p;
+      while (q - p < 16 && data(q)) q++;
       if (q === p) q = p + 1;
       push('        db ' + dbList(img.subarray(p, q)));
       p = q;
