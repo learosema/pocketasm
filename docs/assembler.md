@@ -25,8 +25,9 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` `restore` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back |
-| `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; both can be set again, `%undef name` removes one) |
+| `%define` `%xdefine` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; `%xdefine` takes the constants in its value as they are now; both can be set again, `%undef name` removes one) |
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
+| `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
@@ -269,6 +270,42 @@ Each has an opposite with `n` (`%ifndef`, `%ifnidn`, …) and a form for further
 When NASM source is converted to FASM, conditions inside macros become `if`; those FASM has nothing for (such as
 `%ifnum`) stay as they are and need a change by hand.
 
+## Repeating
+
+`times` repeats one statement; these repeat any lines, also inside macros.
+
+```nasm
+%assign i 0                     ; a table of squares (NASM)
+%rep 16
+        dw      i*i
+%assign i i+1
+%endrep
+```
+
+```fasm
+repeat 16                       ; the same in FASM: % is 1, 2, 3, ...
+        dw      (%-1)*(%-1)
+end repeat
+```
+
+**NASM:** `%rep` takes a number, constants included, but no labels. `%exitrep` ends the block at once.
+
+**FASM** has two kinds. While it assembles, so labels and `=` constants work:
+
+- `repeat count` … `end repeat`; `%` is the number of the repetition, from 1 on (also in `times 3 db %`)
+- `while condition` … `end while`, with the same conditions as `if`
+- `break` leaves the innermost of the two
+
+Before it assembles, with the text of the block (the count can use `equ` constants only):
+
+- `rept 4 i { … }`: `i` is replaced by 1, 2, 3, 4; `rept 4 i:0` starts at 0
+- `irp r, ax, bx, <1, 2> { … }`: once for each part of the list; `< >` keeps commas together
+- `irps r, ax bx cx { … }`: once for each symbol
+
+Such a block inside a macro or another block is written with `\{` and `\}`.
+
+When NASM source is converted to FASM, `%rep` becomes `repeat`.
+
 ## Not supported
 
-`repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.
+Structures, `group`, `wrt`, and output formats other than a flat binary and MZ.
