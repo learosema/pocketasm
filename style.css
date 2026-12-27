@@ -99,6 +99,7 @@ code { font-family: var(--mono); }
 .ed-body { position: relative; flex: none; min-width: calc(100% - 38px); }
 .ed-hl, .ed-ta { margin: 0; padding: 0 10px; font: var(--ed-font)/var(--lh) var(--mono); tab-size: 8; white-space: pre; letter-spacing: 0; border: 0; }
 .ed-hl { position: relative; pointer-events: none; }
+.ed-gutter, .ed-hl { box-sizing: border-box; }
 .ed-ta { position: absolute; left: 0; top: 0; min-width: 100%; background: transparent; color: transparent; caret-color: var(--caret); resize: none; overflow: hidden; outline: none; -webkit-text-fill-color: transparent; }
 .ed-ta::selection { background: var(--sel); -webkit-text-fill-color: transparent; }
 .hl { height: var(--lh); }
