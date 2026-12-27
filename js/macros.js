@@ -5,7 +5,7 @@
 // NASM: %macro name 2 ... %endmacro, %1 ... %9, %%label. Its lines are translated (nasm.js) after that.
 // FASM: macro name a, b* , c=5, rest& { ... }, local label.
 
-import { NasmLines, macroHeader } from './nasm.js';
+import { NasmLines, macroHeader, outsideText, PARAMETER, LOCAL } from './nasm.js';
 
 const IDENT = '[A-Za-z_.@][\\w.@$]*';
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -68,9 +68,9 @@ const nasmSyntax = (options) => {
     },
     use({ body, defaults, min }, args, unique) {
       const locals = new Map();
-      const label = /%%([A-Za-z_.@?$][\w.@$?#~]*)/g;
-      for (const l of body) for (const [, n] of l.matchAll(label)) if (!locals.has(n)) locals.set(n, unique('L_' + n));
-      return body.map((l) => l.replace(label, (_, n) => locals.get(n)).replace(/%([1-9])\b/g, (_, d) => args[d - 1] || defaults[d - 1 - min] || ''));
+      const local = (_, n) => { if (!locals.has(n)) locals.set(n, unique('L_' + n)); return locals.get(n); };
+      return body.map((l) => outsideText(l, (code) => code.replace(LOCAL, local)))
+        .map((l) => outsideText(l, (code) => code.replace(PARAMETER, (_, d) => args[d - 1] || defaults[d - 1 - min] || '')));
     },
     line: (text, no) => translate.line(text, no),
     end: (no) => translate.end(no),
@@ -117,7 +117,7 @@ const fasmSyntax = {
       const local = /^\s*local\s+(.*)$/i.exec(l);
       if (local) for (const n of local[1].split(',')) names.set(n.trim(), unique(n.trim())); else lines.push(l);
     }
-    return lines.map((l) => l.replace(new RegExp(IDENT, 'g'), (w) => names.get(w) ?? w));
+    return lines.map((l) => outsideText(l, (code) => code.replace(new RegExp(IDENT, 'g'), (w) => names.get(w) ?? w)));
   },
   line(text) { const s = stripComment(text); return FASM_HEADER.test(s) ? null : s; },
   end() {},
@@ -167,9 +167,9 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
       }
       i++;
       const c = constant.exec(text);
-      if (c) { constants.push([c[1], c[2].trim()]); continue; }
+      if (c) { constants.push([new RegExp(`(?<![\\w.@$])${escRe(c[1])}(?![\\w.@$])`, 'g'), c[2].trim()]); continue; }
       let s = text;
-      for (const [k, v] of constants) s = s.replace(new RegExp(`(?<![\\w.@$])${escRe(k)}(?![\\w.@$])`, 'g'), v);
+      for (const [name, value] of constants) s = outsideText(s, (code) => code.replace(name, () => value));
       const u = use.exec(s), macro = u && macros.get(u[2].toLowerCase());
       const args = macro ? parameters(u[2], macro, u[3], no) : null;
       if (!args) { out.push({ text: s, no }); continue; }

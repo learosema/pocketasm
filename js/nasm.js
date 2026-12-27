@@ -16,8 +16,12 @@ function stripComment(s) {
   return s;
 }
 
+/** Changes a line with `change`, but not what's in quotes. */
+export const outsideText = (s, change) => s.split(/('(?:[^']|'')*'|"(?:[^"]|"")*")/).map((part, i) => (i % 2 ? part : change(part))).join('');
+
 const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolute|warning)\b/i;
 
+export const PARAMETER = /%([1-9])\b/g, LOCAL = /%%([A-Za-z_.@?$][\w.@$?#~]*)/g; // in a macro: %1, %%label
 const failAt = (line, msg) => { throw Object.assign(new Error(msg), { macroLine: line }); };
 
 /**
@@ -35,8 +39,9 @@ export function macroHeader(line) {
 
 /** Translates lines one by one, in their order (it remembers constants and which %if branch it's in). */
 export class NasmLines {
-  constructor({ mz = false } = {}) {
+  constructor({ mz = false, fasm = false } = {}) {
     this.mz = mz;
+    this.fasm = fasm; // for the user: only what FASM knows
     this.defines = new Map(); // %define / %assign name -> value text ('' for a flag)
     this.conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
   }
@@ -109,9 +114,15 @@ export class NasmLines {
     if (!nested && (m = new RegExp(`${label}(db|dw|dd|dq|dt)\\b\\s*(.*)$`, 'i').exec(t))) return `${m[1]}${m[3]} ${m[2]} dup (${m[4]})`;
     if (!nested && (m = new RegExp(`${label}nop\\s*$`, 'i').exec(t))) return `${m[1]}db ${m[2]} dup (0x90)`;
 
-    // resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt ; alignb -> align
-    return s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`)
-      .replace(/^(\s*(?:[A-Za-z_.@?$][\w.@$?#~]*\s*:?\s+)?)alignb\b/i, '$1align');
+    // align / alignb N[, db X | nop]: filled with nop / with zeros (the assembler's `align N, X`; FASM's has no fill byte)
+    if ((m = new RegExp(`^(\\s*(?:${IDENT}\\s*:\\s*|${IDENT}\\s+)?)align(b?)\\s+([^,]+?)\\s*(?:,\\s*(?:(nop)|(?:db\\s+)?(.+?))\\s*)?$`, 'i').exec(s))) {
+      const fill = m[4] ? '0x90' : m[5] ?? (m[2] ? '0' : '');
+      if (!fill || m[4]) return `${m[1]}align ${m[3]}`;
+      return this.fasm ? `${m[1]}db (-$) and (${m[3]}-1) dup (${fill})` : `${m[1]}align ${m[3]}, ${fill}`;
+    }
+
+    // resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt
+    return s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`);
   }
 }
 
@@ -121,7 +132,7 @@ export class NasmLines {
  * lines become comments.
  */
 function toFasmLines(lines) {
-  const out = [], nasm = new NasmLines();
+  const out = [], nasm = new NasmLines({ fasm: true });
   let params = null; // inside a macro: its parameters' names
   lines.forEach((raw, idx) => {
     const s = stripComment(raw), t = s.trim();
@@ -131,7 +142,7 @@ function toFasmLines(lines) {
     if (params) {
       if (/^%endmacro\b/i.test(t)) { out.push('}'); params = null; return; }
       const brackets = /^\[\s*((?:bits|org|section|segment|global|extern|cpu|default)\b.*?)\s*\]$/i.exec(t);
-      out.push((brackets ? brackets[1] : s).replace(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g, (_, n) => 'L_' + n).replace(/%([1-9])\b/g, (_, n) => params[n - 1] || '_p' + n));
+      out.push(outsideText(brackets ? brackets[1] : s, (code) => code.replace(LOCAL, (_, n) => 'L_' + n).replace(PARAMETER, (_, n) => params[n - 1] || '_p' + n)));
       return;
     }
     const head = macroHeader(t);

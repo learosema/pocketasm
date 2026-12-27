@@ -133,6 +133,26 @@ x = $$`);
     });
   });
 
+  describe('padding and counts', () => {
+    const run = (src, syntax = 'nasm') => { const r = assemble('org 100h\n' + src + '\n', { syntax }); return r.ok ? Buffer.from(r.bytes).toString('hex') : `${r.errors[0].line}: ${r.errors[0].msg}`; };
+    const PADDED = ' db 1\n align 4\n db 2\nx: alignb 4\n db 3\n align 4, db 7\n db 4\n align 4, nop\n db 5';
+    it('align fills with nop, alignb with 0, or with the byte that is given', () => {
+      assert.equal(run(PADDED), '01909090' + '02000000' + '03070707' + '04909090' + '05');
+      assert.equal(run(nasmToFasm(PADDED), 'fasm'), run(PADDED));
+    });
+    it('padding: the same bytes as nasm, and as fasm after the conversion', { skip: skipUnless('nasm', ['-v']) || skipUnless(FASM) }, () => {
+      assert.equal(reference('nasm', ['-f', 'bin', '-o'], PADDED), run(PADDED));
+      assert.equal(reference(FASM, [], nasmToFasm(PADDED)), run(PADDED));
+    });
+    it('a count may depend on what comes after it if that settles; one that keeps growing is an error, quickly', () => {
+      assert.equal(run(' times b - a inc ax\na: nop\n nop\nb:'), '40409090');
+      assert.equal(run(' times 3 db b - a dup 1\na: nop\n nop\nb:', 'fasm'), '010101010101' + '9090');
+      const t = Date.now();
+      for (const [src, syntax] of [[' times m inc ax\n times m inc ax\nm: nop'], [' times m db 1\nm:'], [' resb m\nm:'], [' times 2 db m dup 1\nm: nop', 'fasm'], [' rb m\nm: nop', 'fasm']]) assert.match(run(src, syntax), /^2: the count 'm' depends on what comes after it and never settles/, src);
+      assert.ok(Date.now() - t < 3000, `${Date.now() - t} ms`);
+    });
+  });
+
   describe('macros and prefixes', () => {
     const hexOf = (src, syntax = 'nasm') => { const r = assemble(src + '\n', { syntax }); assert.deepEqual(r.errors, [], src); return Buffer.from(r.bytes).toString('hex'); };
     const error = (src, syntax = 'nasm') => { const r = assemble(src + '\n', { syntax }); assert.equal(r.ok, false, src); return `${r.errors[0].line}: ${r.errors[0].msg}`; };
@@ -159,6 +179,22 @@ x = $$`);
       const own = 'macro m a*, b& {\n db a\n dw b\n}\n m 1,2,3\n m 4,5';
       assert.equal(hexOf(own, 'fasm'), '0102000300' + '040500');
       assert.equal(reference(FASM, [], own), hexOf(own, 'fasm'));
+    });
+    // [syntax, source, bytes]: names in quotes stay, whatever a constant or a parameter is called
+    const IN_TEXT = [
+      ['nasm', "%define a 1\n db 'a b', \"a\", a", '612062' + '61' + '01'],
+      ['nasm', "%define q 'x y'\n db q, 'q'", '782079' + '71'],
+      ['nasm', '%define here $-$$\n db 1, here', '0100'],
+      ['nasm', "%macro m 1\n db \"%1\", '%%a', %1\n%endmacro\n m 3", '2531' + '252561' + '03'],
+      ['fasm', "a equ 1\n db 'a b', a", '612062' + '01'],
+      ['fasm', "macro m a {\n db \"it's a\", a\n}\n m 3", '697427732061' + '03'],
+    ];
+    it('constants and parameters are not replaced inside text', () => {
+      for (const [syntax, src, hex] of IN_TEXT) assert.equal(hexOf(src, syntax), hex, src);
+      assert.equal(hexOf(nasmToFasm(IN_TEXT[3][1]), 'fasm'), IN_TEXT[3][2]);
+    });
+    it('constants, parameters and text: the same bytes as nasm and fasm', { skip: skipUnless('nasm', ['-v']) || skipUnless(FASM) }, () => {
+      for (const [syntax, src, hex] of IN_TEXT) assert.equal(syntax === 'nasm' ? reference('nasm', ['-f', 'bin', '-o'], src) : reference(FASM, [], src), hex, src);
     });
     it('another number of parameters is an error on its line, not silently something else', () => {
       assert.equal(error('%macro m 1\n db %1\n%endmacro\n m 1,2,3'), "4: macro 'm' takes 1 parameter, not 3");
