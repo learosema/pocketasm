@@ -312,3 +312,45 @@ sets: mov ax, data2\n mov ds, ax\n ret${DATA}`);
     assert.ok(claims > 1000, `${claims} claims`);
   });
 });
+
+describe('an .EXE: code nothing visible leads to', () => {
+  const source = (body) => exeRoundTrip(ok(`format MZ\nentry main:start\nstack 100h\nsegment main\nstart:\n${body}`, { syntax: 'fasm' }).bytes).out;
+  const MARK = '; \\(nothing visible leads here';
+
+  it('routines called through pointers in the data, by their frame, and what follows known code', () => {
+    const { text, guessed } = source(` mov ax, d\n mov ds, ax\n call word [ptrs]\n mov ax, 4c00h\n int 21h
+tab db 'some text here', 0
+f1: push bp\n mov bp, sp\n mov ax, [bp+4]\n call f3\n pop bp\n ret 2
+f2: mov cx, 5\nagain: inc ax\n loop again\n ret
+f3: shl ax, 1\n ret
+segment d\nptrs dw f1, f2`);
+    assert.match(text, new RegExp(`loc_\\w+: +${MARK}[^\n]+\\n +push +bp\\n +mov +bp, sp`));
+    assert.match(text, new RegExp(`loc_\\w+: +${MARK}[^\n]+\\n +mov +cx, 0x5`));
+    assert.match(text, /call +loc_\w+\n +pop +bp/, 'what they call is followed');
+    assert.match(text, /db 'some text here', 0x0/);
+    assert.equal(guessed, 2);
+  });
+
+  it('a far pointer the loader fixes up', () => {
+    const { text, guessed } = source(` mov ax, 4c00h\n int 21h\ndb 'text'\nsegment code2\ndb 'more text'\nf: mov ax, 1\n add ax, bx\n retf\nsegment d\ndw f, code2`);
+    assert.match(text, /mov +ax, 0x1\n +add +ax, bx\n +retf/);
+    assert.equal(guessed, 1);
+  });
+
+  it('leaves data alone: text, zeros, tables, random bytes right after the code', () => {
+    const exit = ' mov ax, 4c00h\n int 21h\n';
+    for (const data of ["db 'Usage: PROGRAM [file] /S /H', 13, 10, '$'", 'db 200 dup 0', 'dw 1, 2, 3, 4, 5, 6, 7, 8, 100, 200, 300']) assert.equal(source(exit + data).guessed, 0, data);
+    let seed = 3, bytes = 0, code = 0;
+    const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed >>> 16 & 255; };
+    for (let i = 0; i < 60; i++) { const o = source(`${exit}db ${Array.from({ length: 200 }, rnd).join(', ')}`); bytes += 200; code += o.code - 5; }
+    assert.ok(code < bytes * 0.05, `${code} of ${bytes} random bytes taken for code`);
+  });
+
+  it('immediates in their long form are strict word, not db', () => {
+    const image = [0x3d, 5, 0, 0x81, 0xc3, 5, 0, 0x68, 7, 0, 0x25, 0xf0, 0xff, 0x69, 0xc0, 3, 0, 0xb8, 0, 0x4c, 0xcd, 0x21];
+    const exe = ok(`format MZ\nentry c:s\nsegment c\ns: db ${image.join(', ')}`, { syntax: 'fasm' }).bytes;
+    const { out } = exeRoundTrip(exe);
+    for (const re of [/cmp +ax, strict word 0x5/, /add +bx, strict word 0x5/, /push +strict word 0x7/, /and +ax, strict word 0xfff0/, /imul +ax, ax, strict word 0x3/]) assert.match(out.text, re);
+    assert.equal(out.asDb, 0);
+  });
+});
