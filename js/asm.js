@@ -468,7 +468,6 @@ export const MNEMONICS = new Set([
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
 export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end']);
-const NASM_WORDS = new Set(['org', 'align', 'times', 'db', 'dw', 'dd', 'dq', 'dt']); // the only directives above that NASM reserves
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -503,6 +502,8 @@ export function expandIncludes(src, opts = {}) {
 }
 
 /* ------------------------------------------------------------------ assembler */
+
+const NASM_WORDS = new Set(['org', 'align', 'times', 'db', 'dw', 'dd', 'dq', 'dt']); // the only DIRECTIVES that NASM reserves
 
 class Assembler {
   run(src, opts = {}) {
