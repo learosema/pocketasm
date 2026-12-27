@@ -29,6 +29,8 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
 | `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
+| `%strlen` `%substr` `%strcat` `%defstr` `%deftok` | `%strlen n 'abc'` | — | constants from texts, see [Macros](#macros) |
+| `%push` `%pop` `%repl` `%ifctx` | `%push loop` | — | names for macros that belong together, see [Macros](#macros) |
 | `struc` `istruc` `virtual` | `struc point` … `endstruc` | `struc point x, y { … }`, `virtual at 0` | structures, see [Structures](#structures) |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `absolute` | `absolute 200h` | `virtual at 200h` | labels for memory outside of the program: `resb`, `resw`, … after it (up to the next `section`) take no room in it |
@@ -229,6 +231,29 @@ named like an instruction is only used with its own number, so `push ax` stays a
   one counts.
 - Joining names: `lab%1`, `%{1}_end`; `%+` joins what's on both sides, constants included (`lab %+ i`)
 - `{a, b}` is one parameter with a comma in it
+- `j%+1` puts a condition code in, `j%-1` the opposite one: with `nz` as the first parameter, they're `jnz` and `jz`
+
+Constants from texts: `%strlen n 'abc'` (3), `%substr c 'abc' 2` (`'b'`; a third number is how many characters, -1 up to the
+end), `%strcat s 'ab', 'c'` (`'abc'`), `%defstr s ax` (`'ax'`) and `%deftok r 'ax'` (`ax`).
+
+Macros that belong together share names with `%push`. `%$name` belongs to the last `%push`, `%$$name` to the one around it,
+`%pop` ends it. `%repl name` gives it another name, which `%ifctx name` asks for:
+
+```nasm
+%macro repeat_ 0
+%push repeat_
+%$start:
+%endmacro
+%macro until 1                  ; condition
+        j%-1    %$start
+%pop
+%endmacro
+
+        mov     cx, 3
+        repeat_
+        dec     cx
+        until   z
+```
 
 FASM:
 

@@ -91,6 +91,8 @@ const DIRECTIVE_KEYS = {
   ...Object.fromEntries(['%if', '%ifdef', '%ifndef', '%ifidn', '%ifidni', '%ifnum', '%ifid', '%ifstr', '%ifempty', '%ifmacro', '%elif', '%else', '%endif'].map((k) => [k, '%if'])),
   ...Object.fromEntries(['%rep', '%endrep', '%exitrep', 'repeat', 'while', 'break', 'rept', 'irp', 'irps'].map((k) => [k, '%rep'])),
   '%xdefine': '%define', '%idefine': '%define', '%ixdefine': '%define', '%iassign': '%assign',
+  ...Object.fromEntries(['%push', '%pop', '%repl', '%ifctx'].map((k) => [k, '%push'])),
+  ...Object.fromEntries(['%strlen', '%substr', '%strcat', '%defstr', '%deftok'].map((k) => [k, '%strlen'])),
   '%imacro': '%macro', '%rmacro': '%macro', '%unmacro': '%macro', purge: 'macro', restore: 'equ',
   ...Object.fromEntries(['struc', 'endstruc', 'istruc', 'iend', 'virtual'].map((k) => [k, 'struc'])),
 };

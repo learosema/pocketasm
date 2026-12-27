@@ -284,7 +284,7 @@ function holds(text, ctx) {
     if (i === t.length - 1) return holds(t.slice(1, -1), ctx);
   }
   if ((m = /^(defined|used)\s+(.+)$/i.exec(t))) {
-    const names = lex(m[2]).filter((k) => k.t === 'i' && k.v[0] !== '$' && !WORD_OPS.has(k.v.toLowerCase())).map((k) => (k.v[0] === '.' ? ctx.lastGlobal + k.v : k.v));
+    const names = lex(m[2]).filter((k) => k.t === 'i' && k.v[0] !== '$' && !WORD_OPS.has(k.v.toLowerCase())).map((k) => (isLocal(k.v) ? ctx.lastGlobal + k.v : k.v));
     return names.every((n) => (/^u/i.test(m[1]) ? ctx.wasUsed.has(n) : ctx.syms.has(n) || ctx.prev.has(n)));
   }
   if ((m = /(?:^|[\s\])>'"])(eqtype|eq|in)(?=$|[\s[(<'"])/i.exec(hideText(text)))) {
@@ -522,6 +522,9 @@ export function expandIncludes(src, opts = {}) {
 
 const NASM_WORDS = new Set(['org', 'align', 'times', 'db', 'dw', 'dd', 'dq', 'dt']); // the only DIRECTIVES that NASM reserves
 
+/** .name belongs to the label before it; ..@name (NASM: %$name) and FASM's ..name don't, and no .name belongs to them. */
+const isLocal = (name) => name[0] === '.' && !name.startsWith('..');
+
 const LABELLED_BLOCK = new RegExp(`^\\s*(${IDENT})\\s*:\\s*(?=(?:if|repeat|while)\\b(?!\\s*:))`, 'i');
 const MOST_STEPS = 500000; // lines assembled in loops, per pass
 
@@ -682,7 +685,7 @@ class Assembler {
       const v = this.prevAnon[this.anon.length];
       return v === undefined ? { v: 0, undef: true } : { v, undef: false };
     }
-    if (name[0] === '.') name = this.lastGlobal + name;
+    if (isLocal(name)) name = this.lastGlobal + name;
     this.isUsed.add(name);
     let s = this.syms.get(name) || this.prev.get(name);
     if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.big ?? s.v, undef: false, size: s.size, ...(s.regs ? { regs: s.regs } : {}) };
@@ -693,7 +696,7 @@ class Assembler {
   /** NASM `seg name`: the paragraph of the segment the label is in, relocated at load time. */
   segOf(name) {
     if (!this.mz) err("'seg' needs the MZ (.exe) output format (Settings: output format)");
-    if (name[0] === '.') name = this.lastGlobal + name;
+    if (isLocal(name)) name = this.lastGlobal + name;
     const s = this.syms.get(name) || this.prev.get(name);
     if (!s) { this.sym(name); return { v: 0, undef: true, reloc: 1 }; }
     if (s.reloc) return { v: s.v, undef: false, reloc: 1 }; // a segment name: its own segment
@@ -716,8 +719,8 @@ class Assembler {
       this.syms.set(name, { v, size: 0, seg: this.segIdx });
       return;
     }
-    if (name[0] === '.') name = this.lastGlobal + name;
-    else this.lastGlobal = name;
+    if (isLocal(name)) name = this.lastGlobal + name;
+    else if (name[0] !== '.') this.lastGlobal = name;
     if (this.syms.has(name) && !this.syms.get(name).isConst) err(`symbol '${name}' is already defined`);
     const virtual = this.virtual.at(-1);
     this.syms.set(name, virtual ? { v, size, ...(virtual.regs ? { regs: virtual.regs } : {}) } : this.mz ? { v, size, seg: this.segIdx } : { v, size });
@@ -861,7 +864,7 @@ class Assembler {
     if ((m = new RegExp(`^(${IDENT})\\s*=\\s*(.+)$`).exec(s))) {
       const r = this.value(m[2]);
       let name = m[1];
-      if (name[0] === '.') name = this.lastGlobal + name;
+      if (isLocal(name)) name = this.lastGlobal + name;
       this.syms.set(name, r.big !== undefined ? { v: r.v, big: r.big, size: 0, isConst: true } : { v: r.v, size: 0, isConst: true });
       return;
     }
