@@ -666,6 +666,65 @@ describe('the debugger edits the machine (round 7)', () => {
   });
 });
 
+describe('continuing from a breakpoint while an interrupt is pending', () => {
+  // the breakpoint was skipped for one instruction: with an interrupt pending (a key released after the stop) that was
+  // the handler's first one, and the handler returned to the breakpoint, which stopped again (#94)
+  const SRC = `org 100h
+  mov ax, 2509h
+  mov dx, handler
+  int 21h
+again: inc bx
+  cmp bx, 3
+  jb again
+  ret
+handler: inc cx
+  push ax
+  in al, 60h
+  mov al, 20h
+  out 20h, al
+  pop ax
+  iret`;
+  const start = () => {
+    const m = new Machine(), r = ok(SRC);
+    m.load(r.bytes, r.org);
+    m.cpu.r[3] = m.cpu.r[1] = 0;
+    const at = (name) => m.loadBase - 0x100 + r.symbols.get(name).v;
+    m.breakpoints.add(at('again'));
+    assert.equal(m.run(1e5), 'breakpoint');
+    return { m, at, bx: () => m.cpu.r[3] & 0xffff, cx: () => m.cpu.r[1] & 0xffff };
+  };
+
+  it('runs the handler and the instruction at the breakpoint, and stops there the next time round', () => {
+    const { m, bx, cx } = start();
+    for (const n of [1, 2]) {
+      m.keyRaw(0x1c, 0, false);
+      assert.equal(m.run(1e5), 'breakpoint');
+      assert.deepEqual([bx(), cx()], [n, n], 'one time round, one interrupt');
+    }
+    m.keyRaw(0x1c, 0, false);
+    assert.equal(m.run(1e5), 'exit');
+  });
+
+  it('also when the handler takes longer than the time slice', () => {
+    const { m, bx, cx } = start();
+    m.keyRaw(0x1c, 0, false);
+    let res = 'ok', slices = 0;
+    while (res === 'ok' && slices < 100) { res = m.run(1); slices++; }
+    assert.equal(res, 'breakpoint');
+    assert.ok(slices > 5);
+    assert.deepEqual([bx(), cx()], [1, 1]);
+  });
+
+  it('stops at a breakpoint inside the handler', () => {
+    const { m, at, bx, cx } = start();
+    m.breakpoints.add(at('handler'));
+    m.keyRaw(0x1c, 0, false);
+    assert.equal(m.run(1e5), 'breakpoint');
+    assert.equal(m.cpu.ip, (at('handler') - (m.loadBase - 0x100)) & 0xffff);
+    assert.deepEqual([bx(), cx()], [0, 0]);
+  });
+});
+
 describe('the trap flag (round 8)', () => {
   it('raises INT 1 after every instruction while TF is set (single-step tracing, as anti-debug code uses it)', () => {
     const { m, r, res } = run(`org 100h

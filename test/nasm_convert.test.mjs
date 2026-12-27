@@ -46,6 +46,10 @@ describe('NASM -> FASM conversion', () => {
     assert.match(fasm, /mov al, index/);
   });
 
+  it('%if lines and what they skip become comments, unchanged and with their own comment once', () => {
+    assert.equal(nasmToFasm('%if 0 ; off\n  db 1 + 2 << 3 ; x\n%else\nnop ; y\n%endif\n'), '; %if 0 ; off\n; db 1 + 2 << 3 ; x\n; %else\nnop ; y\n; %endif\n');
+  });
+
   it('keeps _p1 ... when the comment does not name the parameters (or the names occur in the body)', () => {
     assert.match(nasmToFasm('%macro m 2 ; a register and a value\n mov %1, %2\n%endmacro\n'), /macro m _p1, _p2 \{/);
     assert.match(nasmToFasm('%macro m 1 ; dx\n mov dx, %1\n%endmacro\n'), /macro m _p1 \{/);

@@ -14,7 +14,6 @@ import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
 import { Display } from './display.js';
 import { decodeTable } from './descriptors.js';
-import { disassembleToSource } from './disasm-source.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
 import { openUrl, pickMain } from './openurl.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
@@ -29,6 +28,8 @@ import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
 import { makeZip, readZip } from './zip.js';
 import { takeWaitingUpdate } from './sw-update.js';
+import { VERSION } from './version.js';
+import { aboutVersion, REPO } from './about.js';
 
 const $ = (id) => document.getElementById(id);
 fillIcons(); // the SVG icons of the static markup (index.html)
@@ -1545,13 +1546,20 @@ let img13 = null, imgText = null;
 const textRenderer = new TextRenderer();
 let curMode = 0;
 
+/**
+ * The real pointer hides over the screen while the program shows its mouse cursor, and while the mouse is captured:
+ * many programs draw a cursor of their own, and Pointer Lock (which hides it too) isn't always on then.
+ */
+function updatePointer() {
+  const hide = running && !!(machine.mouse?.visible || (captured && machine.mouse?.installed));
+  if ((canvas.style.cursor === 'none') !== hide) canvas.style.cursor = hide ? 'none' : '';
+}
+
 function render() {
   const video = machine.video;
-  // the real pointer hides over the screen while the program shows its mouse cursor
-  const hidePointer = running && !!machine.mouse?.visible;
   const mouseIn = !!machine.mouse?.installed;
   if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
-  if ((canvas.style.cursor === 'none') !== hidePointer) canvas.style.cursor = hidePointer ? 'none' : '';
+  updatePointer();
   if (video.graphics) {
     const { width, height } = machine.size();
     if (curMode !== 0x13 || display.width !== width || display.height !== height) {
@@ -1647,6 +1655,7 @@ function setCapture(on) {
     if (screenDoc().pointerLockElement === canvas) screenDoc().exitPointerLock();
   }
   SCREENWRAP.classList.toggle('captured', on);
+  updatePointer();
   const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-capture');
   if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
   updateCaptureHint(on && !isFullscreen() ? 'captured' : null);
@@ -2178,6 +2187,7 @@ function renderPairBar() {
   else if (pane === 'editor' && activePath && SOURCE_RE.test(activePath)) { const e = exeFor(activePath); if (e && pairCheck(e).state === 'differs') exe = e; }
   if (exe !== pairExe) { pairExe = exe; pairShowDiffs = false; pairConfirm = null; }
   if (!exe) { bar.hidden = true; bar.textContent = ''; return; }
+  if (disassembling === exe) { bar.className = 'pairbar'; bar.innerHTML = `<span class="msg">Disassembling <b>${esc(baseOf(exe))}</b>…</span>`; bar.hidden = false; return; }
   const c = pairCheck(exe), name = baseOf(exe), srcName = c.src && baseOf(c.src);
   const btn = (act, label, primary = false) => `<button type="button" data-pair="${act}"${primary ? ' class="primary"' : ''}>${esc(label)}</button>`;
   let msg = '', acts = '', cls = '', extra = '';
@@ -2220,14 +2230,40 @@ function newSourceName(exe) {
   const ext = project.syntaxOf('', syntax) === 'fasm' ? 'nasm' : 'asm';
   return stem + '.' + (upper ? ext.toUpperCase() : ext);
 }
-function writeDisassembly(exe, path) {
-  const c = pairCheck(exe);
-  const out = disassembleToSource(c.data, { org: c.org, name: baseOf(exe) });
-  if (!out.ok) { status(`Couldn’t disassemble ${baseOf(exe)} into source that builds the same bytes`, 'err'); return; }
-  project.write(path, out.text, 'ui');
+/** disassembleToSource() in a worker of its own (js/disasm-worker.js), so the page stays usable meanwhile. */
+function disassemble(bytes, options) {
+  const worker = new Worker(new URL('./disasm-worker.js', import.meta.url), { type: 'module' });
+  return new Promise((resolve, reject) => {
+    worker.onmessage = ({ data }) => (data.out ? resolve(data.out) : reject(new Error(data.error)));
+    worker.onerror = (e) => reject(new Error(e.message || 'the disassembler could not be loaded'));
+    worker.postMessage({ bytes, ...options });
+  }).finally(() => worker.terminate());
+}
+let disassembling = null; // the executable that's being disassembled
+async function writeDisassembly(exe, path) {
+  if (disassembling) { status(`Still disassembling ${baseOf(disassembling)}`); return; }
+  const c = pairCheck(exe), p = project;
+  const textNow = () => (path === activePath ? editor.value : p.files.has(path) ? p.readText(path) : null);
+  const before = textNow();
+  disassembling = exe;
+  status(`Disassembling ${baseOf(exe)}…`);
+  renderPairBar();
+  let out;
+  try { out = await disassemble(c.data, { org: c.org, name: baseOf(exe) }); } catch (e) { out = { ok: false, error: e.message }; }
+  disassembling = null;
+  if (project !== p) return; // another project is open now
+  renderPairBar();
+  if (!out.ok) { status(`Couldn’t disassemble ${baseOf(exe)} into source that builds the same bytes${out.error ? `: ${out.error}` : ''}`, 'err'); return; }
+  if (textNow() !== before) { status(`${baseOf(path)} changed while ${baseOf(exe)} was disassembled: kept as it is`, 'err'); return; }
+  p.write(path, out.text, 'ui');
+  // (the disassembler has compared it: no need to assemble a big source again just to say that it matches)
+  pairCache.key = { exe, data: c.data, text: out.text, src: path };
+  pairCache.value = { exe, src: path, state: 'match', r: null, diffs: [], isExe: c.isExe, org: c.org, data: c.data };
   if (path === activePath) { editor.value = out.text; editor.setErrors([]); doAssemble(false); } // open already: show the new text
   explorer.render();
-  openFile(path);
+  const pane = $('codemain').dataset.pane;
+  if (path === activePath || (pane === 'disasm' && disasmKey === exe)) openFile(path); // (not when the user went elsewhere meanwhile)
+  else renderPairBar();
   status(`${baseOf(path)}: ${out.code.toLocaleString('en')} bytes as instructions, ${out.data.toLocaleString('en')} as data · assembles to exactly ${baseOf(exe)}`, 'ok');
 }
 $('pairbar').addEventListener('click', (e) => {
@@ -2707,6 +2743,23 @@ $('help-body').addEventListener('click', (e) => {
   openHelp({ page: file || helpPage, anchor });
 });
 
+/* ------------------------------------------------------------------ about */
+
+const about = aboutVersion(VERSION);
+$('about-version').textContent = $('set-version').textContent = about.version;
+$('about-name').textContent = about.name;
+$('about-date-row').hidden = !about.date;
+$('about-date-label').textContent = about.dateLabel; $('about-date').textContent = about.date;
+$('about-news').href = REPO + '/releases'; $('about-source').href = REPO; $('about-bug').href = REPO + '/issues/new';
+function openAbout() { $('about-copied').textContent = ''; $('about').showModal(); }
+$('set-about').addEventListener('click', openAbout);
+$('about-close').addEventListener('click', () => $('about').close());
+$('about').addEventListener('click', (e) => { if (e.target === $('about')) $('about').close(); });
+$('about-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(`${about.copy}\n${navigator.userAgent}`); $('about-copied').textContent = 'Copied'; }
+  catch { $('about-copied').textContent = "The browser doesn't allow copying"; }
+});
+
 /* ------------------------------------------------------------------ explorer and run settings */
 
 const explorer = new Explorer({
@@ -2837,6 +2890,8 @@ menuBar($('menubar'), [
     { label: 'Instructions', action: () => openHelp({ page: 'instructions.md' }) },
     { label: 'BIOS and DOS', action: () => openHelp({ page: 'bios-dos.md' }) },
     { label: 'Debugger', action: () => openHelp({ page: 'debugger.md' }) },
+    '-',
+    { label: 'About PocketASM', action: openAbout },
   ] },
 ]);
 

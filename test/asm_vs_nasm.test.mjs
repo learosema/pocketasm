@@ -1,5 +1,11 @@
 // Differential test: assemble ~13,800 one-line programs with nasm and with js/asm.js and compare the bytes.
 import { describe, it } from 'node:test';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { assemble } from '../js/asm.js';
+import { nasmToFasm } from '../js/nasm.js';
 import assert from 'node:assert/strict';
 import { skipUnless } from './helpers.mjs';
 import { makeTool, compareLines, compareJumps, formatDiffs } from './differential.mjs';
@@ -59,5 +65,54 @@ describe('assembler vs nasm (instruction variants)', { skip: skipUnless('nasm', 
     const r = compareJumps(nasm32, jumpLines);
     assert.ok(r.total > 0);
     assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'nasm'));
+  });
+});
+
+describe('%pragma pocketasm regs', () => {
+  const OPS = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'mov'], PAIRS = ['al, bh', 'ax, bx', 'ecx, edx'];
+  const all = OPS.flatMap((op) => PAIRS.map((p) => `${op} ${p}`));
+  const hex = (src) => { const r = assemble(src, { syntax: 'nasm' }); assert.deepEqual(r.errors, []); return Buffer.from(r.bytes).toString('hex'); };
+
+  it('r,rm: the other encoding from that line on; rm,r: back; only between registers', () => {
+    assert.equal(hex('mov ax, bx\n%pragma pocketasm regs r,rm ; note\nmov ax, bx\nxor cl, dh\nmov [bx], ax\nadd ax, [bx]\nadd [bx], ax\ntest ax, bx\n%pragma pocketasm regs rm, r\nmov ax, bx\n'),
+      '89d8' + '8bc3' + '32ce' + '8907' + '0307' + '0107' + '85d8' + '89d8');
+    assert.equal(hex('%macro m 0\n%pragma pocketasm regs r,rm\nmov ax, bx\n%endmacro\nm\n'), '8bc3', 'in a macro');
+  });
+  it('other pragmas are ignored, an unknown pocketasm one is an error with its line', () => {
+    assert.equal(hex('%pragma limit x\nmov ax, bx\n'), '89d8');
+    const r = assemble('nop\n%pragma pocketasm regz r,rm\n', { syntax: 'nasm' });
+    assert.equal(r.ok, false);
+    assert.equal(r.errors[0].line, 2);
+  });
+  it('becomes a comment when the source is converted to FASM', () => {
+    const fasm = nasmToFasm('%pragma pocketasm regs r,rm ; note\nmov ax, bx\n');
+    assert.match(fasm, /^; %pragma pocketasm regs r,rm +; note\nmov ax, bx\n$/);
+    assert.deepEqual(assemble(fasm, { syntax: 'fasm' }).errors, []);
+  });
+  it('nasm reads the line without a warning, and disassembles both encodings to the same text', { skip: skipUnless('nasm', ['-v']) }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pragma-')), src = `%pragma pocketasm regs r,rm\n${all.join('\n')}\n`;
+    writeFileSync(join(dir, 'a.asm'), src);
+    const n = spawnSync('nasm', ['-w+all', '-f', 'bin', '-o', join(dir, 'a.bin'), join(dir, 'a.asm')], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
+    assert.equal(n.stderr, '');
+    const text = (f) => { const d = spawnSync('ndisasm', ['-b16', f], { encoding: 'utf8' }); assert.equal(d.status, 0, d.stderr); return d.stdout.trim().split('\n').map((l) => l.slice(28).trim()); };
+    writeFileSync(join(dir, 'b.bin'), Buffer.from(hex(src), 'hex'));
+    assert.notEqual(hex(src), readFileSync(join(dir, 'a.bin')).toString('hex'));
+    assert.deepEqual(text(join(dir, 'b.bin')), text(join(dir, 'a.bin')));
+    assert.equal(text(join(dir, 'b.bin')).length, all.length);
+  });
+});
+
+describe('strict (NASM: an immediate keeps the size as written)', { skip: skipUnless('nasm', ['-v']) }, () => {
+  it('encodes like nasm', () => {
+    const src = ['org 100h', ...['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp'].flatMap((op) => ['ax', 'bx', 'word [bx]'].flatMap((d) => [`${op} ${d}, strict word 5`, `${op} ${d}, strict byte 5`, `${op} ${d}, 5`])),
+      'cmp eax, strict dword 5', 'add ecx, strict dword -1', 'push strict word 5', 'push strict byte 5', 'push strict dword 5', 'imul ax, bx, strict word 3', 'cmp ax, strict word l', 'l:'].join('\n') + '\n';
+    const dir = mkdtempSync(join(tmpdir(), 'strict-'));
+    writeFileSync(join(dir, 'a.asm'), src);
+    const n = spawnSync('nasm', ['-f', 'bin', '-o', join(dir, 'a.bin'), join(dir, 'a.asm')], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
+    const r = assemble(src, { syntax: 'nasm' });
+    assert.deepEqual(r.errors, []);
+    assert.equal(Buffer.from(r.bytes).toString('hex'), readFileSync(join(dir, 'a.bin')).toString('hex'));
   });
 });

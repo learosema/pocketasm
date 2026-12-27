@@ -5,9 +5,9 @@
 // the 8086/186 instruction set and the commonly used 386 additions, the x87 FPU (dq/dt, float constants).
 // MMX, SSE, SSE2 (the table in simd.js), cpuid/xadd/cmpxchg/cmpxchg8b, the protected-mode system instructions.
 // use32 / bits 32 (32-bit code).
-// Not supported: if/repeat.
+// FASM: if / else if / else / end if. Not supported: repeat, while, struc, virtual (see issue #120).
 
-import { translateNasm } from './nasm.js';
+import { expandMacros, splitTop } from './macros.js';
 import { UNI_TO_CP437 } from './cp437.js';
 import { SIMD_BY_MN, rmLetter } from './simd.js';
 
@@ -40,43 +40,11 @@ const CC = {
 
 /* ------------------------------------------------------------------ small helpers */
 
-export function splitTop(s, sep = ',') {
-  const out = [];
-  let depth = 0, q = null, cur = '';
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) {
-      cur += c;
-      if (c === q) { if (s[i + 1] === q) cur += s[++i]; else q = null; }
-      continue;
-    }
-    if (c === "'" || c === '"') { q = c; cur += c; continue; }
-    if (c === '(' || c === '[' || c === '{') depth++;
-    else if (c === ')' || c === ']' || c === '}') depth--;
-    if (c === sep && depth === 0) { out.push(cur); cur = ''; continue; }
-    cur += c;
-  }
-  out.push(cur);
-  return out;
-}
-
-function stripComment(s) {
-  let q = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) { if (c === q) { if (s[i + 1] === q) i++; else q = null; } }
-    else if (c === "'" || c === '"') q = c;
-    else if (c === ';') return s.slice(0, i);
-  }
-  return s;
-}
-
 const le = (v, size) => {
   const out = [];
   for (let i = 0; i < size; i++) out.push(Math.floor(v / 256 ** i) & 0xff);
   return out;
 };
-const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const IDENT = '[A-Za-z_.@][\\w.@$]*';
 
 function parseNum(w) {
@@ -268,6 +236,55 @@ function evalExpr(text, ctx) {
   return r;
 }
 
+/* FASM's conditions (`if`) */
+
+const QUOTED = /'(?:[^']|'')*'|"(?:[^"]|"")*"/g;
+/** `text` with what's in quotes and < > lists hidden, so operators can be looked for (the positions stay). */
+const hideText = (text) => text.replace(QUOTED, (q) => '_'.repeat(q.length));
+
+/** What kind of operand a text is, for `eqtype`. */
+function kindOf(text) {
+  const t = text.trim(), low = t.toLowerCase();
+  if (!t) return '';
+  if (/^(['"]).*\1$/.test(t)) return 'text';
+  if (REGS.has(low)) return 'register';
+  if (/\[.*\]$/.test(t)) return 'memory';
+  return /^[-+]?\d+\.\d*(e[-+]?\d+)?$/i.test(t) ? 'float' : 'number';
+}
+const sameText = (t) => t.trim().replace(/\s+/g, ' ').replace(/ ?([,[\]()+*/-]) ?/g, '$1').replace(/[A-Za-z_.@][\w.@$]*/g, (w) => (REGS.has(w.toLowerCase()) || MNEMONICS.has(w.toLowerCase()) ? w.toLowerCase() : w));
+
+/** Whether a condition holds: comparisons, eq, eqtype, in <...>, defined, used, combined with ~ & | and ( ). */
+function holds(text, ctx) {
+  const all = hideText(text);
+  const t = text.trim();
+  let m, depth = 0, cut = -1; // the last & or | outside of brackets: FASM takes them from left to right
+  for (let i = 0; i < all.length; i++) { if ('([{'.includes(all[i])) depth++; else if (')]}'.includes(all[i])) depth--; else if ('&|'.includes(all[i]) && !depth) cut = i; }
+  if (cut >= 0) { const l = holds(text.slice(0, cut), ctx), r = holds(text.slice(cut + 1), ctx); return all[cut] === '&' ? l && r : l || r; }
+  if (t[0] === '~') return !holds(t.slice(1), ctx);
+  if (t[0] === '(') {
+    let i = 0;
+    for (const h = hideText(t); i < h.length; i++) if (h[i] === '(') depth++; else if (h[i] === ')' && --depth === 0) break;
+    if (i === t.length - 1) return holds(t.slice(1, -1), ctx);
+  }
+  if ((m = /^(defined|used)\s+(.+)$/i.exec(t))) {
+    const names = lex(m[2]).filter((k) => k.t === 'i' && k.v[0] !== '$' && !WORD_OPS.has(k.v.toLowerCase())).map((k) => (k.v[0] === '.' ? ctx.lastGlobal + k.v : k.v));
+    return names.every((n) => (/^u/i.test(m[1]) ? ctx.wasUsed.has(n) : ctx.syms.has(n) || ctx.prev.has(n)));
+  }
+  if ((m = /(?:^|[\s\])>'"])(eqtype|eq|in)(?=$|[\s[(<'"])/i.exec(hideText(text)))) {
+    const at = m.index + m[0].length - m[1].length, a = text.slice(0, at), b = text.slice(at + m[1].length), op = m[1].toLowerCase();
+    if (op === 'eq') return sameText(a) === sameText(b);
+    if (op === 'eqtype') { const [x, y] = [a, b].map((s) => splitTop(s).map(kindOf).join()); return x === y; }
+    const list = /^\s*<(.*)>\s*$/.exec(b);
+    if (!list) err("'in' needs a list: x in <a, b>");
+    return splitTop(list[1]).some((x) => sameText(x) === sameText(a));
+  }
+  if ((m = /<=|>=|<>|=|<|>/.exec(all))) {
+    const a = ctx.value(text.slice(0, m.index)).v, b = ctx.value(text.slice(m.index + m[0].length)).v;
+    return { '<=': a <= b, '>=': a >= b, '<>': a !== b, '=': a === b, '<': a < b, '>': a > b }[m[0]];
+  }
+  return ctx.value(text).v !== 0;
+}
+
 /**
  * A flat binary (org 0) that begins with an MZ header describing it: { headerSize, imageSize, entry, ss, sp, relocs,
  * minalloc, maxalloc, flat: true }, else null.
@@ -450,7 +467,7 @@ export const MNEMONICS = new Set([
   ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...SIMD_MNEMONICS, 'pause', 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -496,12 +513,13 @@ class Assembler {
     this.origin = inc.origin;
     if (inc.error) return this.locate(this.fail(inc.error.line, inc.error.msg));
     try {
-      this.lines = this.preprocess(src);
+      this.lines = expandMacros(this.rawLines, { nasm: this.nasm, mz: this.format === 'mz', isInstruction: (w) => MNEMONICS.has(w) });
     } catch (e) {
-      if (e.nasmLine) return this.locate(this.fail(e.nasmLine, e.message));
+      if (e.macroLine) return this.locate(this.fail(e.macroLine, e.message));
       throw e;
     }
     this.sizeMemo = new Map();
+    this.countOf = new Map(); // see count()
     let prev = new Map(), prevAnon = [];
     let pass;
     for (pass = 1; pass <= 40; pass++) {
@@ -517,6 +535,7 @@ class Assembler {
       this.pc = 0;
       this.org = null;
       code32 = false;
+      this.regsLoad = false; // %pragma pocketasm regs r,rm: `mov ax, bx` as 8B C3 instead of 89 D8
       // MZ (.exe): segments (linear base in the image, paragraph aligned), relocations, entry, stack, heap
       this.mz = this.format === 'mz' ? { entry: null, stack: null, heap: null } : null;
       this.prevSegs = this.segs || []; // forward references (`seg label` further down) use the previous pass's layout
@@ -525,12 +544,18 @@ class Assembler {
       this.relocs = [];
       this.lastGlobal = '';
       this.seq = 0;
+      this.counts = 0;
+      this.ifs = []; // the open `if`s: { on: this branch is assembled, done: a branch was taken, outer, no: its line }
+      this.wasUsed = this.isUsed ?? new Set(); // `used name`: in the pass before this one
+      this.isUsed = new Set();
       this.curLine = 0;
       for (const ln of this.lines) this.doLine(ln);
+      for (const { no } of this.ifs) this.errors.push({ line: no, msg: "'if' without 'end if'" });
       const same = pass > 1 && symsEqual(this.syms, prev) && this.anon.length === prevAnon.length && this.anon.every((v, i) => v === prevAnon[i]);
       prev = this.syms;
       prevAnon = this.anon;
       if (same) break;
+      if (pass === 40 && this.lines.some((l) => /^\s*if\b/i.test(l.text)) && !this.nasm && !this.errors.length) this.errors.push({ line: 1, msg: "an 'if' depends on what it assembles: it never settles" });
     }
     for (const [name, line] of this.pending) this.errors.push({ line, msg: `undefined symbol '${name}'` });
     this.errors.sort((a, b) => a.line - b.line);
@@ -607,84 +632,6 @@ class Assembler {
     return rows.join('\n');
   }
 
-  /* -------------------------------------------------------------- preprocessing */
-
-  preprocess() {
-    const raw = this.nasm ? translateNasm(this.rawLines, { mz: this.format === 'mz' }) : this.rawLines;
-    const macros = new Map();
-    const equs = [];
-    const out = [];
-    let uid = 0;
-
-    const expandLine = (text, no, depth) => {
-      if (depth > 30) err('macro nesting too deep');
-      let s = stripComment(text);
-      let m;
-      if ((m = new RegExp(`^\\s*(${IDENT})\\s+equ\\s+(.*)$`, 'i').exec(s))) { equs.push([m[1], m[2].trim()]); return; }
-      for (const [k, v] of equs) s = s.replace(new RegExp(`(?<![\\w.@$])${escRe(k)}(?![\\w.@$])`, 'g'), v);
-      const mm = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`).exec(s);
-      if (mm && macros.has(mm[2].toLowerCase())) {
-        const def = macros.get(mm[2].toLowerCase());
-        if (mm[1]) out.push({ text: mm[1] + ':', no });
-        const args = mm[3].trim() ? splitTop(mm[3]).map((a) => a.trim()) : [];
-        const map = new Map();
-        def.params.forEach((p, i) => map.set(p.name, args[i] !== undefined && args[i] !== '' ? args[i] : p.def));
-        const body = [];
-        for (const l of def.body) {
-          const lm = /^\s*local\s+(.*)$/i.exec(l);
-          if (lm) { for (const nm of lm[1].split(',')) map.set(nm.trim(), `${nm.trim()}__${++uid}`); continue; }
-          body.push(l);
-        }
-        for (const l of body) {
-          const sub = l.replace(new RegExp(IDENT, 'g'), (w) => (map.has(w) ? map.get(w) : w));
-          expandLine(sub, no, depth + 1);
-        }
-        return;
-      }
-      out.push({ text: s, no });
-    };
-
-    const hdr = new RegExp(`^\\s*macro\\s+(${IDENT})\\s*([^{]*)(\\{.*)?$`, 'i');
-    let i = 0;
-    while (i < raw.length) {
-      const line = stripComment(raw[i]);
-      const m = hdr.exec(line);
-      if (!m) { expandLine(raw[i], i + 1, 0); i++; continue; }
-      const params = m[2].split(',').map((p) => p.trim().replace(/\*$/, '')).filter(Boolean).map((p) => {
-        const [name, ...d] = p.split('=');
-        return { name: name.trim(), def: d.join('=').trim() };
-      });
-      let rest = m[3];
-      let j = i;
-      if (rest === undefined) {
-        j++;
-        while (j < raw.length && !stripComment(raw[j]).trim()) j++;
-        rest = stripComment(raw[j] ?? '').trim();
-        if (!rest.startsWith('{')) err(`macro '${m[1]}' is missing '{'`);
-      }
-      // collect body until the matching brace
-      let depth = 0;
-      let text = '';
-      let cur = rest;
-      for (;;) {
-        let done = false;
-        for (let k = 0; k < cur.length; k++) {
-          if (cur[k] === '{') { depth++; if (depth === 1) continue; }
-          if (cur[k] === '}') { depth--; if (depth === 0) { cur = cur.slice(0, k); done = true; break; } }
-        }
-        text += (depth === 0 && done ? cur : cur) + '\n';
-        if (done) break;
-        j++;
-        if (j >= raw.length) err(`macro '${m[1]}' is missing '}'`);
-        cur = stripComment(raw[j]);
-      }
-      const bodyLines = text.replace(/^\s*\{/, '').split('\n').map((l) => l.replace(/^\s*\{/, '')).filter((l) => l.trim());
-      macros.set(m[1].toLowerCase(), { params, body: bodyLines });
-      i = j + 1;
-    }
-    return out;
-  }
-
   /* -------------------------------------------------------------- symbols and expressions */
 
   sym(name) {
@@ -700,6 +647,7 @@ class Assembler {
       return v === undefined ? { v: 0, undef: true } : { v, undef: false };
     }
     if (name[0] === '.') name = this.lastGlobal + name;
+    this.isUsed.add(name);
     let s = this.syms.get(name) || this.prev.get(name);
     if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.big ?? s.v, undef: false, size: s.size };
     if (!this.pending.has(name)) this.pending.set(name, this.curLine);
@@ -740,11 +688,44 @@ class Assembler {
 
   value(text) { return evalExpr(text, this); }
 
+  /** FASM: `if` / `else if` / `else` / `end if`; true for such a line, and for one in a branch that isn't assembled. */
+  conditional(ln) {
+    const m = /^\s*(?:(else)\s+)?if\b(?!\s*:)(.*)$|^\s*(else|end\s+if)\s*$/i.exec(ln.text), top = this.ifs[this.ifs.length - 1];
+    if (!m) return !!top && !top.on;
+    if (!m[1] && !m[3]) {
+      const outer = !top || top.on, c = { on: false, done: true, outer, no: ln.no };
+      this.ifs.push(c); // (before the condition: if that's an error, its `end if` still belongs to it)
+      if (outer) c.on = c.done = holds(m[2], this);
+      return true;
+    }
+    if (!top) err(`'${(m[1] ? 'else if' : m[3]).toLowerCase()}' without 'if'`);
+    if (m[1]) { const open = top.outer && !top.done; top.on = false; if (open) top.on = top.done = holds(m[2], this); }
+    else if (/^else/i.test(m[3])) { top.on = top.outer && !top.done; top.done = true; }
+    else this.ifs.pop();
+    return true;
+  }
+
+  /**
+   * How often something is repeated or how much is reserved. It may depend on what comes after it (`times end - start
+   * db 0`) as long as that settles; `times end nop` right before `end:` would grow with every pass.
+   */
+  count(text) {
+    const n = this.value(text).v;
+    if (this.repeating) return n; // (inside `times`, after the first round)
+    const key = `${this.counts++} ${text}`;
+    const c = this.countOf.get(key) ?? { n, grown: 0 };
+    this.countOf.set(key, c);
+    if (n > c.n) c.grown++;
+    c.n = n;
+    if (c.grown > 4) err(`the count '${text.trim()}' depends on what comes after it and never settles`);
+    return n;
+  }
+
   /* -------------------------------------------------------------- statements */
 
   doLine(ln) {
     this.curLine = ln.no;
-    try { this.statement(ln); } catch (e) {
+    try { if (this.nasm || !this.conditional(ln)) this.statement(ln); } catch (e) {
       if (!(e instanceof AsmError)) throw e;
       this.errors.push({ line: ln.no, msg: e.message });
     }
@@ -925,12 +906,12 @@ class Assembler {
       if (MNEMONICS.has(w) || DIRECTIVES.has(w) || TIMES_PREFIXES.has(w)) { split = mm.index; break; }
     }
     if (split < 0) err('times: count and instruction expected');
-    const n = this.value(text.slice(0, split)).v;
+    const n = this.count(text.slice(0, split));
     if (!Number.isInteger(n) || n < 0 || n > 0x100000) err('invalid times count');
     const inner = { ...ln, text: text.slice(split).trim() };
-    const pc0 = this.pc, outer = this.collect, bytes = [];
+    const pc0 = this.pc, outer = this.collect, repeating = this.repeating, bytes = [];
     this.collect = bytes;
-    try { for (let i = 0; i < n; i++) this.statement(inner); } finally { this.collect = outer; }
+    try { for (let i = 0; i < n; i++) { this.statement(inner); this.repeating = true; } } finally { this.collect = outer; this.repeating = repeating; }
     this.pc = pc0;
     this.emit(ln, bytes);
   }
@@ -957,6 +938,7 @@ class Assembler {
         return true;
       case 'use16': code32 = false; return true;
       case 'use32': code32 = true; return true;
+      case 'pasm_regs': if (!this.nasm) return false; this.regsLoad = rest.trim() === 'r,rm'; return true;
       case 'bits': { // (NASM's spelling; accepted in FASM mode too)
         const n = rest.trim();
         if (n === '32') code32 = true; else if (n === '16') code32 = false; else err('bits 16 or bits 32');
@@ -986,7 +968,7 @@ class Assembler {
       }
       case 'rb': case 'rw': case 'rd': case 'rq': case 'rt': {
         const size = { rb: 1, rw: 2, rd: 4, rq: 8, rt: 10 }[word];
-        const n = this.value(rest).v;
+        const n = this.count(rest);
         if (n < 0 || n > 0x100000) err('invalid reservation size');
         this.emit(ln, new Array(n * size).fill(0), true);
         return true;
@@ -1003,7 +985,7 @@ class Assembler {
       if (it === '?') { out.push(...new Array(size).fill(0)); continue; }
       let m;
       if ((m = dupSplit(it))) {
-        const n = this.value(m[1]).v;
+        const n = this.count(m[1]);
         let body = m[2].trim();
         if (body.startsWith('(') && body.endsWith(')')) body = body.slice(1, -1);
         const nrel = this.relocs.length;
@@ -1084,11 +1066,12 @@ class Assembler {
     if (!t) err('missing operand');
     const o = { size: 0, near: false, short: false, far: false };
     for (;;) {
-      const m = /^(byte|word|dword|qword|tword|tbyte|oword|dqword|xmmword|ptr|near|short|far)\b\s*/i.exec(t);
-      if (!m) break;
+      const m = /^(byte|word|dword|qword|tword|tbyte|oword|dqword|xmmword|ptr|near|short|far|strict)\b\s*/i.exec(t);
+      if (!m || (m[1].toLowerCase() === 'strict' && !this.nasm)) break;
       const w = m[1].toLowerCase();
       t = t.slice(m[0].length);
-      if (w === 'byte') o.size = 1; else if (w === 'word') o.size = 2; else if (w === 'dword') o.size = 4;
+      if (w === 'strict') o.strict = true; // NASM: the size as written, no shorter immediate
+      else if (w === 'byte') o.size = 1; else if (w === 'word') o.size = 2; else if (w === 'dword') o.size = 4;
       else if (w === 'qword') o.size = 8; else if (w === 'tword' || w === 'tbyte') o.size = 10;
       else if (w === 'oword' || w === 'dqword' || w === 'xmmword') o.size = 16;
       else if (w === 'near') o.near = true; else if (w === 'short') o.short = true; else if (w === 'far') o.far = true;
@@ -1628,14 +1611,14 @@ class Assembler {
         if (a.k === 'r' && a.n === 0) e.body.push(base + 4, ...le(b.val, 1));
         else { e.body.push(0x80); this.rm(e, idx, a); e.body.push(...le(b.val, 1)); }
       } else {
-        const short = !b.undef && !b.reloc && fits8(b.val, s);
+        const short = !b.undef && !b.reloc && fits8(b.val, s) && !(b.strict && b.size > 1);
         if (a.k === 'r' && a.n === 0 && !short) e.body.push(base + 5, ...le(b.val, s));
         else if (short) { e.body.push(0x83); this.rm(e, idx, a); e.body.push(b.val & 0xff); }
         else { e.body.push(0x81); this.rm(e, idx, a); e.body.push(...le(b.val, s)); }
       }
-    } else if (b.k === 'r') {
+    } else if (b.k === 'r' && !(this.regsLoad && a.k === 'r')) {
       e.body.push(base + (s === 1 ? 0 : 1)); this.rm(e, b.n, a);
-    } else if (a.k === 'r' && b.k === 'm') {
+    } else if (a.k === 'r') {
       e.body.push(base + (s === 1 ? 2 : 3)); this.rm(e, a.n, b);
     } else err(`invalid operands for ${mn}`);
     return e.bytes();
@@ -1681,7 +1664,7 @@ class Assembler {
     e.size(dst.size);
     if (!imm) { e.body.push(0x0f, 0xaf); this.rm(e, dst.n, src); return e.bytes(); }
     this.imm(imm, dst.size);
-    if (!imm.undef && !imm.reloc && fits8(imm.val, dst.size)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
+    if (!imm.undef && !imm.reloc && fits8(imm.val, dst.size) && !(imm.strict && imm.size > 1)) { e.body.push(0x6b); this.rm(e, dst.n, src); e.body.push(imm.val & 0xff); }
     else { e.body.push(0x69); this.rm(e, dst.n, src); e.body.push(...le(imm.val, dst.size)); }
     return e.bytes();
   }
@@ -1742,8 +1725,8 @@ class Assembler {
       e.mem = true; if (a.a32) e.a32 = true;
       e.body.push(s === 1 ? 0xa2 : 0xa3, ...le(a.disp.v, a.a32 ? 4 : 2)); return e.bytes();
     }
-    if (b.k === 'r') { e.body.push(s === 1 ? 0x88 : 0x89); this.rm(e, b.n, a); }
-    else if (a.k === 'r' && b.k === 'm') { e.body.push(s === 1 ? 0x8a : 0x8b); this.rm(e, a.n, b); }
+    if (b.k === 'r' && !(this.regsLoad && a.k === 'r')) { e.body.push(s === 1 ? 0x88 : 0x89); this.rm(e, b.n, a); }
+    else if (a.k === 'r') { e.body.push(s === 1 ? 0x8a : 0x8b); this.rm(e, a.n, b); }
     else err('invalid operands for mov');
     return e.bytes();
   }
@@ -1768,7 +1751,7 @@ class Assembler {
       const s = o.size === 4 || (code32 && o.size !== 2) ? 4 : 2;
       e.size(s);
       this.imm(o, s);
-      if (!o.undef && !o.reloc && fits8(o.val, s) && (this.nasm || !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
+      if (!o.undef && !o.reloc && fits8(o.val, s) && (this.nasm ? !(o.strict && o.size > 1) : !o.size)) { e.body.push(0x6a, o.val & 0xff); return e.bytes(); } // FASM: an explicit size forces the full immediate
       e.body.push(0x68, ...le(o.val, s)); return e.bytes();
     }
     if (o.k === 'm') {

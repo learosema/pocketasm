@@ -338,7 +338,7 @@ export class Machine {
     if (fl !== undefined) this.x.pa_set_fl((fl & 0x3d7fd5) | 2); // (the defined bits but VM; bit 1 is always set)
     if (poke) poke.bytes.forEach((b, i) => {
       if (poke.linear) this.x.pa_poke((poke.lin + i) >>> 0, b);
-      else { this.mem[(poke.lin + i) & 0xfffff] = b; this.x.pa_jit_written((poke.lin + i) & 0xfffff, 1); }
+      else this.x.pa_poke_phys(poke.lin + i, b);
     });
   }
 

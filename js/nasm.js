@@ -1,9 +1,9 @@
-// nasm.js - translates NASM source into the assembler's internal (FASM-flavoured) dialect.
-// The translation is line-preserving (one output line per input line), so error line numbers stay correct.
+// nasm.js - translates NASM lines into the assembler's internal (FASM-flavoured) dialect (NasmLines; macros are expanded
+// before that, in macros.js), and whole NASM sources into FASM ones for the user (nasmToFasm).
 //
 // Supported NASM subset: bits 16, org, db/dw/dd/dq/dt, resb/resw/resd/resq/rest, times N db/dw/dd/nop, equ, %define,
 // %assign, %macro/%endmacro (positional %1.., %%local labels), align/alignb, section/global/extern/cpu (ignored),
-// local .labels, C-like operator precedence (the expression evaluator switches precedence in NASM mode).
+// %pragma pocketasm regs r,rm | rm,r (other pragmas are ignored, like nasm does), local .labels, C-like operator precedence (the expression evaluator switches precedence in NASM mode).
 
 const IDENT = '[A-Za-z_.@?$][\\w.@$?#~]*';
 
@@ -16,130 +16,225 @@ function stripComment(s) {
   return s;
 }
 
+/** Changes a line with `change`, but not what's in quotes. */
+export const outsideText = (s, change) => s.split(/('(?:[^']|'')*'|"(?:[^"]|"")*")/).map((part, i) => (i % 2 ? part : change(part))).join('');
+
 const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolute|warning)\b/i;
 
+export const PARAMETER = /%([1-9])\b/g, LOCAL = /%%([A-Za-z_.@?$][\w.@$?#~]*)/g; // in a macro: %1, %%label
+const failAt = (line, msg) => { throw Object.assign(new Error(msg), { macroLine: line }); };
+
 /**
- * NASM lines -> internal (FASM-flavoured) lines, one output line per input line (comments are dropped).
- * Option `readableParams`: name macro parameters after the %macro line's comment ("%macro setdac 4 ; index, r, g, b")
- * instead of _p1, _p2 ... (used when showing the code to the user).
+ * `%macro name 1-3+ 5, 'x'` -> { name, min, max, rest (the last parameter takes the rest of the line), defaults (of the
+ * optional ones), any (1-*: any number) }; null if the line is none.
  */
-export function translateNasm(lines, { readableParams = false, mz = false } = {}) {
-  const out = [];
-  let macro = null; // { name, params: [names for %1, %2, ...] }
-  // conditional assembly: %ifdef / %ifndef / %if, %elif…, %else, %endif. A skipped line becomes an empty line (or, when
-  // the code is converted for the user, a comment), so the line numbers stay the same.
-  const defines = new Map(); // %define / %assign name -> value text ('' for a flag)
-  const conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
-  const active = () => !conds.length || conds[conds.length - 1].on;
-  const skip = (raw) => out.push(readableParams && raw.trim() ? '; ' + raw.trim() : '');
+export function macroHeader(line) {
+  const m = /^\s*%macro\s+(\S+)\s*(.*)$/i.exec(line);
+  if (!m) return null;
+  const n = /^(\d+)(?:-(\d+|\*))?(\+)?/.exec(m[2].trim()), any = n?.[2] === '*', min = n ? +n[1] : 0;
+  const after = n ? m[2].trim().slice(n[0].length).replace(/^\.nolist\b/i, '').trim() : '';
+  const defaults = splitText(after).map((x) => x.trim());
+  return { name: m[1], min, max: any ? 9 : n?.[2] ? +n[2] : min, rest: any || !!n?.[3], defaults, any };
+}
 
-  const toLocal = (name) => 'L_' + name;
+/** `%elifnidn a, b` -> { word: '%elifnidn', start (an %if...), not, kind: 'idn', arg: 'a, b' }; null if the line is no condition. */
+function parseCondition(t) {
+  const m = /^%(?:(el)?if(n(?=def|macro|idn|num|id\b|str|empty|\b))?(def|macro|idni|idn|num|id|str|empty)?|else|endif)(?![\w.])\s*(.*)$/i.exec(t);
+  return m && { word: /^%\w+/.exec(t)[0].toLowerCase(), start: /^%if/i.test(t), not: !!m[2], kind: (m[3] ?? '').toLowerCase(), arg: m[4].trim() };
+}
+/** Splits at commas outside quotes. */
+const splitText = (s) => s.split(/,(?=(?:[^'"]|'[^']*'|"[^"]*")*$)/);
 
-  for (let idx = 0; idx < lines.length; idx++) {
-    const raw = lines[idx];
-    let s = stripComment(raw);
-    let t = s.trim();
+/** Translates lines one by one, in their order (it remembers constants and which %if branch it's in). */
+export class NasmLines {
+  /** macro(name): the macro of that name, or undefined (for %ifmacro). */
+  constructor({ mz = false, fasm = false, macro = () => undefined } = {}) {
+    this.mz = mz;
+    this.macro = macro;
+    this.fasm = fasm; // for the user: only what FASM knows
+    this.defines = new Map(); // %define / %assign name -> value text ('' for a flag)
+    this.constants = new Map(); // name equ number (for %if)
+    this.lookup = { has: (n) => this.defines.has(n) || this.constants.has(n), get: (n) => this.defines.get(n) ?? this.constants.get(n) };
+    this.conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
+  }
 
-    const c = /^%(ifdef|ifndef|if|elifdef|elifndef|elif|else|endif)\b\s*(.*)$/i.exec(t);
-    if (c && !macro) {
-      const kind = c[1].toLowerCase(), arg = c[2].trim();
-      const fail = (msg) => { throw Object.assign(new Error(msg), { nasmLine: idx + 1 }); };
-      const test = (k) => {
-        if (k.endsWith('def')) { if (!/^[A-Za-z_.@?$][\w.@$?#~]*$/.test(arg)) fail(`%${kind} needs a name`); return defines.has(arg) === !k.endsWith('ndef'); }
-        return condValue(arg, defines, fail) !== 0;
-      };
-      if (kind.startsWith('if')) { const outer = active(); const on = outer && test(kind.slice(2)); conds.push({ on, done: on, outer }); }
-      else {
-        const top = conds[conds.length - 1];
-        if (!top) fail(`'%${kind}' without '%if'`);
-        if (kind === 'endif') conds.pop();
-        else if (kind === 'else') { top.on = top.outer && !top.done; top.done = true; }
-        else { const on = top.outer && !top.done && test(kind.slice(4)); top.on = on; top.done ||= on; }
-      }
-      skip(raw);
-      continue;
+  get active() { return !this.conds.length || this.conds[this.conds.length - 1].on; }
+
+  /** Constants in `text` replaced by their values (for %ifidn and the like). */
+  expand(text, depth = 0) {
+    const out = outsideText(text, (code) => code.replace(new RegExp(IDENT, 'g'), (w) => this.defines.get(w) ?? w));
+    return out === text || depth > 20 ? out : this.expand(out, depth + 1);
+  }
+
+  /** Whether the condition of %if<n><kind> holds. */
+  test({ word, not, kind, arg }, no) {
+    const fail = (msg) => failAt(no, msg);
+    let on;
+    if (kind === '') on = condValue(arg, this.lookup, fail) !== 0;
+    else if (kind === 'def') { if (!new RegExp(`^${IDENT}$`).test(arg)) fail(`${word} needs a name`); on = this.defines.has(arg); }
+    else if (kind === 'macro') {
+      const h = macroHeader(`%macro ${arg}`), m = h && this.macro(h.name);
+      if (!h) fail(`${word} needs a name`);
+      on = !!m && (!/\s/.test(arg) || (h.min <= (m.rest ? Infinity : m.max) && (h.rest ? Infinity : h.max) >= m.min));
+    } else {
+      const text = this.expand(arg).trim();
+      if (kind === 'idn' || kind === 'idni') {
+        // (like nasm: spaces between words count as one, those around operators don't, but one before the comma does)
+        const plain = (x) => x.split(/('[^']*'|"[^"]*")/).map((part, i) => (i % 2 ? `"${part.slice(1, -1)}"` : part.replace(/\s+/g, ' ').replace(/(?<=[^\w.@$?#~ ]) | (?=[^\w.@$?#~ ])/g, ''))).join('');
+        const sides = splitText(text).map((x, i) => plain(x.trim()) + (i === 0 && /\s$/.test(x) ? ' ' : ''));
+        if (sides.length !== 2) fail(`${word} needs two texts: ${word} a, b`);
+        on = kind === 'idn' ? sides[0] === sides[1] : sides[0].toLowerCase() === sides[1].toLowerCase();
+      } else if (kind === 'num') on = /^[-+\s]*(?:0x[0-9a-f_]+|\$?[0-9][0-9a-z_]*)(?![\w.])/i.test(text); // (these three look at the first word)
+      else if (kind === 'id') on = new RegExp(`^${IDENT}`).test(text);
+      else if (kind === 'str') on = /^(?:'[^']*'|"[^"]*")/.test(text);
+      else on = text === ''; // empty
     }
-    if (!active()) { skip(raw); continue; }
-    let dm;
-    if (!macro && (dm = /^%(?:define|assign|xdefine)\s+([A-Za-z_.@?$][\w.@$?#~]*)(?:\s+(.*))?$/i.exec(t))) defines.set(dm[1], (dm[2] ?? '').trim());
-    if (!macro && (dm = /^%undef\s+([A-Za-z_.@?$][\w.@$?#~]*)\s*$/i.exec(t))) { defines.delete(dm[1]); out.push(''); continue; }
-    if (!macro && (dm = /^%define\s+([A-Za-z_.@?$][\w.@$?#~]*)\s*$/i.exec(t))) { out.push(''); continue; } // a flag for %ifdef
+    return on !== not;
+  }
+
+  /** %if..., %elif..., %else, %endif: true if `t` is one of them. */
+  condition(t, no) {
+    const c = parseCondition(t);
+    if (!c) return false;
+    const { conds } = this;
+    if (c.start) { const outer = this.active, on = outer && this.test(c, no); conds.push({ on, done: on, outer }); return true; }
+    const top = conds[conds.length - 1];
+    if (!top) failAt(no, `'${c.word}' without '%if'`);
+    if (c.word === '%endif') conds.pop();
+    else if (c.word === '%else') { top.on = top.outer && !top.done; top.done = true; }
+    else { const on = top.outer && !top.done && this.test(c, no); top.on = on; top.done ||= on; }
+    return true;
+  }
+
+  /** After the last line. */
+  end(no) { if (this.conds.length) failAt(no, "'%if' without '%endif'"); }
+
+  /** A line for the assembler ('' if there's nothing to do); null: a macro's definition starts here. */
+  line(raw, no) {
+    const s = stripComment(raw), t = s.trim();
+    if (this.condition(t, no) || !this.active) return '';
+    return /^%macro\s+\S/i.test(t) ? null : this.translate(s, no);
+  }
+
+  /** A line that isn't %if... or %macro. */
+  translate(s, no) {
+    let t = s.trim(), m;
+    if ((m = new RegExp(`^%(?:define|assign|xdefine)\\s+(${IDENT})(?:\\s+(.*))?$`, 'i').exec(t))) {
+      let value = (m[2] ?? '').trim();
+      // %assign takes the value now (`%assign i i+1`); one that needs the assembler (a label) stays as it is
+      if (/^%assign/i.test(t)) try { value = String(condValue(value, this.lookup, (msg) => { throw new Error(msg); })); } catch { value = value === m[1] || new RegExp(`(?<![\\w.@$])${m[1].replace(/[.$?]/g, '\\$&')}(?![\\w.@$])`).test(value) ? '0' : value; }
+      this.defines.set(m[1], value);
+    }
+    if ((m = new RegExp(`^%undef\\s+(${IDENT})\\s*$`, 'i').exec(t))) { this.defines.delete(m[1]); return ''; }
+    if (new RegExp(`^%define\\s+${IDENT}\\s*$`, 'i').test(t)) return ''; // a flag for %ifdef
 
     // [bits 16] / [org 100h] style directives
-    let m = /^\[\s*(.*?)\s*\]$/.exec(t);
+    m = /^\[\s*(.*?)\s*\]$/.exec(t);
     if (m && /^(bits|org|section|segment|global|extern|cpu|default)\b/i.test(m[1])) { s = m[1]; t = s; }
 
-    if (macro) {
-      if (/^%endmacro\b/i.test(t)) {
-        out.push('}');
-        macro = null;
-        continue;
-      }
-      s = s.replace(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g, (_, n) => toLocal(n))
-        .replace(/%([1-9])\b/g, (_, n) => macro.params[n - 1] || '_p' + n);
-      out.push(s);
-      continue;
-    }
-
-    if ((m = /^%macro\s+(\S+)\s*(.*)$/i.exec(t))) {
-      // collect %%locals in the body first
-      const locals = new Set();
-      const bodyWords = new Set();
-      let j = idx + 1;
-      for (; j < lines.length; j++) {
-        const bl = stripComment(lines[j]);
-        if (/^\s*%endmacro\b/i.test(bl)) break;
-        for (const lm of bl.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add(toLocal(lm[1]));
-        for (const w of bl.replace(/%%?[\w.@$?#~]+/g, ' ').matchAll(/[A-Za-z_.@?$][\w.@$?#~]*/g)) bodyWords.add(w[0].toLowerCase());
-      }
-      if (j >= lines.length) throw Object.assign(new Error("'%macro' without '%endmacro'"), { nasmLine: idx + 1 });
-      const nm = /^(\d+)(?:-(\d+|\*))?/.exec(m[2].trim());
-      let n = 0;
-      if (nm) n = nm[2] && nm[2] !== '*' ? +nm[2] : +nm[1];
-      let params = Array.from({ length: n }, (_, i) => '_p' + (i + 1));
-      if (readableParams) {
-        // names from the comment, if it lists exactly n plain names that don't occur in the body otherwise
-        const names = raw.slice(stripComment(raw).length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
-        if (names.length === n && names.every((x) => /^[A-Za-z_][\w]*$/.test(x) && !bodyWords.has(x.toLowerCase())) && new Set(names.map((x) => x.toLowerCase())).size === n) params = names;
-      }
-      out.push(`macro ${m[1]} ${params.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
-      macro = { name: m[1], params };
-      continue;
+    if ((m = /^%pragma\b\s*(.*)$/i.exec(t))) {
+      const own = /^pocketasm\b\s*(.*)$/i.exec(m[1]);
+      if (!own) return '';
+      const r = /^regs\s+(r\s*,\s*rm|rm\s*,\s*r)$/i.exec(own[1]);
+      if (!r) failAt(no, "%pragma pocketasm: 'regs r,rm' or 'regs rm,r' expected");
+      return `pasm_regs ${r[1].replace(/\s/g, '').toLowerCase()}`;
     }
 
     // MZ (.exe, like NASM -f obj): `segment name [attributes]`; the combine type `stack` makes it the stack segment
-    if (mz && (m = /^(?:segment|section)\s+([A-Za-z_.@?$][\w.@$?#~]*)(.*)$/i.exec(t))) {
-      out.push(`segment ${m[1]}${/\bstack\b/i.test(m[2]) ? ' stack' : ''}`);
-      continue;
-    }
-    if (IGNORED.test(s)) { out.push(''); continue; }
-    if (/^bits\s+16\b/i.test(t)) { out.push('use16'); continue; }
-    if (/^bits\s+32\b/i.test(t)) { out.push('use32'); continue; }
+    if (this.mz && (m = /^(?:segment|section)\s+([A-Za-z_.@?$][\w.@$?#~]*)(.*)$/i.exec(t))) return `segment ${m[1]}${/\bstack\b/i.test(m[2]) ? ' stack' : ''}`;
+    if (IGNORED.test(s)) return '';
+    if (/^bits\s+16\b/i.test(t)) return 'use16';
+    if (/^bits\s+32\b/i.test(t)) return 'use32';
 
-    if ((m = new RegExp(`^%define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) { out.push(`${m[1]} equ ${m[2]}`); continue; }
-    if ((m = new RegExp(`^%assign\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) { out.push(`${m[1]} = ${m[2]}`); continue; }
-    if (/^%/.test(t)) { out.push(t); continue; } // unsupported preprocessor directive: reported by the assembler
+    if ((m = new RegExp(`^%define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return `${m[1]} equ ${m[2]}`;
+    if ((m = new RegExp(`^%assign\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return `${m[1]} = ${m[2]}`;
+    if ((m = /^%(error|fatal|warning)\b\s*(.*)$/i.exec(t))) { if (/^w/i.test(m[1])) return ''; failAt(no, m[2].replace(/^(['"])(.*)\1$/, '$2') || `%${m[1]}`); }
+    if (/^%/.test(t)) return t; // unsupported preprocessor directive: reported by the assembler
 
     // name equ expr  ->  name = expr  (NASM's equ is a numeric constant)
-    if ((m = new RegExp(`^(${IDENT})\\s*:?\\s+equ\\s+(.*)$`, 'i').exec(t))) { out.push(`${m[1]} = ${m[2]}`); continue; }
+    if ((m = new RegExp(`^(${IDENT})\\s*:?\\s+equ\\s+(.*)$`, 'i').exec(t))) {
+      try { this.constants.set(m[1], String(condValue(m[2], this.lookup, (msg) => { throw new Error(msg); }))); } catch { /* it needs the assembler: %if can't use it */ }
+      return `${m[1]} = ${m[2]}`;
+    }
 
     // [label[:]] times N db/dw/dd ... (nested times and other instructions: the assembler repeats the statement itself)
-    const nested = /\btimes\b.*\btimes\b/i.test(t);
-    if (!nested && (m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+(db|dw|dd|dq|dt)\\b\\s*(.*)$`, 'i').exec(t))) {
-      out.push(`${m[1]}${m[3]} ${m[2]} dup (${m[4]})`);
-      continue;
-    }
-    if (!nested && (m = new RegExp(`^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+nop\\s*$`, 'i').exec(t))) {
-      out.push(`${m[1]}db ${m[2]} dup (0x90)`);
-      continue;
+    const nested = /\btimes\b.*\btimes\b/i.test(t), label = `^((?:${IDENT}\\s*:\\s*|${IDENT}\\s+(?=times\\b))?)times\\s+(.+?)\\s+`;
+    if (!nested && (m = new RegExp(`${label}(db|dw|dd|dq|dt)\\b\\s*(.*)$`, 'i').exec(t))) return `${m[1]}${m[3]} ${m[2]} dup (${m[4]})`;
+    if (!nested && (m = new RegExp(`${label}nop\\s*$`, 'i').exec(t))) return `${m[1]}db ${m[2]} dup (0x90)`;
+
+    // align / alignb N[, db X | nop]: filled with nop / with zeros (the assembler's `align N, X`; FASM's has no fill byte)
+    if ((m = new RegExp(`^(\\s*(?:${IDENT}\\s*:\\s*|${IDENT}\\s+)?)align(b?)\\s+([^,]+?)\\s*(?:,\\s*(?:(nop)|(?:db\\s+)?(.+?))\\s*)?$`, 'i').exec(s))) {
+      const fill = m[4] ? '0x90' : m[5] ?? (m[2] ? '0' : '');
+      if (!fill || m[4]) return `${m[1]}align ${m[3]}`;
+      return this.fasm ? `${m[1]}db (-$) and (${m[3]}-1) dup (${fill})` : `${m[1]}align ${m[3]}, ${fill}`;
     }
 
-    // resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt ; alignb -> align
-    s = s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`)
-      .replace(/^(\s*(?:[A-Za-z_.@?$][\w.@$?#~]*\s*:?\s+)?)alignb\b/i, '$1align');
-    out.push(s);
+    // resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt
+    return s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`);
   }
-  if (conds.length) throw Object.assign(new Error("'%if' without '%endif'"), { nasmLine: lines.length });
+}
+
+/**
+ * A NASM condition inside a macro as a FASM one (its parameters' names are in already); null if FASM has nothing like it.
+ * FASM decides it while assembling, and takes & and | from left to right.
+ */
+function toFasmCondition({ word, start, not, kind, arg }) {
+  if (word === '%endif') return 'end if';
+  if (word === '%else') return 'else';
+  let test = null;
+  const hidden = arg.replace(/'[^']*'|"[^"]*"/g, (q) => '_'.repeat(q.length));
+  if (kind === '') {
+    if (/<<|>>|\^|~|%|!(?!=)|(?<!&)&(?!&)|(?<!\|)\|(?!\|)/.test(hidden) || (/&&/.test(hidden) && /\|\|/.test(hidden))) return null;
+    test = outsideText(arg, (code) => code.replace(/&&/g, '&').replace(/\|\|/g, '|').replace(/==/g, '=').replace(/!=/g, '<>'));
+  } else if (kind === 'idn' || kind === 'idni') { const [a, b] = splitText(arg); if (b !== undefined) test = `${a.trim()} eq ${b.trim()}`; } else if (kind === 'str') test = `${arg} eqtype ''`;
+  else if (kind === 'empty') test = `${arg} eq`;
+  return test === null ? null : `${start ? 'if' : 'else if'} ${not ? `~ (${test})` : test}`;
+}
+
+/**
+ * NASM lines -> FASM lines for the user, one for each line: macros stay macros, their parameters get the names from the
+ * %macro line's comment ("%macro setdac 4 ; index, r, g, b") or _p1, _p2, ...; %if lines, what they skip and %pragma
+ * lines become comments. %if in a macro depends on its parameters: it becomes FASM's `if`.
+ */
+function toFasmLines(lines) {
+  const out = [], nasm = new NasmLines({ fasm: true });
+  let params = null; // inside a macro: its parameters' names
+  lines.forEach((raw, idx) => {
+    const s = stripComment(raw), t = s.trim();
+    const asComment = () => out.push(t ? '; ' + t : ''); // (nasmToFasm adds the line's own comment)
+    if (!params && (nasm.condition(t, idx + 1) || !nasm.active)) { asComment(); return; }
+    if (/^%pragma\b/i.test(t)) { nasm.translate(s, idx + 1); asComment(); return; }
+    if (params) {
+      if (/^%endmacro\b/i.test(t)) { out.push('}'); params = null; return; }
+      const brackets = /^\[\s*((?:bits|org|section|segment|global|extern|cpu|default)\b.*?)\s*\]$/i.exec(t);
+      const named = outsideText(brackets ? brackets[1] : s, (code) => code.replace(LOCAL, (_, n) => 'L_' + n).replace(PARAMETER, (_, n) => params[n - 1] || '_p' + n));
+      const condition = parseCondition(named.trim()), fasm = condition && toFasmCondition(condition);
+      out.push(fasm ? /^\s*/.exec(named)[0] + fasm : named);
+      return;
+    }
+    const head = macroHeader(t);
+    if (!head) { out.push(nasm.translate(s, idx + 1)); return; }
+    // what's in the body: %%locals, the highest %1 ... %9, other words
+    const locals = new Set(), words = new Set();
+    let used = 0, j = idx + 1;
+    for (; j < lines.length; j++) {
+      const l = stripComment(lines[j]);
+      if (/^\s*%endmacro\b/i.test(l)) break;
+      for (const [, d] of l.matchAll(/%([1-9])\b/g)) used = Math.max(used, +d);
+      for (const [, n] of l.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add('L_' + n);
+      for (const [w] of l.replace(/%%?[\w.@$?#~]+/g, ' ').matchAll(/[A-Za-z_.@?$][\w.@$?#~]*/g)) words.add(w.toLowerCase());
+    }
+    if (j >= lines.length) failAt(idx + 1, "'%macro' without '%endmacro'");
+    const n = head.any ? Math.max(head.min, used) : head.max;
+    params = Array.from({ length: n }, (_, i) => '_p' + (i + 1));
+    // names from the comment, if it lists exactly n plain names that don't occur in the body otherwise
+    const names = raw.slice(s.length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
+    if (names.length === n && names.every((x) => /^[A-Za-z_][\w]*$/.test(x) && !words.has(x.toLowerCase())) && new Set(names.map((x) => x.toLowerCase())).size === n) params = names;
+    const declared = params.map((p, i) => p + (i >= head.min && head.defaults[i - head.min] ? '=' + head.defaults[i - head.min] : '') + (head.rest && !head.any && i === n - 1 ? '&' : ''));
+    if (head.any || (head.rest && !n)) declared.push('_more&'); // (accepted, whatever it is)
+    out.push(`macro ${head.name} ${declared.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
+  });
+  nasm.end(lines.length);
   return out;
 }
 
@@ -149,11 +244,15 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
  */
 function condValue(text, defines, fail, depth = 0) {
   if (depth > 20) fail('%if: definitions nest too deep');
-  const toks = text.match(/0x[0-9a-f]+|\$[0-9a-f]+|[0-9][0-9a-f]*[hbqod]?|[A-Za-z_.@?$][\w.@$?#~]*|<<|>>|<=|>=|==|!=|<>|&&|\|\||\S/gi) || [];
+  const toks = text.match(/'[^']*'|"[^"]*"|0[xh][0-9a-f_]+|0[by][01_]+|0[oqd][0-9_]+|\$[0-9a-f_]+|[0-9][0-9a-f_]*[hbqod]?|[A-Za-z_.@?$][\w.@$?#~]*|<<|>>|<=|>=|==|!=|<>|&&|\|\||\^\^|\/\/|\S/gi) || [];
   let i = 0;
   const num = (w) => {
     let m;
-    if ((m = /^0x([0-9a-f]+)$/i.exec(w)) || (m = /^\$([0-9a-f]+)$/i.exec(w)) || (m = /^([0-9][0-9a-f]*)h$/i.exec(w))) return parseInt(m[1], 16);
+    w = w.replace(/_/g, (u, at) => (/^[$0-9]/.test(w) && at ? '' : u));
+    if ((m = /^0b([01]+)$/i.exec(w)) || (m = /^0y([01]+)$/i.exec(w))) return parseInt(m[1], 2);
+    if ((m = /^0[oq]([0-7]+)$/i.exec(w))) return parseInt(m[1], 8);
+    if ((m = /^0d([0-9]+)$/i.exec(w))) return parseInt(m[1], 10);
+    if ((m = /^0[xh]([0-9a-f]+)$/i.exec(w)) || (m = /^\$([0-9a-f]+)$/i.exec(w)) || (m = /^([0-9][0-9a-f]*)h$/i.exec(w))) return parseInt(m[1], 16);
     if ((m = /^([01]+)b$/i.exec(w))) return parseInt(m[1], 2);
     if ((m = /^([0-7]+)[qo]$/i.exec(w))) return parseInt(m[1], 8);
     if (/^[0-9]+d?$/i.test(w)) return parseInt(w, 10);
@@ -162,6 +261,7 @@ function condValue(text, defines, fail, depth = 0) {
   const prim = () => {
     const t = toks[i++];
     if (t === undefined) fail('%if: expression expected');
+    if (/^['"]./.test(t)) return [...t.slice(1, -1)].reduceRight((v, c) => v * 256 + c.charCodeAt(0), 0);
     if (t === '(') { const v = expr(0); if (toks[i++] !== ')') fail("%if: missing ')'"); return v; }
     if (t === '-') return -prim();
     if (t === '+') return prim();
@@ -172,16 +272,16 @@ function condValue(text, defines, fail, depth = 0) {
     if (defines.has(t)) { const d = defines.get(t); return d === '' ? 0 : condValue(d, defines, fail, depth + 1); }
     return fail(`%if: '${t}' is not a number or a %define`);
   };
-  const LEVELS = [['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!=', '<>', '<', '<=', '>', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
+  const LEVELS = [['||'], ['^^'], ['&&'], ['|'], ['^'], ['&'], ['==', '=', '!=', '<>', '<', '<=', '>', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '//', '%']];
   const ap = (op, a, b) => {
     switch (op) {
-      case '||': return a || b ? 1 : 0; case '&&': return a && b ? 1 : 0;
+      case '||': return a || b ? 1 : 0; case '&&': return a && b ? 1 : 0; case '^^': return !a !== !b ? 1 : 0;
       case '|': return a | b; case '^': return a ^ b; case '&': return a & b;
-      case '==': return a === b ? 1 : 0; case '!=': case '<>': return a !== b ? 1 : 0;
+      case '==': case '=': return a === b ? 1 : 0; case '!=': case '<>': return a !== b ? 1 : 0;
       case '<': return a < b ? 1 : 0; case '<=': return a <= b ? 1 : 0; case '>': return a > b ? 1 : 0; case '>=': return a >= b ? 1 : 0;
       case '<<': return a << b; case '>>': return a >> b;
       case '+': return a + b; case '-': return a - b; case '*': return a * b;
-      case '/': if (!b) fail('%if: division by zero'); return Math.trunc(a / b);
+      case '/': case '//': if (!b) fail('%if: division by zero'); return Math.trunc(a / b);
       default: if (!b) fail('%if: division by zero'); return a % b;
     }
   };
@@ -247,7 +347,7 @@ function parseExpr(toks, i) {
   return text === null ? null : { text, end: i, converted };
 }
 
-const KEYWORDS = new Set(['byte', 'word', 'dword', 'qword', 'short', 'near', 'far', 'ptr', 'dup']);
+const KEYWORDS = new Set(['strict', 'byte', 'word', 'dword', 'qword', 'short', 'near', 'far', 'ptr', 'dup']);
 const OPERATOR_TOKENS = new Set(['|', '^', '&', '<<', '>>', '+', '-', '*', '/', '//', '%']);
 const NOT_START = new Set([',', '[', ']', '{', '}', ':', '=']);
 
@@ -291,11 +391,11 @@ const balanced = (s) => { let d = 0; for (const c of s) { if (c === '(') d++; el
  */
 export function nasmToFasm(text) {
   const lines = text.replace(/\n$/, '').split('\n');
-  const out = translateNasm(lines, { readableParams: true }).map((code, i) => {
+  const out = toFasmLines(lines).map((code, i) => {
     const raw = lines[i];
     const codePart = stripComment(raw);
     const comment = raw.slice(codePart.length);
-    const conv = convertOperators(code).replace(/\s+$/, '');
+    const conv = (/^;|^\s*(?:else\s+)?if\b/.test(code) ? code : convertOperators(code)).replace(/\s+$/, '');
     if (!comment) return conv;
     if (!conv.trim()) return codePart + comment;                 // a comment-only line keeps its indentation
     return (conv.length < codePart.length ? conv.padEnd(codePart.length) : conv + ' ') + comment;

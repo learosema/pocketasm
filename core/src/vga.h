@@ -74,6 +74,12 @@ public:
     }
   }
 
+  /** The debugger edits a byte: into all four planes, past the write mode, map mask and latches. */
+  void poke(uint32_t a, uint8_t v) {
+    for (int p = 0; p < 4; p++) planes[p][a & 0xffff] = v;
+    plane2Writes++;
+  }
+
   /** CRTC values with their overflow bits. */
   uint32_t startAddress() const { return (uint32_t(crtc[0x0c]) << 8) | crtc[0x0d]; }
   uint32_t verticalDisplayEnd() const { return crtc[0x12] | ((crtc[0x07] & 0x02) << 7) | ((crtc[0x07] & 0x40) << 3); }

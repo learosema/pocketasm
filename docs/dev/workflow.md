@@ -35,7 +35,8 @@ Notes for anyone working on the code, people and coding agents alike. The help f
   secrets. The job runs in the `pocketasm.app` environment, which only `main` can deploy to.
 - **Versions are [TrunkVers](https://trunkver.org)** made from the commit: `20261226193012.0.0-g1152d3f-<run>-<attempt>`
   (commit time UTC, hash, CI run). `npm run build:site -- --channel dev|release` builds the site into `_site/`
-  locally (`tools/build-site.mjs`); `js/version.js` holds the version for the app (`local` in the repository).
+  locally (`tools/build-site.mjs`); `js/version.js` holds the version for the app (`local` in the repository). The dev
+  site is named "PocketASM (DEV)" and has the yellow icons of `icons/dev`: change both sets when the icon changes.
 
 ## Design
 
@@ -54,6 +55,11 @@ CI. Tests use their own small programs. Check a project's licence (`gh api repos
 assuming one. Trying real DOS programs locally to find emulator bugs is fine; nothing of them goes into the repo.
 
 ## Tools and tests
+
+- **Dev container** (`.devcontainer/`, for GitHub Codespaces, VS Code or JetBrains): Node 22, Claude Code, and
+  everything below in CI's versions (nasm, fasm, Unicorn, Chromium, emsdk), installed by `.devcontainer/setup.sh` on
+  the first start (a few minutes: emsdk is ~1 GB). Then `npm test`, `npm run test:e2e` and `npm run build:core` work
+  as they are.
 
 - `npm test`: the unit tests (Node). The differential suites compare against nasm 2.16.03, fasm 1.73.32 and Unicorn
   2.1.4 (pinned with SHA-256 sums in `.github/workflows/ci.yml`; NASM 3.x encodes differently, so don't use it as the

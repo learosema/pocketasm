@@ -162,10 +162,10 @@ void Machine::setMode(uint32_t m) {
   startLatched = vga.startAddress();
   defaultPalette(pal);
   if (info->dac == DAC_EGA) egaPalette(pal); // the 16 colours through the attribute controller
-  else if (info->dac == DAC_CGA) { // the 200-line modes: the CGA's 16 colours (bit 4 = bright), repeated
+  else if (info->dac == DAC_CGA) { // the 200-line modes: the CGA's 16 colours (6 = brown, bit 4 = bright), repeated
     egaPalette(pal);
     uint8_t c16[16 * 3];
-    for (int i = 0; i < 16; i++) { const int e = (i & 7) | ((i & 8) ? 0x38 : 0); std::memcpy(c16 + i * 3, pal + e * 3, 3); }
+    for (int i = 0; i < 16; i++) { const int e = i == 6 ? 0x14 : (i & 7) | ((i & 8) ? 0x38 : 0); std::memcpy(c16 + i * 3, pal + e * 3, 3); }
     for (int i = 0; i < 64; i++) std::memcpy(pal + i * 3, c16 + ((i & 7) | ((i & 0x10) >> 1)) * 3, 3);
   }
   else if (info->dac == DAC_MONO) {

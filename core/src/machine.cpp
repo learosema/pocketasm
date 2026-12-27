@@ -931,8 +931,7 @@ int Machine::run(double budget) {
   CPU &c = cpu;
   c.csLin = c.segBase(CS); // (the host or the tests may have written CS; inside the CPU loadSeg keeps it)
   const double limit = c.icount + budget;
-  bool first = skipBreakpointOnce;
-  skipBreakpointOnce = 0;
+  if (skipBreakpointOnce == 1) { skipBreakpointOnce = 2; skipBpAt = c.linIP(); }
   while (c.icount < limit) {
     if (c.icount >= nextEvent || c.irqWindow) {
       if (c.irqWindow == 1 && c.icount < nextEvent && !irqNow()) c.irqWindow = 0; // (nothing to deliver: no need for events())
@@ -945,11 +944,12 @@ int Machine::run(double budget) {
       continue;
     }
     if (untilOn && c.ip == untilIp && c.s[CS] == untilCs && c.sp() >= untilSp) { untilOn = 0; skipBreakpointOnce = 1; return R_UNTIL; }
-    if (bpCount && !first) {
-      uint32_t a = c.linIP();
-      if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
+    if (!bpCount) skipBreakpointOnce = 0;
+    else {
+      const uint32_t a = c.linIP();
+      if (skipBreakpointOnce && a == skipBpAt) skipBreakpointOnce = 0;
+      else if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
-    first = false;
     if (__builtin_expect(c.fl & TF, 0)) c.traceStep(); // the trap flag: one instruction at a time, INT 1 after each
     else if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
       c.stepPaged();
@@ -992,6 +992,16 @@ void Machine::jitFlush() {
 void Machine::jitDrop(uint32_t cs, uint32_t ip, int32_t fn) {
   JitEntry &e = jitSlot((cs << 16) | ip);
   if (e.key == ((cs << 16) | ip) && e.fn == fn) e = JitEntry{0xffffffffu, 0, 0, 0};
+}
+
+/**
+ * The debugger edits a byte. Where the CPU reaches the VGA's planes at A0000h (16 colours, Mode X), all four planes get
+ * it and the VGA's registers and latches stay; the plain memory under them too, which the memory view shows.
+ */
+void Machine::poke(uint32_t a, uint8_t v) {
+  cpu.mem[a] = v;
+  if (cpu.vgaPlanar && cpu.vgaLo == VGA_BASE && a - cpu.vgaLo < cpu.vgaLen) vga.poke(a - cpu.vgaLo, v);
+  jitWritten(a, 1);
 }
 
 void Machine::jitWritten(uint32_t a, uint32_t n) {

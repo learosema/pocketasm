@@ -26,8 +26,8 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
 | `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`) |
-| `%ifdef` `%ifndef` `%if` `%elif` `%else` `%endif` | `%ifdef com_file` … `%else` … `%endif` | — | conditional assembly (NASM); `%if` takes numbers, `%define`s and C operators (`== != < > && \|\| !`) |
-| `align` `alignb` | `align 4` | `align 4` | pad to a multiple (with `nop` = 90h) |
+| `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
+| `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
 
@@ -116,6 +116,21 @@ used in `dq big * 3`). NASM wraps them at 64 bits like nasm does (`0x80000000000
 2^63 up is a logical shift); FASM keeps them exact (a value too big for its place is an error) and its `shr` divides by
 2^n rounding toward zero (`-1 shr 1` is 0).
 
+Negative values are one difference from nasm: its `/`, `%` and `>>` work on the unsigned 64-bit number with the same bits,
+while PocketASM's keep the sign of values within ±2^53 (`/` rounds toward zero, `>>` shifts the sign in). In 32 bits or
+fewer the results are the same when a power of two divides the value exactly, and for shifts by up to 32. Otherwise they
+differ: `dd -15 / 4` is -3 (nasm: -4), `dd -15 / 3` is -5 (nasm: 55555550h) and `dd -15 % 4` is -3 (nasm: 1). `//`, the
+signed division, gives the same result in both.
+
+NASM's `strict` keeps an immediate at the size you write: `cmp ax, strict word 5` is 3D 05 00, `cmp ax, 5` the shorter
+83 F8 05 (also for `push` and `imul`).
+
+Instructions between two registers can be encoded in two ways: `mov ax, bx` is 89 D8 or 8B C3. PocketASM writes the first
+one, like nasm and FASM. In NASM syntax, `%pragma pocketasm regs r,rm` switches to the second one from that line on, for
+`mov`, `add`, `or`, `adc`, `sbb`, `and`, `sub`, `xor` and `cmp`; `%pragma pocketasm regs rm,r` switches back. Source made
+from an executable uses it when most of the program is encoded that way. nasm ignores the line: the program does the same
+there, but its bytes differ. Other `%pragma` lines are ignored.
+
 ## Memory operands
 
 `[bx]`, `[bx+si+4]`, `[bp-2]`, `[label]`, `[es:di]` (segment override), and with 32-bit registers `[ebx+ecx*4+8]`
@@ -189,7 +204,11 @@ NASM:
         setdac  1, 63, 0, 0
 ```
 
-Parameters are `%1` … `%9`; `%%name` is a label that is new for every use of the macro. FASM:
+Parameters are `%1` … `%9`; `%%name` is a label that is new for every use of the macro. `%macro name 1-3 5, 'x'` takes one
+to three parameters, with the default values 5 and 'x' for the second and third; with a `+` (`%macro name 2+`) the last
+one takes the rest of the line, commas included. Another number of parameters is an error (nasm says so too); a macro
+named like an instruction is only used with its own number, so `push ax` stays an instruction next to `%macro push 2`.
+FASM:
 
 ```fasm
 macro setdac index, r, g, b {
@@ -199,10 +218,57 @@ macro setdac index, r, g, b {
 }
 ```
 
-with `local name` for labels inside. When NASM macros are converted to FASM, the parameters take their names from the
+with `local name` for labels inside, `name*` for a parameter that must be there, `name=5` for a default value, and `name&`
+as the last parameter for the rest of the line, commas included. When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
+
+## Conditions
+
+Lines are assembled only if a condition holds. Inside a macro it can depend on the parameters:
+
+```nasm
+%macro load 2                   ; register, value (NASM)
+%ifidn %2, 0
+        xor     %1, %1
+%else
+        mov     %1, %2
+%endif
+%endmacro
+        load    ax, 0           ; xor ax, ax
+```
+
+```fasm
+macro load reg, value {
+  if value eq 0
+        xor     reg, reg
+  else
+        mov     reg, value
+  end if
+}
+```
+
+**NASM** decides while it reads the source, so the condition can use numbers, `%define` / `%assign` / `equ` constants from
+above and parameters, but no labels:
+
+- `%if`: numbers with C's operators (`== = != < > <= >= && || ^^ ! & | ^ ~ << >> + - * / %`)
+- `%ifdef name`: is there a `%define` of that name?
+- `%ifidn a, b`: are the two the same text? `%ifidni` ignores upper and lower case
+- `%ifnum x`, `%ifstr x`, `%ifid x`: is it a number, a text in quotes, a name (or register)?
+- `%ifempty x`: is there nothing? `%ifmacro name 2`: is there a macro of that name (for two parameters)?
+
+Each has an opposite with `n` (`%ifndef`, `%ifnidn`, …) and a form for further branches (`%elif`, `%elifidn`, …).
+`%error text` stops with that text.
+
+**FASM** decides while it assembles, so labels work too, also later ones (`if end_of_data - data > 512`):
+
+- comparisons `= <> < > <= >=`; `~` (not), `&` (and), `|` (or), taken from left to right; use parentheses to group them
+- `a eq b`: the same text or register? `a eq` with nothing behind it: is it empty? `a in <ax, bx>`: is it one of these?
+- `a eqtype b`: the same kind of operand (number, register, text, memory)?
+- `defined name`: does the label or constant exist? `used name`: does anything use it?
+
+When NASM source is converted to FASM, conditions inside macros become `if`; those FASM has nothing for (such as
+`%ifnum`) stay as they are and need a change by hand.
 
 ## Not supported
 
-SSE, FASM's conditional assembly (`if`),
 `repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

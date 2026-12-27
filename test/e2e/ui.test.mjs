@@ -199,15 +199,24 @@ describe('UI (browser)', { skip: skipReason }, () => {
       const runAndWait = async (src) => {
         await setSource(page, src);
         await run(page);
-        await page.waitForFunction(() => window.__pocketasm.machine.cpu.waiting);
-        await page.waitForTimeout(100);
+        // this program waits for a key (not the one before it, which may still be there right after Run)
+        await page.waitForFunction((bytes) => {
+          const m = window.__pocketasm.machine, base = (m.loadSeg << 4) + 0x100;
+          return m.cpu.waiting && bytes.every((b, i) => m.mem[base + i] === b);
+        }, [...assemble(src).bytes]);
+        await page.waitForTimeout(100); // drawn
+      };
+      /** The cell once it's drawn as expected (the picture follows the machine by a frame or more), or as it is after 5 s. */
+      const drawnCell = async (at, expected) => {
+        const end = Date.now() + 5000;
+        for (;;) { const c = await cell(...at); if (expected(c) || Date.now() > end) return c; await page.waitForTimeout(20); }
       };
 
       it('draws text mode pixel-exact with the VGA font in 9-dot cells (720x400)', async () => {
         await runAndWait('org 100h\n  push 0B800h\n  pop es\n  mov word [es:0], 0FC4h\n  mov word [es:2], 0FC4h\n  mov word [es:4], 0F41h\n  xor ax, ax\n  int 16h\n');
         assert.deepEqual(await page.evaluate(() => [window.__pocketasm.canvas.width, window.__pocketasm.canvas.height]), [720, 400]);
         // the horizontal line (C4h) runs through both cells without a gap, including the 9th column
-        const line = await cell(0, 0, 18, 16);
+        const line = await drawnCell([0, 0, 18, 16], (c) => c.includes('##################'));
         assert.ok(line.includes('##################'), line.join('\n'));
         // 'A' (VGA 8x16): row 2 = 10h, row 7 = FEh; the 9th column stays blank
         const a = await cell(18, 0, 9, 16);
@@ -219,7 +228,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
       it('shows a glyph the program redefines with INT 10h AX=1100h', async () => {
         await runAndWait('org 100h\n  push 0B800h\n  pop es\n  mov word [es:0], 0F41h\n  push cs\n  pop es\n  mov ax, 1100h\n  mov bp, solid\n  mov cx, 1\n  mov dx, 41h\n  mov bx, 1000h\n  int 10h\n  xor ax, ax\n  int 16h\nsolid db 16 dup (0FFh)\n');
-        assert.deepEqual(await cell(0, 0, 8, 16), Array(16).fill('########'));
+        const solid = Array(16).fill('########');
+        assert.deepEqual(await drawnCell([0, 0, 8, 16], (c) => c.join() === solid.join()), solid);
       });
 
       it('shows Mode X (320x240) and scrolls it with the start address', async () => {
@@ -401,6 +411,43 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.click('#btn-settings');
       await page.check('#theme-choice input[value=blue]');
       assert.equal(await bg(page), 'rgb(0, 0, 128)');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('shows the version in Help → About, and copies it for bug reports', async () => {
+      const page = await openApp(browser, server.url);
+      await page.evaluate(() => { navigator.clipboard.writeText = async (t) => { window.copied = t; }; });
+      await menu(page, 'Help', 'About PocketASM');
+      assert.ok(await page.locator('#about').isVisible());
+      assert.equal(await page.locator('#about-version').innerText(), 'Local copy');
+      assert.ok(await page.locator('#about-date-row').isHidden(), 'a local copy has no date');
+      await page.click('#about-copy');
+      await page.waitForFunction(() => document.querySelector('#about-copied').textContent === 'Copied');
+      assert.match(await page.evaluate(() => window.copied), /^PocketASM \(local copy\)\nMozilla/);
+      await page.keyboard.press('Escape');
+      assert.ok(await page.locator('#about').isHidden());
+      await page.click('#btn-settings');
+      assert.ok(await page.locator('#set-about').isHidden(), 'the menu bar has it');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('opens About from the end of the settings on a phone, and closing it returns there', async () => {
+      const page = await openApp(browser, server.url, { width: 390, height: 844 });
+      await page.route('**/js/version.js', (r) => r.fulfill({ contentType: 'text/javascript', body: "export const VERSION = { version: '20261226201210.0.0-g5688d0c-123-1', channel: 'release' };" }));
+      await page.reload();
+      await page.waitForFunction(() => window.__pocketasm);
+      await page.click('#btn-settings');
+      assert.match(await page.locator('#set-about').innerText(), /About PocketASM\s+20261226201210\.0\.0-g5688d0c$/);
+      await page.click('#set-about');
+      assert.match(await page.locator('#about').innerText(), /Released\s+26 December 2026/);
+      const fits = await page.evaluate(() => { const b = document.querySelector('.about-body'); return b.scrollWidth <= b.clientWidth; });
+      assert.ok(fits, 'no sideways scrolling');
+      assert.match(await page.locator('#about').innerText(), /Made with love by Lea, supported and sponsored by Angela/);
+      assert.ok((await page.locator('#about').boundingBox()).height < 400, 'as high as its content');
+      await page.click('#about-close');
+      assert.ok(await page.locator('#about').isHidden() && await page.locator('#settings').isVisible());
       assert.deepEqual(page.errors, []);
       await page.context().close();
     });
@@ -602,6 +649,27 @@ describe('UI (browser)', { skip: skipReason }, () => {
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1006; return m[b] > 0; });
     assert.equal(await w(0x1000), 1, 'still one left click');
+    await page.context().close();
+  });
+
+  it('hides the pointer over the screen while the mouse is captured, also when the program draws its own cursor (#132)', async () => {
+    const page = await openApp(browser, server.url, { width: 800, height: 900 }); // (wide: the canvas moves to the screen window)
+    // the driver is in use, but its cursor is never shown; no Pointer Lock (it isn't always granted, and it hides the pointer itself)
+    await page.evaluate(() => { document.querySelector('#screen').requestPointerLock = () => Promise.reject(new Error('refused')); });
+    const cursor = (want) => page.waitForFunction((c) => document.querySelector('#screen').style.cursor === c, want, { timeout: 5000 });
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\nagain:\n  mov ax, 3\n  int 33h\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse?.installed);
+    await cursor(''); // not captured: it stays
+    await page.click('#screen');
+    await cursor('none');
+    await page.keyboard.down('Control'); await page.keyboard.down('Alt'); await page.keyboard.up('Alt'); await page.keyboard.up('Control');
+    await cursor('');
+    await page.click('#screen');
+    await cursor('none');
+    await page.click('#btn-pause');
+    await cursor('');
     await page.context().close();
   });
 
@@ -1022,13 +1090,14 @@ idtr:   dw idt_end - idt - 1
     await page.waitForFunction(() => window.__pocketasm.activePath === 'HELLO.ASM');
     assert.match(await page.textContent('#status'), /assembles to exactly HELLO\.COM/);
     assert.match(await app(page, (p) => p.editor.value), /mov {5}dx, dat_\w+/);
+    assert.match(await app(page, (p) => p.editor.value), /int {5}0x21 +; DOS: write a text: "Hi!"/);
     assert.ok(await page.locator('#pairbar').isHidden(), 'no bar above a matching source');
     // back to the executable: it matches
     await app(page, (p) => p.openFile('HELLO.COM'));
     await page.waitForFunction(() => /builds exactly this file/.test(document.getElementById('pairbar').textContent));
     // change the source: the bar above it says it differs, and lists the differences
     await app(page, (p) => p.openFile('HELLO.ASM'));
-    await setSource(page, (await app(page, (p) => p.editor.value)).replace('Hi!', 'Ho!'));
+    await setSource(page, (await app(page, (p) => p.editor.value)).replaceAll('Hi!', 'Ho!'));
     await page.waitForFunction(() => /doesn’t build HELLO\.COM: 1 byte differs/.test(document.getElementById('pairbar').textContent));
     await page.click('#pairbar [data-pair=diffs]');
     assert.equal(await page.locator('#pairbar .pairdiffs tbody tr').count(), 1);
@@ -1038,12 +1107,59 @@ idtr:   dw idt_end - idt - 1
     await page.waitForFunction(() => document.getElementById('pairbar').hidden);
     assert.equal(await app(page, (p) => p.project.read('HELLO.COM')[9]), 0x6f, 'HELLO.COM rebuilt');
     // disassemble again: asks first, then replaces the source
-    await setSource(page, (await app(page, (p) => p.editor.value)).replace('Ho!', 'Hu!'));
+    await setSource(page, (await app(page, (p) => p.editor.value)).replaceAll('Ho!', 'Hu!'));
     await page.waitForSelector('#pairbar:not([hidden])');
     await page.click('#pairbar [data-pair=replace]');
     await page.click('#pairbar [data-pair=replace-yes]');
     await page.waitForFunction(() => /'Ho!\$'/.test(window.__pocketasm.editor.value));
     assert.ok(await page.locator('#pairbar').isHidden());
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('a big executable: the page stays usable while it is disassembled, and the editor draws only the lines in view', async () => {
+    const page = await openApp(browser, server.url);
+    let src = 'org 100h\n';
+    for (let i = 0; i < 6000; i++) src += `  cmp ax, ${i}\n  jz .n${i}\n  inc bx\n.n${i}:\n`;
+    const bytes = Buffer.from(assemble(src + '  ret\n', { syntax: 'nasm' }).bytes).toString('base64');
+    await app(page, `(p) => { p.project.write('BIG.COM', Uint8Array.from(atob('${bytes}'), (c) => c.charCodeAt(0))); p.explorer.render(); p.openFile('BIG.COM'); }`);
+    await page.click('#pairbar [data-pair=create]');
+    // (a page that blocks would answer only when it's done)
+    assert.match(await page.textContent('#pairbar'), /Disassembling BIG\.COM…/);
+    assert.equal(await page.locator('#pairbar button').count(), 0);
+    assert.equal(await app(page, (p) => p.project.files.has('BIG.ASM')), false);
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'BIG.ASM', null, { timeout: 60000 });
+    assert.match(await page.textContent('#status'), /assembles to exactly BIG\.COM/);
+    const lines = await app(page, (p) => p.editor.value.split('\n').length);
+    assert.ok(lines > 20000, `${lines} lines`);
+    assert.ok(await page.locator('.ed-hl .hl').count() < 500);
+    // scrolled into the middle: the right lines, at the right place, and breakpoints and the current line work there
+    await app(page, (p) => p.editor.goto(15000));
+    await page.waitForSelector('.gl[data-line="15000"]');
+    const at = await page.evaluate(() => {
+      const ed = window.__pocketasm.editor, g = document.querySelector('.gl[data-line="15000"]'), h = ed.hl.children[14999 - ed.first], ta = ed.ta.getBoundingClientRect();
+      return { text: h.textContent, line: ed.value.split('\n')[14999], dy: [g, h].map((e) => Math.round(e.getBoundingClientRect().top - ta.top - 14999 * ed.lineHeight())) };
+    });
+    assert.equal(at.text.trimEnd(), at.line.trimEnd());
+    assert.deepEqual(at.dy, [0, 0], 'the number and the highlighted text are on the line');
+    await page.click('.gl[data-line="15000"]');
+    assert.ok(await app(page, (p) => p.editor.breakpoints.has(15000)));
+    await app(page, (p) => p.editor.setCurrent(15003));
+    assert.ok(await page.locator('.gl.bp[data-line="15000"]').count() && await page.locator('.gl.cur[data-line="15003"]').count());
+    await app(page, (p) => { p.editor.scroll.scrollTop = 0; });
+    await page.waitForSelector('.gl[data-line="1"]');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('source written while the executable is disassembled is kept', async () => {
+    const page = await openApp(browser, server.url);
+    await app(page, (p) => { p.project.write('HI.COM', Uint8Array.of(0xb4, 0x4c, 0xcd, 0x21)); p.explorer.render(); p.openFile('HI.COM'); });
+    await page.waitForSelector('#pairbar [data-pair=create]');
+    // (both in one go: the worker can't have answered yet)
+    await app(page, (p) => { document.querySelector('#pairbar [data-pair=create]').click(); p.project.write('HI.ASM', '; mine\n'); });
+    await page.waitForFunction(() => /changed while HI\.COM was disassembled/.test(document.querySelector('#status').textContent));
+    assert.equal(await app(page, (p) => p.project.readText('HI.ASM')), '; mine\n');
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });

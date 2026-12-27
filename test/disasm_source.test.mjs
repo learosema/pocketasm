@@ -49,11 +49,23 @@ count dw 7
 
   it('an instruction the assembler encodes differently becomes db with the instruction as a comment', () => {
     // 8B C3 is mov ax, bx too (the assembler writes 89 D8); EB 00 is a short jmp, E9 00 00 a near one
-    const bytes = Uint8Array.from([0x8b, 0xc3, 0xe9, 0x00, 0x00, 0xb8, 0x00, 0x4c, 0xcd, 0x21]);
+    const bytes = Uint8Array.from([0x8b, 0xc3, 0x89, 0xd8, 0xe9, 0x00, 0x00, 0xb8, 0x00, 0x4c, 0xcd, 0x21]);
     const out = roundTrip(bytes);
     assert.match(out.text, /db 0x8b, 0xc3 {2}; mov ax,bx/);
-    assert.match(out.text, /jmp {5}near loc_0105/);
+    assert.match(out.text, /jmp {5}near loc_0107/);
     assert.equal(out.asDb, 1);
+  });
+
+  it('registers encoded the other way in most of the program: a %pragma line instead of db (.COM and .EXE)', () => {
+    // mov ax,bx / xor al,al / add ecx,edx / cmp si,di as 8B, 32, 66 03, 3B; one mov ax,bx as 89
+    const code = [0x8b, 0xc3, 0x32, 0xc0, 0x66, 0x03, 0xca, 0x3b, 0xf7, 0x89, 0xd8, 0xb8, 0x00, 0x4c, 0xcd, 0x21];
+    const exe = ok(`format MZ\nentry c:s\nsegment c\ns: db ${code.join(', ')}`, { syntax: 'fasm' }).bytes;
+    for (const out of [roundTrip(Uint8Array.from(code)), exeRoundTrip(exe).out]) {
+      assert.match(out.text, /^%pragma pocketasm regs r,rm/m);
+      for (const re of [/^ +mov +ax, bx$/m, /^ +xor +al, al$/m, /^ +add +ecx, edx$/m, /^ +cmp +si, di$/m, /db 0x89, 0xd8 {2}; mov ax,bx/]) assert.match(out.text, re);
+      assert.equal(out.asDb, 1);
+    }
+    assert.doesNotMatch(roundTrip(Uint8Array.from([0x89, 0xd8, 0x31, 0xc0, 0x8b, 0xc3, 0xc3])).text, /%pragma/);
   });
 
   it('code it can’t follow stays data; bytes after the end of the program too', () => {
@@ -228,4 +240,136 @@ h2: neg ax
     assert.match(out.text, /tab_010f:\n {8}dw loc_0115, loc_0118, loc_011b/);
     assert.match(out.text, /loc_0118:\n {8}dec {5}ax/);
   });
+});
+
+describe('an .EXE: data named through DS', () => {
+  const source = (body) => {
+    const r = assemble(`format MZ\nentry main:start\nstack 100h\nsegment main\nstart:\n${body}`, { syntax: 'fasm' });
+    assert.deepEqual(r.errors, []);
+    return exeRoundTrip(r.bytes).out.text;
+  };
+  const EXIT = '\n mov ax, 4c00h\n int 21h\n';
+  const DATA = "\nsegment data1\nmsg db 'Hello$'\ncount dw 1\nsegment data2\ndb 1, 2, 3\ntwo dw 2";
+  const count = (t, re) => (t.match(re) || []).length;
+
+  it('mov ds, ax: memory operands and the DS:DX of INT 21h; a port number in DX stays a number', () => {
+    const t = source(` mov ax, data1\n mov ds, ax\n mov dx, msg\n mov ah, 9\n int 21h\n mov ax, [count]\n mov dx, 6\n out dx, al${EXIT}${DATA}`);
+    assert.match(t, /mov {5}dx, dat_(\w{4})_0000 - s_\1\n/);
+    assert.match(t, /mov {5}ax, \[dat_(\w{4})_0006 - s_\1\]/);
+    assert.match(t, /mov {5}dx, 0x6\n/);
+    assert.match(t, /dat_\w{4}_0000:\n {8}db 'Hello\$'\n\ndat_\w{4}_0006:/);
+  });
+
+  it('push / pop ds, push cs / pop ds, and the es: and cs: prefixes', () => {
+    const t = source(` mov bx, data1\n push bx\n pop ds\n inc [count]\n push cs\n pop ds\n mov cx, [own]\n mov es, bx\n mov cx, [es:count]\n mov cx, [cs:own]${EXIT}own dw 5${DATA}`);
+    assert.equal(count(t, /\[dat_\w{4}_0006 - s_/g), 1);
+    assert.equal(count(t, /\[es:dat_\w{4}_0006 - s_/g), 1);
+    assert.equal(count(t, /\[(cs:)?dat_0000_\w{4} - s_0000\]/g), 2);
+  });
+
+  it('in routines, and after a call: a routine that saves DS leaves it, one that changes it does not', () => {
+    const t = source(` mov ax, data1\n mov ds, ax\n call keeps\n mov si, [count]\n call sets\n mov di, [two]${EXIT}
+keeps: push bp\n mov bp, sp\n sub sp, 4\n push ds\n mov ax, data2\n mov ds, ax\n mov bx, [two]\n pop ds\n mov cx, [count]\n mov sp, bp\n pop bp\n ret
+sets: mov ax, data2\n mov ds, ax\n ret${DATA}`);
+    assert.match(t, /mov {5}si, \[dat_\w{4}_0006 - s_/);
+    assert.match(t, /mov {5}di, \[dat_\w{4}_0003 - s_/, 'DS as the routine set it');
+    assert.match(t, /mov {5}bx, \[dat_\w{4}_0003 - s_/);
+    assert.match(t, /mov {5}cx, \[dat_\w{4}_0006 - s_/);
+  });
+
+  it('stays a number where DS isn\u2019t known: two callers with different segments, a call it can\u2019t follow', () => {
+    const t = source(` mov ax, data1\n mov ds, ax\n call both\n mov ax, data2\n mov ds, ax\n call both\n call word [cs:ptr1]\n mov si, [two]${EXIT}both: mov cx, [3]\n ret\nptr1 dw both${DATA}`);
+    assert.match(t, /mov {5}cx, \[0x3\]/);
+    assert.match(t, /mov {5}si, \[0x3\]/);
+  });
+
+  it('claims only what the machine really has in DS and ES (random programs, compared step by step)', () => {
+    let seed = 5;
+    const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+    const pick = (a) => a[rnd(a.length)];
+    let labels = 0, claims = 0;
+    const body = (k, depth, routines) => {
+      const o = [];
+      let pushed = 0;
+      for (let i = 0; i < 8; i++) switch (rnd(8)) {
+        case 0: { const r = pick(['ax', 'bx']); o.push(`mov ${r}, ${pick(['d0', 'd1'])}`, `mov ${pick(['ds', 'es'])}, ${r}`); break; }
+        case 1: o.push(`push ${pick(['ds', 'es', 'cs', 'd1'])}`); pushed++; break;
+        case 2: if (pushed) { o.push(`pop ${pick(['ds', 'es', 'bx'])}`); pushed--; } break;
+        case 3: if (depth < 2) { const l = `l${labels++}`; o.push(`test byte [ss:0], ${1 << rnd(4)}`, `jz ${l}`, ...body(k, depth + 1, routines), `${l}:`); } break;
+        case 4: case 5: if (k + 1 < routines) { const c = k + 1 + rnd(routines - k - 1); o.push(...(c % 3 === 2 ? ['push cs', `call r${c}`] : c % 3 ? ['push ax', `call r${c}`] : [`call r${c}`])); } break;
+        case 6: o.push('inc byte [ss:0]'); break;
+        case 7: o.push(`cmp word [${pick(['', 'es:'])}v], 3`); break;
+      }
+      while (pushed--) o.push(`pop ${pick(['ds', 'es', 'cx'])}`);
+      return o;
+    };
+    for (let n = 0; n < 40; n++) {
+      const routines = 1 + rnd(5);
+      let src = ['format MZ', 'entry main:start', 'stack 400h', 'segment main', 'start:', ...body(-1, 0, routines), 'mov ax, 4c00h', 'int 21h'];
+      for (let k = 0; k < routines; k++) {
+        const frame = rnd(2);
+        src.push(`r${k}:`, ...(frame ? ['push bp', 'mov bp, sp', 'sub sp, 6'] : []), ...body(k, 0, routines), ...(frame ? ['mov sp, bp', 'pop bp'] : []), k % 3 === 2 ? 'retf' : k % 3 ? 'ret 2' : 'ret');
+      }
+      src = [...src, 'segment d0', 'db 32 dup 1', 'segment d1', 'db 16 dup 2', 'v dw 1'].join('\n');
+      const exe = assemble(src, { syntax: 'fasm' }).bytes, { out } = exeRoundTrip(exe);
+      const m = new Machine();
+      m.load(exe, 0, { exe: true });
+      const base = m.cpu.s[1] - w16(exe, 0x16);
+      for (let i = 0; i < 2000 && !m.exited; i++) {
+        const st = out.segmentsAt.get((m.cpu.s[1] - base) * 16 + m.cpu.ip);
+        for (const [k, s] of [['ds', 3], ['es', 0]]) if (typeof st?.[k] === 'number') { claims++; assert.equal((m.cpu.s[s] - base) & 0xffff, st[k], `${k} at ${m.cpu.ip.toString(16)}\n${src}`); }
+        m.stepOne();
+      }
+    }
+    assert.ok(claims > 1000, `${claims} claims`);
+  });
+});
+
+describe('an .EXE: code nothing visible leads to', () => {
+  const source = (body) => exeRoundTrip(ok(`format MZ\nentry main:start\nstack 100h\nsegment main\nstart:\n${body}`, { syntax: 'fasm' }).bytes).out;
+  const MARK = '; \\(nothing visible leads here';
+
+  it('routines called through pointers in the data, by their frame, and what follows known code', () => {
+    const { text, guessed } = source(` mov ax, d\n mov ds, ax\n call word [ptrs]\n mov ax, 4c00h\n int 21h
+tab db 'some text here', 0
+f1: push bp\n mov bp, sp\n mov ax, [bp+4]\n call f3\n pop bp\n ret 2
+f2: mov cx, 5\nagain: inc ax\n loop again\n ret
+f3: shl ax, 1\n ret
+segment d\nptrs dw f1, f2`);
+    assert.match(text, new RegExp(`loc_\\w+: +${MARK}[^\n]+\\n +push +bp\\n +mov +bp, sp`));
+    assert.match(text, new RegExp(`loc_\\w+: +${MARK}[^\n]+\\n +mov +cx, 0x5`));
+    assert.match(text, /call +loc_\w+\n +pop +bp/, 'what they call is followed');
+    assert.match(text, /db 'some text here', 0x0/);
+    assert.equal(guessed, 2);
+  });
+
+  it('a far pointer the loader fixes up', () => {
+    const { text, guessed } = source(` mov ax, 4c00h\n int 21h\ndb 'text'\nsegment code2\ndb 'more text'\nf: mov ax, 1\n add ax, bx\n retf\nsegment d\ndw f, code2`);
+    assert.match(text, /mov +ax, 0x1\n +add +ax, bx\n +retf/);
+    assert.equal(guessed, 1);
+  });
+
+  it('leaves data alone: text, zeros, tables, random bytes right after the code', () => {
+    const exit = ' mov ax, 4c00h\n int 21h\n';
+    for (const data of ["db 'Usage: PROGRAM [file] /S /H', 13, 10, '$'", 'db 200 dup 0', 'dw 1, 2, 3, 4, 5, 6, 7, 8, 100, 200, 300']) assert.equal(source(exit + data).guessed, 0, data);
+    let seed = 3, bytes = 0, code = 0;
+    const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed >>> 16 & 255; };
+    for (let i = 0; i < 60; i++) { const o = source(`${exit}db ${Array.from({ length: 200 }, rnd).join(', ')}`); bytes += 200; code += o.code - 5; }
+    assert.ok(code < bytes * 0.05, `${code} of ${bytes} random bytes taken for code`);
+  });
+
+  it('immediates in their long form are strict word, not db', () => {
+    const image = [0x3d, 5, 0, 0x81, 0xc3, 5, 0, 0x68, 7, 0, 0x25, 0xf0, 0xff, 0x69, 0xc0, 3, 0, 0xb8, 0, 0x4c, 0xcd, 0x21];
+    const exe = ok(`format MZ\nentry c:s\nsegment c\ns: db ${image.join(', ')}`, { syntax: 'fasm' }).bytes;
+    const { out } = exeRoundTrip(exe);
+    for (const re of [/cmp +ax, strict word 0x5/, /add +bx, strict word 0x5/, /push +strict word 0x7/, /and +ax, strict word 0xfff0/, /imul +ax, ax, strict word 0x3/]) assert.match(out.text, re);
+    assert.equal(out.asDb, 0);
+  });
+});
+
+it('many equal bytes in a row are one times line (.COM and .EXE), up to the next label', () => {
+  const com = roundTrip(ok('org 100h\n mov al, [buf + 100]\n ret\nbuf: times 300 db 0\n db 1, 2').bytes);
+  assert.match(com.text, /times 0x64 db 0x0\n\ndat_\w+:\n {8}times 0xc8 db 0x0\n {8}db 0x1, 0x2/);
+  const { out } = exeRoundTrip(ok('format MZ\nentry c:s\nsegment c\ns: mov ax, 4c00h\n int 21h\n db 500 dup 0FFh', { syntax: 'fasm' }).bytes);
+  assert.match(out.text, /times 0x1f4 db 0xff/);
 });

@@ -99,6 +99,7 @@ code { font-family: var(--mono); }
 .ed-body { position: relative; flex: none; min-width: calc(100% - 38px); }
 .ed-hl, .ed-ta { margin: 0; padding: 0 10px; font: var(--ed-font)/var(--lh) var(--mono); tab-size: 8; white-space: pre; letter-spacing: 0; border: 0; }
 .ed-hl { position: relative; pointer-events: none; }
+.ed-gutter, .ed-hl { box-sizing: border-box; }
 .ed-ta { position: absolute; left: 0; top: 0; min-width: 100%; background: transparent; color: transparent; caret-color: var(--caret); resize: none; overflow: hidden; outline: none; -webkit-text-fill-color: transparent; }
 .ed-ta::selection { background: var(--sel); -webkit-text-fill-color: transparent; }
 .hl { height: var(--lh); }
@@ -309,7 +310,7 @@ dialog.dlg::backdrop { background: var(--backdrop); }
 
 /* settings */
 #settings { height: fit-content; max-height: 90vh; }
-#settings h2 { margin: 0; font-size: 16px; }
+#settings h2, #about h2 { margin: 0; font-size: 16px; }
 .settings-body { overflow: auto; padding: 4px 18px 20px; }
 .settings-body h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 16px 0 8px; }
 fieldset.choice { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 8px 12px 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
@@ -489,3 +490,20 @@ dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, ca
 
 /* the speed select shows Max's live speed ("Max (18 M/s)"): one digit or two mustn't move the buttons next to it */
 #speed, #sw-speed { min-width: 10em; font-variant-numeric: tabular-nums; }
+
+/* Help → About; on phones, the last line of the settings opens it */
+dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100vw - 16px)); }
+.about-body { overflow: auto; padding: 14px 18px 18px; }
+.about-body h3 { margin: 0; font-size: 20px; }
+.about-body dl { margin: 16px 0 0; display: grid; gap: 6px; }
+.about-body dl > div { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.about-body dl > div[hidden] { display: none; }
+.about-body dt { color: var(--dim); }
+.about-body dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+.about-copy { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin: 10px 0 14px; }
+.about-links { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; }
+.set-about { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; width: 100%; margin-top: 18px; text-align: left; }
+.set-about small { color: var(--dim); overflow-wrap: anywhere; }
+@media (min-width: 900px) { .set-about { display: none; } }
+.about-links a { color: var(--accent); }
+.about-thanks { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bg3); }

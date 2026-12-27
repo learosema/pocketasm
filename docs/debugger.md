@@ -45,6 +45,7 @@ land in the BIOS. A step on `hlt` waits for the next interrupt.
 - **Editing** (while the program is paused): click a register's value to type a new one in hex (Enter applies, Esc
   cancels; segment registers in real mode, where the base follows like `mov es, ax`); click a flag to toggle it; click a
   byte in the memory view and type two hex digits, which write it and move on to the next byte (arrows move, Esc stops).
+  In the 16-colour modes and Mode X, a byte edited at `A000:xxxx` goes into all four planes.
 - **Stack:** the words at `SS:SP` and above (`>` marks the top).
 - **Memory:** 128 bytes in hex and ASCII. Type an address: `cs:100`, `ds:0`, `a000:0`, `es:di`, `1234:5678`, or a
   register like `si` (with DS). A number with 5 or more hex digits is a linear address, also beyond the first
@@ -84,12 +85,26 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   `cmp` before it gives their size) become `dw` lists of labels (`tab_0130`), and the code they point at is followed
   too. Everything else stays `db` (data, or code reached in ways it can't see). An instruction that assembles to other
   bytes than the file has (the same instruction can often be encoded in two ways) is written as `db` with the
-  instruction in a comment. In a FASM project the file is called *HELLO.nasm*, as the disassembly is NASM syntax.
+  instruction in a comment. Where most of the program's instructions between two registers use the other encoding than
+  PocketASM's (many compilers do that), the source starts with `%pragma pocketasm regs r,rm` and they stay instructions
+  (see [Assembler](assembler.md)). In a FASM project the file is called *HELLO.nasm*, as the disassembly is NASM syntax.
+- **Comments say what the code does** where that's certain. Interrupts and ports: `int 0x21  ; DOS: open a file to read:
+  "LEVEL1.DAT"`, `out dx, al  ; VGA: palette index`, `mov es, ax  ; ES = graphics memory`. PocketASM follows the values
+  of AX, BX, CX, DX, DS and ES through the program; where several paths lead to different values, or after a call, there's
+  no comment. "Usually" marks what compilers use an interrupt for by convention (the overlay manager, the floating-point
+  emulator). Above a routine: what it does itself, what the routines it calls do (up to three calls deep), and how many
+  places call it (calls through pointers aren't counted).
+- **Code nothing visible leads to** (called through pointers or tables in the data) is found in an .EXE by how it looks:
+  routines that start with `push bp` / `mov bp, sp`, what follows known code, far pointers the loader fixes up. It's
+  taken only if it decodes to sensible instructions up to a `ret` or `jmp`, and its label has a comment that says so.
 - **An .EXE** becomes a flat source that writes the whole file: the MZ header (sizes, header length, entry point and
   stack computed from labels where they match), the relocation table, the program's segments and whatever follows the
   program in the file. Segments start where the program's segment values point (`s_0012:`); `seg_0012` is that
   segment's paragraph in the program, and the words the loader fixes up are written that way (`mov ax, seg_0012`,
-  `call seg_0012:loc_0012_0040 - s_0012`). Labels are named by segment and offset (`loc_0012_0040`). A source like that
+  `call seg_0012:loc_0012_0040 - s_0012`). Labels are named by segment and offset (`loc_0012_0040`). Data gets a name
+  where the program's DS is known (`mov ax, [dat_0012_0034 - s_0012]`): PocketASM follows the segment values through
+  registers, the stack and calls, also for the `es:` and `cs:` prefixes. Where paths disagree or it can't follow one,
+  the number stays, and also for data beyond the end of the file (uninitialized variables). A source like that
   assembles to a file that starts with an MZ header, and PocketASM runs it as an `.EXE` (as DOS does with any program
   file that starts with "MZ"). Packed programs (EXEPACK, LZEXE, PKLITE) show only their unpacker as code.
 - **Builds exactly this file:** the source and the executable match; **Open HELLO.ASM** opens it.

@@ -184,6 +184,40 @@ ${WAIT}`);
     assert.deepEqual(picture(m).rgb(0, 0), ega(0x01), 'the background');
   });
 
+  it('the 200-line modes show the CGA\'s 16 colours: 6 is brown, not dark yellow', () => {
+    // the DAC took colour 6 from the EGA's entry 6 (dark yellow); brown is entry 14h, as in text mode and 10h/12h
+    const rgbi = [0, 1, 2, 3, 4, 5, 0x14, 7, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f].map(ega);
+    assert.deepEqual(rgbi[6], [42, 21, 0], 'brown: #aa5500');
+    for (const n of ['0D', '0E', '10', '12']) {
+      const { m } = run(`${mode(n)}  mov ax, 0C00h          ; pixel (i, 0) in colour i
+  xor cx, cx
+  xor dx, dx
+next: int 10h
+  inc ax
+  inc cx
+  cmp cx, 16
+  jb next
+${WAIT}`);
+      const p = picture(m);
+      assert.deepEqual(rgbi.map((_, i) => p.rgb(i, 0)), rgbi, `mode ${n}h`);
+    }
+    // CGA palette 0 without and with the intensity bit
+    for (const [bg, want] of [['00', [0, 2, 0x04, 0x14]], ['10', [0, 0x3a, 0x3c, 0x3e]]]) {
+      const { m } = run(`${mode('4')}  mov ah, 0Bh
+  mov bx, 0100h
+  int 10h
+  mov ah, 0Bh
+  mov bx, 00${bg}h
+  int 10h
+  mov ax, 0B800h
+  mov es, ax
+  mov byte [es:0], 1Bh   ; pixels 0-3: colours 0, 1, 2, 3
+${WAIT}`);
+      const p = picture(m);
+      assert.deepEqual([0, 1, 2, 3].map((x) => p.rgb(x, 0)), want.map(ega), `mode 04h, palette 0, BL=${bg}h`);
+    }
+  });
+
   it('text pages (AH=05h): the start address, 0040:0062 and the renderer\'s start', () => {
     const { m } = run(`${mode('3')}  mov ax, 0501h\n  int 10h\n${WAIT}`);
     assert.equal(m.mem[0x462], 1);

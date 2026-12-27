@@ -11,12 +11,19 @@
 //    encodes differently (`mov ax, bx` has two encodings, a long jump where a short one fits, ...) becomes `db` with the
 //    instruction in a comment; repeated until the whole file is identical. The result says whether it is (always,
 //    unless the assembler fails).
+// 5. Comments: what interrupts, ports and routines do (describe.js).
 
 import { disasm } from './disasm.js';
 import { assemble } from './asm.js';
+import { segmentsAt } from './exe-segments.js';
+import { describe, textFrom } from './describe.js';
 
 const PREFIX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf2, 0xf3]);
 const h4 = (v) => v.toString(16).padStart(4, '0');
+const SAME = 32; // this many equal bytes in a row are one `times` line
+/** INT 21h services (AH) that take a pointer in DS:DX. */
+const DS_DX = new Set([0x09, 0x0a, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1a, 0x21, 0x22, 0x23, 0x24, 0x25, 0x27, 0x28,
+  0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3f, 0x40, 0x41, 0x43, 0x4b, 0x4e, 0x56, 0x5a, 0x5b]);
 const hx = (v) => '0x' + v.toString(16);
 
 /**
@@ -35,6 +42,7 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
   const insns = new Map(); // address -> decoded instruction
   const owner = new Int32Array(bytes.length).fill(-1); // byte -> the instruction's address covering it
   const codeTargets = new Set([entry]);
+  const handlers = new Set(); // interrupt handlers the program installs
   const tables = new Map(); // address -> [entries]: jump tables
   const work = [entry];
 
@@ -66,7 +74,7 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
       else if (/^int 0x2[07]$/.test(t)) stop = true;
       else if (t === 'int 0x21') {
         if (ah === 0x4c || ah === 0x31 || ah === 0x00) stop = true;
-        if (ah === 0x25 && inFile(dx)) { codeTargets.add(dx); work.push(dx); } // an interrupt handler
+        if (ah === 0x25 && inFile(dx)) { codeTargets.add(dx); handlers.add(dx); work.push(dx); }
         ah = dx = -1;
       } else {
         if (/\b(ah|ax|eax)\b/.test(t) || /^(int|call|pop|mul|imul|div|idiv|cwd|cdq|lods|in |xchg)/.test(t)) ah = -1;
@@ -121,6 +129,7 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
 
   /* 3 + 4. each instruction on its own (at its address, labels as their values): different bytes -> db; then the whole file */
   const asDb = new Set();
+  const pragma = regsPragma([...insns].map(([a, d]) => [a, d.len]), at);
   const valueOf = new Map([...labelOf].map(([v, n]) => [n, v]));
   const cache = new Map();
   for (const [a, d] of insns) {
@@ -130,12 +139,14 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
       const used = (line.match(/\b(?:loc|dat|tab)_[0-9a-f]{4}\b/g) || []).map((n) => `${n} equ ${hx(valueOf.get(n))}`).join('\n');
-      const r = assemble(`${used}\norg ${hx(a)}\n${line}\n`, { syntax: 'nasm' });
+      const r = assemble(`${pragma}\n${used}\norg ${hx(a)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === d.len && r.bytes.every((x, k) => x === at(a + k));
       if (key !== null) cache.set(key, good);
     }
     if (!good) asDb.add(a);
   }
+  const does = describe(new Map([...insns].map(([a, d]) => [a, { text: d.text, len: d.len, to: d.target }])),
+    entry, [...handlers, ...[...tables.values()].flat()], handlers, (a, dx, stop) => textFrom((i) => (inFile(dx + i) ? at(dx + i) : undefined), stop)); // (DS is CS)
   let text = '', ok = false;
   for (let pass = 0; pass < 40; pass++) {
     const lines = [], lineAddr = []; // the source lines, and the file address of each statement line
@@ -146,13 +157,14 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
     push('; code the assembler would encode differently (the same instruction, other bytes).');
     push('');
     push(`        org ${hx(org)}`);
+    if (pragma) push(pragma + REGS_NOTE);
     push('');
     let a = org;
     while (a < end) {
-      if (labelOf.has(a)) { if (lines[lines.length - 1] !== '') push(''); push(`${labelOf.get(a)}:`); }
+      if (labelOf.has(a)) { if (lines[lines.length - 1] !== '') push(''); for (const l of above(does.routines.get(a))) push(l); push(`${labelOf.get(a)}:`); }
       const d = insns.get(a);
       if (d && !asDb.has(a)) {
-        push('        ' + sourceOf(a, d, labelOf, refs, at), a);
+        push(described(sourceOf(a, d, labelOf, refs, at), does.lines.get(a)), a);
         a += d.len;
       } else if (d) {
         push(`        db ${Array.from({ length: d.len }, (_, k) => hx(at(a + k))).join(', ')}  ; ${d.text}`, a);
@@ -163,8 +175,12 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
         a += 2 * entries.length;
       } else {
         // data up to the next label or instruction, 16 bytes a line at most; text in quotes
+        const data = (b) => b < end && !insns.has(b) && !tables.has(b) && (b === a || !labelOf.has(b));
         let b = a;
-        while (b < end && b - a < 16 && !insns.has(b) && !tables.has(b) && (b === a || !labelOf.has(b))) b++;
+        while (data(b) && at(b) === at(a)) b++;
+        if (b - a >= SAME) { push(`        times ${hx(b - a)} db ${hx(at(a))}`, a); a = b; continue; }
+        b = a;
+        while (b - a < 16 && data(b)) b++;
         push('        db ' + dbList(bytes.subarray(a - org, b - org)), a);
         a = b;
       }
@@ -192,8 +208,26 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
   }
   let code = 0;
   for (const [a, d] of insns) if (!asDb.has(a)) code += d.len;
-  return { text, ok, code, data: bytes.length - code, asDb: asDb.size };
+  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, states: does.states };
 }
+
+/**
+ * The line that makes the assembler write register-to-register instructions the way most of the program's are encoded
+ * (`mov ax, bx`: 89 D8 like nasm, or 8B C3 like most C and Pascal compilers); '' if that's nasm's way already.
+ * `code`: [address, length] of the instructions.
+ */
+function regsPragma(code, at) {
+  let load = 0;
+  for (const [a, len] of code) {
+    let k = 0;
+    while (k < len && PREFIX.has(at(a + k))) k++;
+    const op = at(a + k);
+    if (len - k !== 2 || at(a + k + 1) < 0xc0) continue;
+    if ((op >= 0x88 && op <= 0x8b) || (op < 0x40 && (op & 7) < 4)) load += op & 2 ? 1 : -1;
+  }
+  return load > 0 ? '%pragma pocketasm regs r,rm' : '';
+}
+const REGS_NOTE = '  ; mov ax, bx is 8B C3 here, not 89 D8 (other assemblers ignore this line)';
 
 /** An instruction's source: jump targets and data references as labels, the encoding's size where it's ambiguous. */
 function sourceOf(a, d, labelOf, refs, at) {
@@ -210,9 +244,22 @@ function sourceOf(a, d, labelOf, refs, at) {
   if (at(a + k) >= 0x70 && at(a + k) <= 0x7f && !/ short /.test(t)) t = t.replace(/^(j\w+) /, '$1 short ');
   const ref = refs.get(a);
   if (ref) t = t.replace(ref.lit, labelOf.get(ref.a));
+  // an immediate in its long form where the short one would do: strict word
+  const op = at(a + k), wide = Array.from({ length: k }, (_, i) => at(a + i)).includes(0x66) ? 'dword' : 'word';
+  if (op === 0x68) t = t.replace(/^(?:o32 )?push (?:d?word )?/, `push strict ${wide} `);
+  else if (op === 0x69 || op === 0x81 || (op < 0x40 && (op & 7) === 5)) t = t.replace(/,(?:d?word )?(0x[0-9a-f]+)$/, (m, v) => (Number(v) < 0x80 || Number(v) >= (wide === 'word' ? 0xff80 : 0xffffff80) ? `,strict ${wide} ${v}` : m));
   // ndisasm's `mnemonic operands` with a space after the commas
   const sp = t.indexOf(' ');
   return sp < 0 ? t : t.slice(0, sp).padEnd(7) + ' ' + t.slice(sp + 1).replace(/,/g, ', ');
+}
+
+/** An instruction's line, with what it does as a comment. */
+const described = (line, what) => (what ? `        ${line}`.padEnd(38) + '  ; ' + what : '        ' + line);
+/** A routine's description as comment lines: its sentences, as many on a line as fit. */
+function above(sentences = []) {
+  const out = [];
+  for (const t of sentences) if (out.length && out[out.length - 1].length + t.length < 110) out[out.length - 1] += '. ' + t; else out.push('; ' + t);
+  return out;
 }
 
 /** db operands: printable runs in quotes, the rest as hex. */
@@ -239,7 +286,8 @@ function dbList(b) {
  * follows it in the file. The image is split into segments where the program's segment values point (CS, SS, the words
  * the loader fixes up, far jump targets); every segment starts with a label s_XXXX, and seg_XXXX is its paragraph in
  * the image (computed from the labels). A relocated word is written as seg_XXXX. The code is followed from CS:IP (near
- * and far jumps and calls, jump tables); everything else is data. null if the header doesn't describe the file.
+ * and far jumps and calls, jump tables); everything else is data. Where DS (ES, CS) is known (exe-segments.js), the data
+ * the code uses gets labels: `mov dx, dat_0012_0034 - s_0012`. null if the header doesn't describe the file.
  */
 function disassembleExe(bytes, name) {
   const w = (o) => (bytes[o] ?? 0) | ((bytes[o + 1] ?? 0) << 8);
@@ -268,7 +316,7 @@ function disassembleExe(bytes, name) {
   const targets = new Set([cs0 * 16 + ip0]);
   const tables = new Map(); // position -> { sg, entries: [offsets] }
   const work = [[cs0, ip0]];
-  while (work.length) {
+  const follow = () => { while (work.length) {
     let [sg, ip] = work.pop();
     let ah = -1, bound = -1;
     for (;;) {
@@ -301,7 +349,9 @@ function disassembleExe(bytes, name) {
       ip = (ip + d.len) & 0xffff;
       if (stop) break;
     }
-  }
+  } };
+  follow();
+  const guessed = findMore();
   function jumpTable(sg, tp, bound) {
     if (tables.has(tp) || tp < 0 || tp >= N || owner[tp] !== -1) return;
     const max = bound >= 0 && bound < 256 ? bound + 1 : 64, entries = [];
@@ -320,6 +370,71 @@ function disassembleExe(bytes, name) {
     for (const v of entries) { targets.add(sg * 16 + v); work.push([sg, v]); }
   }
 
+  /**
+   * Code nothing visible leads to (called through pointers, tables in the data segment, ...), found by how it looks:
+   * far pointers the loader fixes up, routines that start with push bp / mov bp, sp, and what directly follows known
+   * code. Each is taken only if everything it leads to decodes to sensible instructions up to a ret or jmp. Returns
+   * the positions.
+   */
+  function findMore() {
+    const found = new Set();
+    const isText = (c) => c >= 0x20 && c < 0x7f;
+    const sound = (sg, ip0, framed) => {
+      const seen = new Map(), todo = [ip0], used = new Set();
+      let text = 0, ends = 0;
+      while (todo.length) {
+        let ip = todo.pop(), ah = -1;
+        for (;;) {
+          const p = sg * 16 + ip;
+          if (p >= N) return false;
+          if (seen.has(p) || insns.has(p)) { ends++; break; }
+          if (owner[p] !== -1 || used.has(p) || relocAt.has(p) || seen.size > 4000) return false;
+          const d = disasm((k) => at(p + k), ip), t = d.text;
+          if (d.bad || p + d.len > N || ip + d.len > 0xffff) return false;
+          for (let k = 0; k < d.len; k++) { if (owner[p + k] !== -1 || used.has(p + k)) return false; used.add(p + k); if (isText(at(p + k))) text++; }
+          seen.set(p, d);
+          // what compilers and people hardly write, but data decodes to
+          if ((at(p) === 0 && at(p + 1) === 0) || /^(hlt|into|salc|aa[adms]|da[as]|arpl|bound|lock|int3|icebp|in[sw]|outs|o32 |a32 |(?:fs|gs|ss|ds|es|cs) )/.test(t) || (/^int 0x/.test(t) && at(p + 1) > 0x7f)) return false;
+          if (/^(ret|retf|iretw?|iretd)\b/.test(t)) { if (/ 0x/.test(t) && (at(p + 1) & 1 || at(p + 2))) return false; ends++; break; }
+          if (d.target !== undefined) {
+            const tp = sg * 16 + d.target;
+            if (tp >= N || (!insns.has(tp) && !seen.has(tp) && owner[tp] !== -1)) return false;
+            if (!/^call/.test(t)) todo.push(d.target);
+          }
+          if (/^jmp/.test(t)) { ends++; break; }
+          const m = /^mov a([hx]),(0x[0-9a-f]+)$/.exec(t);
+          if (m) ah = m[1] === 'h' ? Number(m[2]) : Number(m[2]) >> 8;
+          else if (t === 'int 0x20' || (t === 'int 0x21' && (ah === 0x4c || ah === 0x31 || ah === 0))) { ends++; break; }
+          else if (/\b(ah|ax|eax)\b|^(int|call)/.test(t)) ah = -1;
+          ip += d.len;
+        }
+      }
+      return ends > 0 && (framed || (used.size >= 3 && text < used.size * 0.6));
+    };
+    const take = (sg, p, framed) => {
+      const ip = p - sg * 16;
+      if (ip < 0 || ip > 0xffff || p >= N || owner[p] !== -1 || !sound(sg, ip, framed)) return false;
+      found.add(p); targets.add(p); work.push([sg, ip]); follow();
+      return true;
+    };
+    for (const rp of relocAt) if (rp >= 2 && owner[rp] === -1 && owner[rp - 2] === -1 && word(rp - 2)) { const sg = word(rp); if (sg < paras) take(sg, sg * 16 + word(rp - 2), false); }
+    for (let more = true; more;) {
+      more = false;
+      const starts = [...segs].sort((a, b) => a - b);
+      let sg = -1, si = 0; // the code segment here: that of the code before it, or the segment that starts in between
+      for (let p = 0; p < N; p++) {
+        while (si < starts.length && starts[si] * 16 <= p) { if (starts[si] * 16 === p) sg = starts[si]; si++; }
+        if (owner[p] >= 0) { sg = insns.get(owner[p]).sg; continue; }
+        if (owner[p] !== -1 || sg < 0) continue;
+        const framed = at(p) === 0x55 && ((at(p + 1) === 0x8b && at(p + 2) === 0xec) || (at(p + 1) === 0x89 && at(p + 2) === 0xe5));
+        let after = p > 0 && owner[p - 1] !== -1; // right after code, or after the padding behind it
+        if (!after && at(p)) { let q = p - 1; while (q >= 0 && p - q < 16 && owner[q] === -1 && (at(q) === 0 || at(q) === 0x90 || at(q) === 0xcc)) q--; after = q >= 0 && owner[q] !== -1; }
+        if ((framed || after) && take(sg, p, framed)) more = true;
+      }
+    }
+    return found;
+  }
+
   /* 2. names */
   const segList = [...segs].sort((a, b) => a - b);
   const segOf = (p) => { let lo = 0, hi = segList.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (segList[mid] * 16 <= p) lo = mid; else hi = mid - 1; } return segList[lo]; };
@@ -329,6 +444,38 @@ function disassembleExe(bytes, name) {
   const nameAt = (p) => { const S = segOf(p); return `loc_${h4(S)}_${h4(p - S * 16)}`; };
   for (const p of targets) if (insns.has(p)) labelOf.set(p, nameAt(p));
   for (const tp of tables.keys()) { const S = segOf(tp); labelOf.set(tp, `tab_${h4(S)}_${h4(tp - S * 16)}`); }
+  // data the code points at, where the segment is known: position of the instruction -> { lit, S, to }
+  const tableAt = ({ d, sg }) => {
+    const mm = /^(?:jmp|call) (?:word )?\[cs:(?:bx|si|di)\+0x([0-9a-f]+)\]$/.exec(d.text), tab = mm && tables.get(sg * 16 + parseInt(mm[1], 16));
+    return tab ? tab.entries.map((v) => tab.sg * 16 + v) : null;
+  };
+  const known = segmentsAt(insns, cs0 * 16 + ip0, (p) => (relocAt.has(p) ? word(p) : null), tableAt, [...targets].filter((p) => insns.has(p)));
+  const refs = new Map();
+  const addRef = (p, S, lit) => {
+    if (typeof S !== 'number' || !segs.has(S)) return;
+    const to = S * 16 + Number(lit), { d } = insns.get(p);
+    if (to >= N || !(insns.has(to) || tables.has(to) || (owner[to] === -1 && !relocAt.has(to - 1)))) return; // (no label possible there)
+    for (let k = 0; k < d.len - 1; k++) if (relocAt.has(p + k) && word(p + k) === Number(lit)) return; // (a segment value with the same number)
+    refs.set(p, { lit, S, to });
+  };
+  for (const [p, { d, sg }] of insns) {
+    const st = known.get(p), t = d.text;
+    let mm;
+    if (d.target !== undefined || (/^(jmp|call) /.test(t) && tableAt({ d, sg }))) continue;
+    // [0x12]: always an address; [bx+0x123] only from 100h up (below, it's rather a field of what bx points at)
+    if ((mm = /\[(?:(cs|ds|es):)?(?:(?:bx|si|di)(?:\+(?:si|di))?\+(?=0x[0-9a-f]{3}))?(0x[0-9a-f]{1,4})\]/.exec(t))) addRef(p, mm[1] === 'cs' ? sg : st?.[mm[1] ?? 'ds'], mm[2]);
+    else if ((mm = /^mov (?:si|bx),(0x[0-9a-f]{3,4})$/.exec(t))) addRef(p, st?.ds, mm[1]);
+    else if ((mm = /^mov dx,(0x[0-9a-f]{1,4})$/.exec(t))) {
+      // DX is as often a port or a count: only when DOS gets it as DS:DX
+      for (let q = p + d.len, n = 0; n < 8 && insns.has(q); n++) {
+        const u = insns.get(q).d;
+        if (u.text === 'int 0x21') { if (DS_DX.has(known.get(q)?.ah) && st && known.get(q).ds === st.ds) addRef(p, st.ds, mm[1]); break; }
+        if (u.target !== undefined || /^(jmp|call|int|ret|iret|pop|xchg|mul|imul|div|idiv|cwd|cdq)|\b(e?dx|d[lh])\b/.test(u.text)) break;
+        q += u.len;
+      }
+    }
+  }
+  for (const { to } of refs.values()) if (!labelOf.has(to)) labelOf.set(to, insns.has(to) ? nameAt(to) : nameAt(to).replace('loc', 'dat'));
   const outSegs = new Set(); // segment values outside the image (seg_XXXX equ the number), known before writing
   for (const p of relocAt) if (!segs.has(word(p))) outSegs.add(word(p));
   for (const [p, { d }] of insns) if (d.far && relocAt.has(p + d.len - 2) && !segs.has(d.far[0])) outSegs.add(d.far[0]);
@@ -341,6 +488,8 @@ function disassembleExe(bytes, name) {
     const tp = d.target !== undefined ? sg * 16 + d.target : undefined;
     const lab = new Map(); if (tp !== undefined && labelOf.has(tp)) lab.set(tp, labelOf.get(tp));
     let t = sourceOf(p, { ...d, target: tp }, lab, new Map(), at);
+    const ref = refs.get(p);
+    if (ref) t = t.replace(new RegExp(`${ref.lit}(\\]|$)`), `${offIn(ref.S, ref.to)}$1`);
     const inside = [];
     for (let k = 0; k < d.len - 1; k++) if (relocAt.has(p + k)) inside.push(p + k);
     if (d.far && relocAt.has(p + d.len - 2)) {
@@ -360,11 +509,12 @@ function disassembleExe(bytes, name) {
 
   /* 3. each instruction on its own (at its address, the names as their values); then the whole file */
   const asDb = new Set();
+  const pragma = regsPragma([...insns].map(([p, ins]) => [p, ins.d.len]), at);
   const nameValue = (n) => {
     let mm;
     if ((mm = /^seg_([0-9a-f]{4})$/.exec(n))) return parseInt(mm[1], 16);
     if ((mm = /^s_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16;
-    if ((mm = /^(?:loc|tab)_([0-9a-f]{4})_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16 + parseInt(mm[2], 16);
+    if ((mm = /^(?:loc|tab|dat)_([0-9a-f]{4})_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16 + parseInt(mm[2], 16);
     return 0;
   };
   const cache = new Map();
@@ -374,13 +524,25 @@ function disassembleExe(bytes, name) {
     const key = ins.d.target !== undefined || ins.d.far ? null : line + '|' + Array.from({ length: ins.d.len }, (_, k) => at(p + k)).join(',');
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
-      const used = [...new Set(line.match(/\b(?:seg|s|loc|tab)_[0-9a-f]{4}(?:_[0-9a-f]{4})?\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
-      const r = assemble(`${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
+      const used = [...new Set(line.match(/\b(?:seg|s|loc|tab|dat)_[0-9a-f]{4}(?:_[0-9a-f]{4})?\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
+      const r = assemble(`${pragma}\n${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === ins.d.len && r.bytes.every((x, k) => x === at(p + k));
       if (key !== null) cache.set(key, good);
     }
     if (!good) asDb.add(p);
   }
+
+  const entries = [...tables.values()].flatMap(({ sg, entries: e }) => e.map((v) => sg * 16 + v));
+  const jumpedTo = new Set([...insns.values()].filter(({ d }) => d.target !== undefined).map(({ d, sg }) => sg * 16 + d.target));
+  const does = describe(new Map([...insns].map(([p, { d, sg }]) => {
+    let fixed = false;
+    for (let k = 0; k < d.len - 1; k++) if (relocAt.has(p + k)) fixed = true;
+    const to = d.target !== undefined ? sg * 16 + d.target : d.far && relocAt.has(p + d.len - 2) ? d.far[0] * 16 + d.far[1] : undefined;
+    return [p, { text: d.text, len: d.len, to, fixed }];
+  })), cs0 * 16 + ip0, entries, [...guessed].filter((p) => !jumpedTo.has(p)), (p, dx, stop) => {
+    const S = known.get(p)?.ds;
+    return typeof S === 'number' ? textFrom((i) => (S * 16 + dx + i < N ? at(S * 16 + dx + i) : undefined), stop) : null;
+  });
 
   const imgSegs = segList.filter((v) => v * 16 < N);
   let text = '', ok = false;
@@ -396,6 +558,7 @@ function disassembleExe(bytes, name) {
     push('; in the comment are code the assembler would encode differently.');
     push('');
     push('        org 0');
+    if (pragma) push(pragma + REGS_NOTE);
     push('');
     for (const v of imgSegs) push(`${segName(v)} equ (${segLabel(v)} - image) / 16`);
     for (const v of [...outSegs].sort((a, b) => a - b)) push(`${segName(v)} equ ${hx(v)}`.padEnd(44) + '; (beyond the program in the file)');
@@ -434,9 +597,9 @@ function disassembleExe(bytes, name) {
     const placed = new Set(); // segment labels written (the others start inside an instruction: an equ at the end)
     while (p < N) {
       if (segs.has(p / 16) && p % 16 === 0) { push(''); push(`${segLabel(p / 16)}:`); placed.add(p / 16); }
-      if (labelOf.has(p)) { if (lines[lines.length - 1] !== '' && !/^s_/.test(lines[lines.length - 1])) push(''); push(`${labelOf.get(p)}:`); }
+      if (labelOf.has(p)) { if (lines[lines.length - 1] !== '' && !/^s_/.test(lines[lines.length - 1])) push(''); for (const l of above(does.routines.get(p))) push(l); push(`${labelOf.get(p)}:${guessed.has(p) ? '  ; (nothing visible leads here: found by how it looks)' : ''}`); }
       const ins = insns.get(p);
-      if (ins && !asDb.has(p)) { push('        ' + lineOf(p, ins), H + p); p += ins.d.len; continue; }
+      if (ins && !asDb.has(p)) { push(described(lineOf(p, ins), does.lines.get(p)), H + p); p += ins.d.len; continue; }
       if (ins) {
         // as data: the fixed-up words stay seg_XXXX
         let q = p, first = true;
@@ -458,8 +621,12 @@ function disassembleExe(bytes, name) {
         continue;
       }
       if (relocAt.has(p) && p + 1 < N && owner[p + 1] === -1) { push(`        dw ${segRef(word(p))}`); p += 2; continue; }
+      const data = (q) => q < N && !insns.has(q) && !tables.has(q) && !relocAt.has(q) && (q === p || (!labelOf.has(q) && !(segs.has(q / 16) && q % 16 === 0)));
       let q = p;
-      while (q < N && q - p < 16 && !insns.has(q) && !tables.has(q) && !relocAt.has(q) && (q === p || (!labelOf.has(q) && !(segs.has(q / 16) && q % 16 === 0)))) q++;
+      while (data(q) && at(q) === at(p)) q++;
+      if (q - p >= SAME) { push(`        times ${hx(q - p)} db ${hx(at(p))}`); p = q; continue; }
+      q = p;
+      while (q - p < 16 && data(q)) q++;
       if (q === p) q = p + 1;
       push('        db ' + dbList(img.subarray(p, q)));
       p = q;
@@ -497,5 +664,5 @@ function disassembleExe(bytes, name) {
   }
   let code = 0;
   for (const [p, ins] of insns) if (!asDb.has(p)) code += ins.d.len;
-  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel };
+  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel, guessed: guessed.size, segmentsAt: known, states: does.states };
 }
