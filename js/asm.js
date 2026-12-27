@@ -470,6 +470,7 @@ class Assembler {
       throw e;
     }
     this.sizeMemo = new Map();
+    this.countOf = new Map(); // see count()
     let prev = new Map(), prevAnon = [];
     let pass;
     for (pass = 1; pass <= 40; pass++) {
@@ -494,6 +495,7 @@ class Assembler {
       this.relocs = [];
       this.lastGlobal = '';
       this.seq = 0;
+      this.counts = 0;
       this.curLine = 0;
       for (const ln of this.lines) this.doLine(ln);
       const same = pass > 1 && symsEqual(this.syms, prev) && this.anon.length === prevAnon.length && this.anon.every((v, i) => v === prevAnon[i]);
@@ -630,6 +632,22 @@ class Assembler {
   }
 
   value(text) { return evalExpr(text, this); }
+
+  /**
+   * How often something is repeated or how much is reserved. It may depend on what comes after it (`times end - start
+   * db 0`) as long as that settles; `times end nop` right before `end:` would grow with every pass.
+   */
+  count(text) {
+    const n = this.value(text).v;
+    if (this.repeating) return n; // (inside `times`, after the first round)
+    const key = `${this.counts++} ${text}`;
+    const c = this.countOf.get(key) ?? { n, grown: 0 };
+    this.countOf.set(key, c);
+    if (n > c.n) c.grown++;
+    c.n = n;
+    if (c.grown > 4) err(`the count '${text.trim()}' depends on what comes after it and never settles`);
+    return n;
+  }
 
   /* -------------------------------------------------------------- statements */
 
@@ -816,12 +834,12 @@ class Assembler {
       if (MNEMONICS.has(w) || DIRECTIVES.has(w) || TIMES_PREFIXES.has(w)) { split = mm.index; break; }
     }
     if (split < 0) err('times: count and instruction expected');
-    const n = this.value(text.slice(0, split)).v;
+    const n = this.count(text.slice(0, split));
     if (!Number.isInteger(n) || n < 0 || n > 0x100000) err('invalid times count');
     const inner = { ...ln, text: text.slice(split).trim() };
-    const pc0 = this.pc, outer = this.collect, bytes = [];
+    const pc0 = this.pc, outer = this.collect, repeating = this.repeating, bytes = [];
     this.collect = bytes;
-    try { for (let i = 0; i < n; i++) this.statement(inner); } finally { this.collect = outer; }
+    try { for (let i = 0; i < n; i++) { this.statement(inner); this.repeating = true; } } finally { this.collect = outer; this.repeating = repeating; }
     this.pc = pc0;
     this.emit(ln, bytes);
   }
@@ -878,7 +896,7 @@ class Assembler {
       }
       case 'rb': case 'rw': case 'rd': case 'rq': case 'rt': {
         const size = { rb: 1, rw: 2, rd: 4, rq: 8, rt: 10 }[word];
-        const n = this.value(rest).v;
+        const n = this.count(rest);
         if (n < 0 || n > 0x100000) err('invalid reservation size');
         this.emit(ln, new Array(n * size).fill(0), true);
         return true;
@@ -895,7 +913,7 @@ class Assembler {
       if (it === '?') { out.push(...new Array(size).fill(0)); continue; }
       let m;
       if ((m = dupSplit(it))) {
-        const n = this.value(m[1]).v;
+        const n = this.count(m[1]);
         let body = m[2].trim();
         if (body.startsWith('(') && body.endsWith(')')) body = body.slice(1, -1);
         const nrel = this.relocs.length;

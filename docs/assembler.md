@@ -27,7 +27,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
 | `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`) |
 | `%ifdef` `%ifndef` `%if` `%elif` `%else` `%endif` | `%ifdef com_file` … `%else` … `%endif` | — | conditional assembly (NASM); `%if` takes numbers, `%define`s and C operators (`== != < > && \|\| !`) |
-| `align` `alignb` | `align 4` | `align 4` | pad to a multiple (with `nop` = 90h) |
+| `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
 
