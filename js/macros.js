@@ -6,7 +6,7 @@
 // FASM: macro name a, b* , c=5, rest& { ... }, [a, b] with forward / reverse / common, local label, #, `name.
 // Repeated blocks work the same way: NASM's %rep, FASM's rept, irp and irps (repeat and while: asm.js, while assembling).
 
-import { NasmLines, macroHeader, outsideText, fillNasm } from './nasm.js';
+import { NasmLines, macroHeader, outsideText, fillNasm, takes } from './nasm.js';
 
 const IDENT = '[A-Za-z_.@][\\w.@$]*';
 
@@ -87,7 +87,7 @@ const nasmSyntax = (options) => {
       const n = translate.number(text, (msg) => fail(no, msg.replace(/^%if/, '%rotate'))) % args.length;
       args.push(...args.splice(0, n < 0 ? n + args.length : n));
     },
-    line(text, no) { const s = translate.line(translate.join(text), no); return s && translate.join(translate.expand(s, translate.texts)); },
+    line: (text, no) => translate.line(translate.join(text, no), no),
     end: (no) => translate.end(no),
     state: () => translate.conds.length,
     reset(n) { translate.conds.length = n; },
@@ -239,27 +239,38 @@ const fasmSyntax = (evaluate, constants = fasmConstants()) => ({
 /**
  * The source's lines -> [{ text, no }]: no macros and text constants left, in the assembler's own (FASM-like) syntax;
  * `no` is the line it comes from (for a macro: where it's used). isInstruction(name): NASM uses a macro named like an
- * instruction only with its own number of parameters. evaluate(text, no, what): the number a FASM expression gives without
- * labels. Errors are thrown with `macroLine`.
+ * instruction only with its own number of parameters, and macros of one name can take different numbers of them.
+ * evaluate(text, no, what): the number a FASM expression gives without labels. Errors are thrown with `macroLine`.
  */
 const MOST_LINES = 200000; // (a typing mistake in a %rep shouldn't freeze the page)
 export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction = () => false, evaluate = (text) => +text } = {}) {
-  const macros = new Map(), syntax = nasm ? nasmSyntax({ mz, macro: (name) => macros.get(name.toLowerCase()) }) : fasmSyntax(evaluate);
+  const macros = new Map(); // name -> its macros, the newest first (FASM: only one)
+  const syntax = nasm ? nasmSyntax({ mz, macros: (name) => macros.get(name.toLowerCase()) ?? [] }) : fasmSyntax(evaluate);
   const out = [];
   let count = 0, done = 0, loops = 0;
   const unique = (name) => `${name}__${++count}`;
   const use = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`);
 
-  /** The parameters of a use; null: not this macro but the instruction of that name. */
-  const parameters = (name, macro, text, no) => {
-    const { min, max, rest, params } = macro;
-    const args = text.trim() ? syntax.args(text) : [], given = args.length;
-    if ((given > max && !rest) || given < min) {
+  const define = (name, macro) => {
+    const key = name.toLowerCase(), others = nasm ? macros.get(key) ?? [] : [];
+    macros.set(key, [macro, ...others.filter((m) => m.min !== macro.min || m.max !== macro.max || m.rest !== macro.rest)]);
+  };
+
+  /** Which of the macros of one name a use means, and its parameters: { macro, args }; null: the instruction of that name. */
+  const choose = (name, all, text, no) => {
+    const args = text.trim() ? syntax.args(text) : [], given = args.length, macro = all.find((m) => takes(m, given));
+    if (!macro) {
       if (nasm && isInstruction(name.toLowerCase())) return null;
-      if (!max) fail(no, `macro '${name}' takes no parameters`);
-      const takes = rest || max === Infinity ? `at least ${min}` : min === max ? `${max}` : nasm ? `${min} to ${max}` : `at most ${max}`;
-      fail(no, `macro '${name}' takes ${takes} parameter${/\b1$/.test(takes) ? '' : 's'}, not ${given}`);
+      if (all.every((m) => !m.max)) fail(no, `macro '${name}' takes no parameters`);
+      const counts = [...all].sort((a, b) => a.min - b.min).map(({ min, max, rest }) => (rest || max === Infinity ? `at least ${min}` : min === max ? `${max}` : nasm ? `${min} to ${max}` : `at most ${max}`)).join(' or ');
+      fail(no, `macro '${name}' takes ${counts} parameter${/\b1$/.test(counts) ? '' : 's'}, not ${given}`);
     }
+    return { macro, args: parameters(name, macro, args, no) };
+  };
+
+  /** The parameters as the macro gets them. */
+  const parameters = (name, { max, rest, params }, args, no) => {
+    const given = args.length;
     if (rest && max && given >= max) { // (nasm: a {group} there is the whole parameter)
       const tail = args.splice(max - 1);
       return [...args.map(syntax.plain), nasm && syntax.plain(tail[0]) !== tail[0] ? syntax.plain(tail[0]) : tail.join(', ')];
@@ -279,7 +290,7 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
       if (text === null) { // a macro's definition or a repeated block
         const block = syntax.define(lines, i, unique, source);
         i = block.next;
-        if (block.macro) { macros.set(block.name.toLowerCase(), block.macro); continue; }
+        if (block.macro) { define(block.name, block.macro); continue; }
         if (block.label) out.push({ text: block.label + ':', no });
         loops++;
         for (let k = 0; k < block.count; k++) {
@@ -301,11 +312,10 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
       }
       const rotate = nasm && /^\s*%rotate\b(.*)$/i.exec(text);
       if (rotate) { if (!frame) fail(no, "'%rotate' outside of a macro"); syntax.rotate(frame, rotate[1], no); continue; }
-      const s = text, u = use.exec(s), macro = u && macros.get(u[2].toLowerCase());
-      const args = macro ? parameters(u[2], macro, u[3], no) : null;
-      if (!args) { out.push({ text: s, no }); continue; }
+      const u = use.exec(text), all = u && macros.get(u[2].toLowerCase()), chosen = all ? choose(u[2], all, u[3], no) : null;
+      if (!chosen) { out.push({ text, no }); continue; }
       if (u[1]) out.push({ text: u[1] + ':', no });
-      const body = syntax.use(macro, args, unique);
+      const body = syntax.use(chosen.macro, chosen.args, unique);
       if (run(body.lines.map(({ text: t }) => ({ text: t, no })), depth + 1, body.frame)) return true;
     }
     return false;

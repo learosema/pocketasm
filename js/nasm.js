@@ -1,9 +1,12 @@
 // nasm.js - translates NASM lines into the assembler's internal (FASM-flavoured) dialect (NasmLines; macros are expanded
 // before that, in macros.js), and whole NASM sources into FASM ones for the user (nasmToFasm).
 //
-// Supported NASM subset: bits 16, org, db/dw/dd/dq/dt, resb/resw/resd/resq/rest, times N db/dw/dd/nop, equ, %define,
-// %assign, %rep, %macro/%endmacro (positional %1.., %%local labels), align/alignb, section/global/extern/cpu (ignored),
+// Supported NASM subset: bits 16, org, db/dw/dd/dq/dt, resb/resw/resd/resq/rest, times N db/dw/dd/nop, equ, %define and
+// %xdefine (also with parameters), %assign, %rep, %macro/%endmacro (positional %1.., %%local labels), align/alignb,
+// section/global/extern/cpu (ignored),
 // %pragma pocketasm regs r,rm | rm,r (other pragmas are ignored, like nasm does), local .labels, C-like operator precedence (the expression evaluator switches precedence in NASM mode).
+
+import { splitTop } from './macros.js';
 
 const IDENT = '[A-Za-z_.@?$][\\w.@$?#~]*';
 
@@ -54,15 +57,44 @@ function parseCondition(t) {
 /** Splits at commas outside quotes. */
 const splitText = (s) => s.split(/,(?=(?:[^'"]|'[^']*'|"[^"]*")*$)/);
 
+/** Whether a macro (or a macroHeader) takes n parameters; whether there's a number that both take. */
+export const takes = ({ min, max, rest }, n) => n >= min && (n <= max || rest);
+const overlap = (a, b) => a.min <= (b.rest ? Infinity : b.max) && b.min <= (a.rest ? Infinity : a.max);
+
+// %define name(a, b) value: no space before the bracket
+const FUNCTION = new RegExp(`^\\s*%(x?)define\\s+(${IDENT})\\((.*)$`, 'i');
+const WORDS = /'(?:[^']|'')*'|"(?:[^"]|"")*"|[\w.@$?]+|[^\w.@$?'"]+|['"]/g;
+
+/** The parameters in brackets that start at text[at], or after spaces there: { args, end }; null: no bracket, args null: it isn't closed. */
+function callArgs(text, at) {
+  while (/\s/.test(text[at] ?? '')) at++;
+  if (text[at] !== '(') return null;
+  const args = [];
+  let cur = '', depth = 0, braces = 0, q = null;
+  for (let i = at + 1; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === q) q = null; } else if (c === "'" || c === '"') q = c;
+    else if (c === '{') braces++;
+    else if (c === '}') braces--;
+    else if (braces > 0) { /* {a, b} is one parameter */ } else if (c === '(') depth++;
+    else if (c === ')' && depth-- === 0) { args.push(cur); return { args: args.map((a) => a.trim().replace(/^\{([^{}]*)\}/, '$1').trim()), end: i + 1 }; }
+    else if (c === ',' && depth === 0) { args.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  return { args: null, end: text.length };
+}
+
 /** Translates lines one by one, in their order (it remembers constants and which %if branch it's in). */
 export class NasmLines {
-  /** macro(name): the macro of that name, or undefined (for %ifmacro). */
-  constructor({ mz = false, fasm = false, macro = () => undefined } = {}) {
+  /** macros(name): the macros of that name (for %ifmacro). */
+  constructor({ mz = false, fasm = false, macros = () => [] } = {}) {
     this.mz = mz;
-    this.macro = macro;
+    this.macros = macros;
     this.fasm = fasm; // for the user: only what FASM knows
     this.defines = new Map(); // %define / %assign name -> value text ('' for a flag)
     this.texts = new Map(); // the ones of %define only: they're replaced in the source (%assign makes a constant)
+    this.functions = new Map(); // %define name(a, b): name -> [{ params, body }], the newest first
+    this.no = 0; // the line it's at, for errors
     this.constants = new Map(); // name equ number (for %if)
     this.lookup = { has: (n) => this.defines.has(n) || this.constants.has(n), get: (n) => this.defines.get(n) ?? this.constants.get(n) };
     this.conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
@@ -72,13 +104,62 @@ export class NasmLines {
 
   /** The constants of `map` in `text` replaced by their values, and the ones in those; a name isn't replaced in its own value. */
   expand(text, map = this.defines, within = []) {
-    if (!map.size) return text;
-    return outsideText(text, (code) => code.replace(/[\w.@$?]+/g, (w) => (map.has(w) && !within.includes(w) ? this.expand(map.get(w), map, [...within, w]) : w)));
+    if (!map.size && !this.functions.size) return text;
+    const words = new RegExp(WORDS);
+    let out = '';
+    for (let m; (m = words.exec(text));) {
+      const [w] = m, call = !within.includes(w) && !map.has(w) && this.functions.has(w) ? this.call(w, text, words.lastIndex, within) : null;
+      if (call) { out += this.expand(call.text, map, [...within, call.key]); words.lastIndex = call.end; } else out += map.has(w) && !within.includes(w) ? this.expand(map.get(w), map, [...within, w]) : w;
+    }
+    return out;
+  }
+
+  /** name(1, 2) with its brackets at text[at]: { text: the value with the parameters put in, end, key (for `within`) }; null if it's only the name. */
+  call(name, text, at, within) {
+    const found = callArgs(text, at);
+    if (!found || (!this.active && !found.args)) return null;
+    const { args, end } = found, all = this.functions.get(name);
+    if (!args) failAt(this.no, `'${name}(' without ')'`);
+    const f = all.find(({ params }) => params.length === args.length || (!params.length && args.length === 1 && !args[0])); // (name() is none or an empty one)
+    if (!f) {
+      if (!this.active) return null;
+      const counts = all.map(({ params }) => params.length).sort((a, b) => a - b).join(' or ');
+      failAt(this.no, `'${name}' takes ${counts} parameter${counts === '1' ? '' : 's'}, not ${args.length}`);
+    }
+    const key = `${name}(${f.params.length}`; // (one with another number of parameters can be in its value)
+    if (within.includes(key)) return null;
+    const values = new Map(f.params.map((p, i) => [p, args[i]]));
+    return { text: outsideText(f.body, (code) => code.replace(/[\w.@$?]+/g, (w) => values.get(w) ?? w)), end, key };
+  }
+
+  /** For FASM, which has no %define with parameters: their values where they're used; other constants stay. */
+  calls(s) {
+    const [, head, rest] = /^(\s*%(?:(?:x?define|assign)\s+[^\s(]+(?=\s)|rep\b))?(.*)$/i.exec(s);
+    if (!this.functions.size || /^\s*%/.test(rest)) return s;
+    const text = this.expand(rest, new Map());
+    return text === rest ? s : (head ?? '') + this.join(text);
+  }
+
+  /** %define name(a, b) value: true if `t` is one. */
+  defineFunction(t, no) {
+    const m = FUNCTION.exec(t);
+    if (!m) return false;
+    const [, now, name, rest] = m, close = rest.indexOf(')'), list = rest.slice(0, close).trim();
+    if (close < 0) failAt(no, `'${name}(' without ')'`);
+    if (this.defines.has(name)) failAt(no, `'${name}' is defined both with and without parameters`);
+    const params = list ? list.split(',').map((p) => p.trim()) : [], bad = params.find((p) => p && !/^[A-Za-z_.@?$][\w.@$?]*$/.test(p));
+    if (bad) failAt(no, `'${bad}' can't be the name of a parameter`);
+    let body = rest.slice(close + 1).trim();
+    if (now) body = this.expand(body, this.defines, params);
+    this.functions.set(name, [{ params, body }, ...(this.functions.get(name) ?? []).filter((f) => f.params.length !== params.length)]);
+    return true;
   }
 
   /** a %+ b -> ab, with the constants (%assign's too) replaced first. */
-  join(text) {
+  join(text, no = this.no) {
+    this.no = no;
     if (!/%\+/.test(text) || !/%\+/.test(text.replace(/'[^']*'|"[^"]*"/g, ''))) return text;
+    if (FUNCTION.test(text)) return text; // (where it's used)
     const [, head, rest] = /^(\s*%(?:x?define|assign)\s+\S+)?(.*)$/i.exec(stripComment(text));
     if (/^\s*%define/i.test(head ?? '')) return text; // (where it's used)
     return (head ?? '') + outsideText(this.expand(rest, new Map([...this.defines].filter(([, v]) => v))), (code) => (/^\s*%\+\s*$/.test(code) ? ' ' : code.replace(/\s*%\+(?!\d)\s*/g, '')));
@@ -92,11 +173,11 @@ export class NasmLines {
     const fail = (msg) => failAt(no, msg);
     let on;
     if (kind === '') on = this.number(arg, fail) !== 0;
-    else if (kind === 'def') { if (!new RegExp(`^${IDENT}$`).test(arg)) fail(`${word} needs a name`); on = this.defines.has(arg); }
+    else if (kind === 'def') { if (!new RegExp(`^${IDENT}$`).test(arg)) fail(`${word} needs a name`); on = this.defines.has(arg) || this.functions.has(arg); }
     else if (kind === 'macro') {
-      const h = macroHeader(`%macro ${arg}`), m = h && this.macro(h.name);
+      const h = macroHeader(`%macro ${arg}`);
       if (!h) fail(`${word} needs a name`);
-      on = !!m && (!/\s/.test(arg) || (h.min <= (m.rest ? Infinity : m.max) && (h.rest ? Infinity : h.max) >= m.min));
+      on = this.macros(h.name).some((m) => !/\s/.test(arg) || overlap(h, m));
     } else {
       const text = this.expand(arg).trim();
       if (kind === 'idn' || kind === 'idni') {
@@ -161,14 +242,19 @@ export class NasmLines {
   /** A line for the assembler ('' if there's nothing to do); null: a macro's definition or a %rep starts here. */
   line(raw, no) {
     const s = stripComment(raw), t = s.trim();
+    this.no = no;
     if (this.condition(t, no) || !this.active) return '';
-    return /^%(?:macro\s+\S|rep\b)/i.test(t) ? null : this.translate(s, no);
+    if (/^%(?:macro\s+\S|rep\b)/i.test(t)) return null;
+    return /^%/.test(t) ? this.join(this.expand(this.translate(s, no), this.texts)) : this.translate(this.join(this.expand(s, this.texts)), no);
   }
 
   /** A line that isn't %if... or %macro. */
   translate(s, no) {
     let t = s.trim(), m, assigned; // (the value of %assign, with the constants as they were before it)
+    this.no = no;
+    if (this.defineFunction(t, no)) return '';
     if ((m = new RegExp(`^%(?:define|assign|xdefine)\\s+(${IDENT})(?:\\s+(.*))?$`, 'i').exec(t))) {
+      if (this.functions.has(m[1])) failAt(no, `'${m[1]}' is defined both with and without parameters`);
       let value = (m[2] ?? '').trim();
       // %assign takes the value now (`%assign i i+1`); one that needs the assembler (a label) stays as it is
       if (/^%assign/i.test(t)) try { value = String(this.number(value, (msg) => { throw new Error(msg); })); } catch { value = value === m[1] || new RegExp(`(?<![\\w.@$])${m[1].replace(/[.$?]/g, '\\$&')}(?![\\w.@$])`).test(value) ? '0' : value; }
@@ -177,7 +263,7 @@ export class NasmLines {
       this.defines.set(m[1], value);
       if (/^%x?define/i.test(t)) this.texts.set(m[1], value); else this.texts.delete(m[1]);
     }
-    if ((m = new RegExp(`^%undef\\s+(${IDENT})\\s*$`, 'i').exec(t))) { this.defines.delete(m[1]); this.texts.delete(m[1]); return ''; }
+    if ((m = new RegExp(`^%undef\\s+(${IDENT})\\s*$`, 'i').exec(t))) { for (const map of [this.defines, this.texts, this.functions]) map.delete(m[1]); return ''; }
     if (new RegExp(`^%x?define\\s+${IDENT}\\s*$`, 'i').test(t)) return ''; // a flag for %ifdef
 
     // [bits 16] / [org 100h] style directives
@@ -244,18 +330,50 @@ function toFasmCondition({ word, start, not, kind, arg }) {
 }
 
 /**
+ * FASM has one macro for a name: NASM macros of one name with different numbers of parameters get a name each (name_1,
+ * name_2_4). headers: the ones that aren't skipped, [{ ...macroHeader, i: its line }].
+ * Returns { header(i): the name for the %macro in line i or undefined, use(code, i, nasm): the line with it }.
+ */
+function macroNames(lines, headers) {
+  const all = new Map(), byLine = new Map(), taken = new Set(lines.join('\n').toLowerCase().match(/[\w.@$?#~]+/g));
+  const range = ({ min, max, rest }) => min + (rest || max === Infinity ? '_more' : max > min ? `_${max}` : '');
+  for (const h of headers) { const key = h.name.toLowerCase(); all.set(key, [{ ...h }, ...(all.get(key) ?? [])]); }
+  for (const [key, list] of all) {
+    if (new Set(list.map(range)).size === 1) { all.delete(key); continue; }
+    let end = '';
+    while (list.some((h) => taken.has(`${key}_${range(h)}${end}`))) end += '_';
+    for (const h of list) byLine.set(h.i, h.as = `${h.name}_${range(h)}${end}`);
+  }
+  const use = new RegExp(`^(\\s*(?:${IDENT}\\s*:\\s*)?)(${IDENT})(?![\\w.@$?#~])(.*)$`);
+  return {
+    header: (i) => byLine.get(i),
+    use(code, i, nasm) {
+      const m = all.size ? use.exec(code) : null, list = m && all.get(m[2].toLowerCase());
+      if (!list) return code;
+      const text = nasm.expand(m[3], nasm.texts).trim(), n = text ? splitTop(text).length : 0;
+      const h = list.find((x) => x.i < i && takes(x, n)) ?? list.find((x) => takes(x, n)); // (a macro can use a later one)
+      return h ? m[1] + h.as + m[3] : code;
+    },
+  };
+}
+
+/**
  * NASM lines -> FASM lines for the user, one for each line: macros stay macros, their parameters get the names from the
  * %macro line's comment ("%macro setdac 4 ; index, r, g, b") or _p1, _p2, ...; %if lines, what they skip and %pragma
  * lines become comments. %if in a macro or in %rep can change with every use: it becomes FASM's `if`, and %rep `repeat`.
  */
-function toFasmLines(lines) {
-  const out = [], nasm = new NasmLines({ fasm: true });
+function toFasmLines(lines, known = null) {
+  const out = [], headers = [], nasm = new NasmLines({ fasm: true }), names = macroNames(lines, known ?? []);
   const groups = (s) => (/^\s*%|%\{/.test(s) ? s : outsideText(s, (code) => code.replace(/\{/g, '<').replace(/\}/g, '>'))); // {a, b}
   let params = null, loops = 0; // inside a macro: its parameters' names; inside %rep at the top: how deep
   lines.forEach((raw, idx) => {
-    const s = stripComment(raw), t = s.trim();
+    let s = stripComment(raw), t = s.trim();
     const asComment = () => out.push(t ? '; ' + t : ''); // (nasmToFasm adds the line's own comment)
     if (!params && !loops && (nasm.condition(t, idx + 1) || !nasm.active)) { asComment(); return; }
+    if (!params && !loops && nasm.defineFunction(t, idx + 1)) { asComment(); return; }
+    nasm.no = idx + 1;
+    s = names.use(nasm.calls(s), idx, nasm);
+    t = s.trim();
     const loop = /^%(rep|endrep|exitrep)\b\s*(.*)$/i.exec(t)?.slice(1);
     if (loop && !params) {
       if (/^rep$/i.test(loop[0]) && loops++ === 0) nasm.repeat(lines, idx); // (what it does to the constants, for the lines after it)
@@ -282,6 +400,7 @@ function toFasmLines(lines) {
     }
     const head = macroHeader(t);
     if (!head) { out.push(groups(nasm.translate(s, idx + 1))); return; }
+    headers.push({ ...head, i: idx });
     // what's in the body: %%locals, the highest %1 ... %9, other words
     const locals = new Set(), words = new Set();
     let used = 0, j = idx + 1;
@@ -296,14 +415,14 @@ function toFasmLines(lines) {
     const n = head.any ? Math.max(head.min, used) : head.max;
     params = Array.from({ length: n }, (_, i) => '_p' + (i + 1));
     // names from the comment, if it lists exactly n plain names that don't occur in the body otherwise
-    const names = raw.slice(s.length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
-    if (names.length === n && names.every((x) => /^[A-Za-z_][\w]*$/.test(x) && !words.has(x.toLowerCase())) && new Set(names.map((x) => x.toLowerCase())).size === n) params = names;
+    const given = raw.slice(s.length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
+    if (given.length === n && given.every((x) => /^[A-Za-z_][\w]*$/.test(x) && !words.has(x.toLowerCase())) && new Set(given.map((x) => x.toLowerCase())).size === n) params = given;
     const declared = params.map((p, i) => p + (i >= head.min && head.defaults[i - head.min] ? '=' + head.defaults[i - head.min] : '') + (head.rest && !head.any && i === n - 1 ? '&' : ''));
     if (head.any || (head.rest && !n)) declared.push('_more&'); // (accepted, whatever it is)
-    out.push(`macro ${head.name} ${declared.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
+    out.push(`macro ${names.header(idx) ?? head.name} ${declared.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
   });
   nasm.end(lines.length);
-  return out;
+  return known || new Set(headers.map((h) => h.name.toLowerCase())).size === headers.length ? out : toFasmLines(lines, headers); // (again, with names)
 }
 
 /**

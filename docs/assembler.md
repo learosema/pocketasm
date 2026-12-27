@@ -25,7 +25,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` `restore` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back |
-| `%define` `%xdefine` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; `%xdefine` takes the constants in its value as they are now; both can be set again, `%undef name` removes one) |
+| `%define` `%xdefine` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; `%xdefine` takes the constants in its value as they are now; both can be set again, `%undef name` removes one); also [with parameters](#macros): `%define arg(n) [bp+2+2*n]` |
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
 | `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
@@ -223,6 +223,8 @@ named like an instruction is only used with its own number, so `push ax` stays a
         pushall ax, bx, si
 ```
 
+- Macros of one name can take different numbers of parameters; each use takes the one that fits. If two fit, the later
+  one counts.
 - Joining names: `lab%1`, `%{1}_end`; `%+` joins what's on both sides, constants included (`lab %+ i`)
 - `{a, b}` is one parameter with a comma in it
 
@@ -252,6 +254,22 @@ macro pushall [reg] {
 
 - Joining names: `lab#a`; `` `a`` makes a text of a name
 - `<a, b>` is one parameter with a comma in it
+
+**`%define` with parameters** (NASM) works inside a line:
+
+```nasm
+%define arg(n)  [bp+2+2*(n)]
+        mov     ax, arg(1)      ; mov ax, [bp+2+2*(1)]
+```
+
+- There's no space between the name and the bracket. Without brackets, the name stays as it is.
+- The parameters go in as text: with `%define twice(x) x*2`, `twice(1+2)` is `1+2*2`, so write `(x)*2`.
+- One name can have several with different numbers of parameters. `{a, b}` keeps commas together here too.
+- A name isn't replaced inside its own value, so `twice(twice(1))` is an error (nasm says so too).
+- `%xdefine` takes the constants in the value as they are at that line.
+
+FASM has neither: when NASM source is converted, macros of one name get a name each (`put_1`, `put_2`), and the value of
+a `%define` with parameters is written out where it's used.
 
 When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
