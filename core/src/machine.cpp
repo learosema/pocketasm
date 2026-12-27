@@ -994,6 +994,16 @@ void Machine::jitDrop(uint32_t cs, uint32_t ip, int32_t fn) {
   if (e.key == ((cs << 16) | ip) && e.fn == fn) e = JitEntry{0xffffffffu, 0, 0, 0};
 }
 
+/**
+ * The debugger edits a byte. Where the CPU reaches the VGA's planes at A0000h (16 colours, Mode X), all four planes get
+ * it and the VGA's registers and latches stay; the plain memory under them too, which the memory view shows.
+ */
+void Machine::poke(uint32_t a, uint8_t v) {
+  cpu.mem[a] = v;
+  if (cpu.vgaPlanar && cpu.vgaLo == VGA_BASE && a - cpu.vgaLo < cpu.vgaLen) vga.poke(a - cpu.vgaLo, v);
+  jitWritten(a, 1);
+}
+
 void Machine::jitWritten(uint32_t a, uint32_t n) {
   if (!cpu.codeLive || a >= 0x100000) return;
   if (n > 0x100000 - a) n = 0x100000 - a;

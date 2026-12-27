@@ -99,10 +99,11 @@ EXPORT(pa_peek_buf) uint8_t *pa_peek_buf() { return peekBuf; }
 EXPORT(pa_poke) int pa_poke(uint32_t lin, uint32_t v) {
   const int64_t p = M.cpu.peekLin(lin);
   if (p < 0) return 0;
-  M.cpu.mem[p] = uint8_t(v);
-  M.jitWritten(uint32_t(p), 1);
+  M.poke(uint32_t(p), uint8_t(v));
   return 1;
 }
+/** The same at an address in the first megabyte, not through paging. */
+EXPORT(pa_poke_phys) void pa_poke_phys(uint32_t a, uint32_t v) { M.poke(a & 0xfffff, uint8_t(v)); }
 /** The debugger edits a segment register (real mode: the base follows, like mov sreg). */
 EXPORT(pa_set_seg) void pa_set_seg(int seg, uint32_t v) { if (!M.cpu.pe()) M.cpu.loadSeg(seg, v & 0xffff); }
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }

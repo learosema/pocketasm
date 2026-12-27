@@ -445,3 +445,49 @@ shape dw 0`);
     assert.equal(m2.cursorShape, 0x000f);
   });
 });
+
+describe('the debugger edits planar video memory', () => {
+  // the edit went to the plain memory under A0000h only: the planes, and so the picture, didn't change
+  const REGS = [['seq', 5], ['gc', 9], ['crtc', 25], ['attr', 21]];
+  const regs = (m) => REGS.map(([g, n]) => Array.from({ length: n }, (_, i) => m.vgaReg(g, i)));
+  const setMode = (n) => `org 100h\n  mov ax, ${n}h\n  int 10h\n`;
+  // a VGA state that would change what a CPU write does: map mask plane 1, write mode 2, bit mask 0Fh
+  const STATE = `  mov dx, 3C4h
+  mov ax, 0202h
+  out dx, ax
+  mov dx, 3CEh
+  mov ax, 0205h
+  out dx, ax
+  mov ax, 0F08h
+  out dx, ax
+`;
+  for (const [name, setup, at] of [
+    ['mode 0Dh', setMode('0D'), (f) => Array.from({ length: 8 }, (_, x) => pixel(f, 16 + x, 1))],
+    ['mode 12h', setMode('12'), (f) => Array.from({ length: 8 }, (_, x) => pixel(f, 336 + x, 0))],
+    ['mode X', MODEX, (f) => Array.from({ length: 4 }, (_, x) => pixel(f, 168 + x, 0))]]) {
+    for (const linear of [false, true]) {
+      it(`${name}: all four planes get the byte${linear ? ' (a linear address)' : ''}, the VGA's registers stay`, () => {
+        const { m } = run(setup + STATE + WAIT);
+        const before = regs(m);
+        m.edit({ poke: { lin: 0xa002a, bytes: [0xa5], linear } });
+        assert.deepEqual([0, 1, 2, 3].map((p) => m.vgaPlane(p)[42]), [0xa5, 0xa5, 0xa5, 0xa5], 'the planes');
+        assert.equal(m.mem[0xa002a], 0xa5, 'the memory view shows it');
+        assert.deepEqual(at(m.renderFrame(true)), name === 'mode X' ? [0xa5, 0xa5, 0xa5, 0xa5] : [15, 0, 15, 0, 0, 15, 0, 15], 'the picture');
+        assert.deepEqual(regs(m), before);
+      });
+    }
+  }
+
+  it('leaves the planes alone outside the window and in mode 13h (plain memory)', () => {
+    const { m } = run(MODEX + WAIT);
+    const before = [0, 1, 2, 3].map((p) => m.vgaPlane(p)[42]);
+    m.edit({ poke: { lin: 0x9002a, bytes: [0xa5] } });
+    assert.equal(m.mem[0x9002a], 0xa5);
+    assert.deepEqual([0, 1, 2, 3].map((p) => m.vgaPlane(p)[42]), before);
+    const { m: m13 } = run(setMode('13') + WAIT);
+    const planes = [0, 1, 2, 3].map((p) => m13.vgaPlane(p)[42]);
+    m13.edit({ poke: { lin: 0xa002a, bytes: [0xa5] } });
+    assert.equal(pixel(m13.renderFrame(true), 42, 0), 0xa5);
+    assert.deepEqual([0, 1, 2, 3].map((p) => m13.vgaPlane(p)[42]), planes);
+  });
+});
