@@ -90,7 +90,10 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   stack computed from labels where they match), the relocation table, the program's segments and whatever follows the
   program in the file. Segments start where the program's segment values point (`s_0012:`); `seg_0012` is that
   segment's paragraph in the program, and the words the loader fixes up are written that way (`mov ax, seg_0012`,
-  `call seg_0012:loc_0012_0040 - s_0012`). Labels are named by segment and offset (`loc_0012_0040`). A source like that
+  `call seg_0012:loc_0012_0040 - s_0012`). Labels are named by segment and offset (`loc_0012_0040`). Data gets a name
+  where the program's DS is known (`mov ax, [dat_0012_0034 - s_0012]`): PocketASM follows the segment values through
+  registers, the stack and calls, also for the `es:` and `cs:` prefixes. Where paths disagree or it can't follow one,
+  the number stays, and also for data beyond the end of the file (uninitialized variables). A source like that
   assembles to a file that starts with an MZ header, and PocketASM runs it as an `.EXE` (as DOS does with any program
   file that starts with "MZ"). Packed programs (EXEPACK, LZEXE, PKLITE) show only their unpacker as code.
 - **Builds exactly this file:** the source and the executable match; **Open HELLO.ASM** opens it.

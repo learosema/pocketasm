@@ -14,9 +14,13 @@
 
 import { disasm } from './disasm.js';
 import { assemble } from './asm.js';
+import { segmentsAt } from './exe-segments.js';
 
 const PREFIX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf2, 0xf3]);
 const h4 = (v) => v.toString(16).padStart(4, '0');
+/** INT 21h services (AH) that take a pointer in DS:DX. */
+const DS_DX = new Set([0x09, 0x0a, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1a, 0x21, 0x22, 0x23, 0x24, 0x25, 0x27, 0x28,
+  0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3f, 0x40, 0x41, 0x43, 0x4b, 0x4e, 0x56, 0x5a, 0x5b]);
 const hx = (v) => '0x' + v.toString(16);
 
 /**
@@ -239,7 +243,8 @@ function dbList(b) {
  * follows it in the file. The image is split into segments where the program's segment values point (CS, SS, the words
  * the loader fixes up, far jump targets); every segment starts with a label s_XXXX, and seg_XXXX is its paragraph in
  * the image (computed from the labels). A relocated word is written as seg_XXXX. The code is followed from CS:IP (near
- * and far jumps and calls, jump tables); everything else is data. null if the header doesn't describe the file.
+ * and far jumps and calls, jump tables); everything else is data. Where DS (ES, CS) is known (exe-segments.js), the data
+ * the code uses gets labels: `mov dx, dat_0012_0034 - s_0012`. null if the header doesn't describe the file.
  */
 function disassembleExe(bytes, name) {
   const w = (o) => (bytes[o] ?? 0) | ((bytes[o + 1] ?? 0) << 8);
@@ -329,6 +334,38 @@ function disassembleExe(bytes, name) {
   const nameAt = (p) => { const S = segOf(p); return `loc_${h4(S)}_${h4(p - S * 16)}`; };
   for (const p of targets) if (insns.has(p)) labelOf.set(p, nameAt(p));
   for (const tp of tables.keys()) { const S = segOf(tp); labelOf.set(tp, `tab_${h4(S)}_${h4(tp - S * 16)}`); }
+  // data the code points at, where the segment is known: position of the instruction -> { lit, S, to }
+  const tableAt = ({ d, sg }) => {
+    const mm = /^(?:jmp|call) (?:word )?\[cs:(?:bx|si|di)\+0x([0-9a-f]+)\]$/.exec(d.text), tab = mm && tables.get(sg * 16 + parseInt(mm[1], 16));
+    return tab ? tab.entries.map((v) => tab.sg * 16 + v) : null;
+  };
+  const known = segmentsAt(insns, cs0 * 16 + ip0, (p) => (relocAt.has(p) ? word(p) : null), tableAt);
+  const refs = new Map();
+  const addRef = (p, S, lit) => {
+    if (typeof S !== 'number' || !segs.has(S)) return;
+    const to = S * 16 + Number(lit), { d } = insns.get(p);
+    if (to >= N || !(insns.has(to) || tables.has(to) || (owner[to] === -1 && !relocAt.has(to - 1)))) return; // (no label possible there)
+    for (let k = 0; k < d.len - 1; k++) if (relocAt.has(p + k) && word(p + k) === Number(lit)) return; // (a segment value with the same number)
+    refs.set(p, { lit, S, to });
+  };
+  for (const [p, { d, sg }] of insns) {
+    const st = known.get(p), t = d.text;
+    let mm;
+    if (d.target !== undefined || (/^(jmp|call) /.test(t) && tableAt({ d, sg }))) continue;
+    // [0x12]: always an address; [bx+0x123] only from 100h up (below, it's rather a field of what bx points at)
+    if ((mm = /\[(?:(cs|ds|es):)?(?:(?:bx|si|di)(?:\+(?:si|di))?\+(?=0x[0-9a-f]{3}))?(0x[0-9a-f]{1,4})\]/.exec(t))) addRef(p, mm[1] === 'cs' ? sg : st?.[mm[1] ?? 'ds'], mm[2]);
+    else if ((mm = /^mov (?:si|bx),(0x[0-9a-f]{3,4})$/.exec(t))) addRef(p, st?.ds, mm[1]);
+    else if ((mm = /^mov dx,(0x[0-9a-f]{1,4})$/.exec(t))) {
+      // DX is as often a port or a count: only when DOS gets it as DS:DX
+      for (let q = p + d.len, n = 0; n < 8 && insns.has(q); n++) {
+        const u = insns.get(q).d;
+        if (u.text === 'int 0x21') { if (DS_DX.has(known.get(q)?.ah) && st && known.get(q).ds === st.ds) addRef(p, st.ds, mm[1]); break; }
+        if (u.target !== undefined || /^(jmp|call|int|ret|iret|pop|xchg|mul|imul|div|idiv|cwd|cdq)|\b(e?dx|d[lh])\b/.test(u.text)) break;
+        q += u.len;
+      }
+    }
+  }
+  for (const { to } of refs.values()) if (!labelOf.has(to)) labelOf.set(to, insns.has(to) ? nameAt(to) : nameAt(to).replace('loc', 'dat'));
   const outSegs = new Set(); // segment values outside the image (seg_XXXX equ the number), known before writing
   for (const p of relocAt) if (!segs.has(word(p))) outSegs.add(word(p));
   for (const [p, { d }] of insns) if (d.far && relocAt.has(p + d.len - 2) && !segs.has(d.far[0])) outSegs.add(d.far[0]);
@@ -341,6 +378,8 @@ function disassembleExe(bytes, name) {
     const tp = d.target !== undefined ? sg * 16 + d.target : undefined;
     const lab = new Map(); if (tp !== undefined && labelOf.has(tp)) lab.set(tp, labelOf.get(tp));
     let t = sourceOf(p, { ...d, target: tp }, lab, new Map(), at);
+    const ref = refs.get(p);
+    if (ref) t = t.replace(new RegExp(`${ref.lit}(\\]|$)`), `${offIn(ref.S, ref.to)}$1`);
     const inside = [];
     for (let k = 0; k < d.len - 1; k++) if (relocAt.has(p + k)) inside.push(p + k);
     if (d.far && relocAt.has(p + d.len - 2)) {
@@ -364,7 +403,7 @@ function disassembleExe(bytes, name) {
     let mm;
     if ((mm = /^seg_([0-9a-f]{4})$/.exec(n))) return parseInt(mm[1], 16);
     if ((mm = /^s_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16;
-    if ((mm = /^(?:loc|tab)_([0-9a-f]{4})_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16 + parseInt(mm[2], 16);
+    if ((mm = /^(?:loc|tab|dat)_([0-9a-f]{4})_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16 + parseInt(mm[2], 16);
     return 0;
   };
   const cache = new Map();
@@ -374,7 +413,7 @@ function disassembleExe(bytes, name) {
     const key = ins.d.target !== undefined || ins.d.far ? null : line + '|' + Array.from({ length: ins.d.len }, (_, k) => at(p + k)).join(',');
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
-      const used = [...new Set(line.match(/\b(?:seg|s|loc|tab)_[0-9a-f]{4}(?:_[0-9a-f]{4})?\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
+      const used = [...new Set(line.match(/\b(?:seg|s|loc|tab|dat)_[0-9a-f]{4}(?:_[0-9a-f]{4})?\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
       const r = assemble(`${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === ins.d.len && r.bytes.every((x, k) => x === at(p + k));
       if (key !== null) cache.set(key, good);
@@ -497,5 +536,5 @@ function disassembleExe(bytes, name) {
   }
   let code = 0;
   for (const [p, ins] of insns) if (!asDb.has(p)) code += ins.d.len;
-  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel };
+  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel, segmentsAt: known };
 }

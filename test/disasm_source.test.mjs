@@ -229,3 +229,86 @@ h2: neg ax
     assert.match(out.text, /loc_0118:\n {8}dec {5}ax/);
   });
 });
+
+describe('an .EXE: data named through DS', () => {
+  const source = (body) => {
+    const r = assemble(`format MZ\nentry main:start\nstack 100h\nsegment main\nstart:\n${body}`, { syntax: 'fasm' });
+    assert.deepEqual(r.errors, []);
+    return exeRoundTrip(r.bytes).out.text;
+  };
+  const EXIT = '\n mov ax, 4c00h\n int 21h\n';
+  const DATA = "\nsegment data1\nmsg db 'Hello$'\ncount dw 1\nsegment data2\ndb 1, 2, 3\ntwo dw 2";
+  const count = (t, re) => (t.match(re) || []).length;
+
+  it('mov ds, ax: memory operands and the DS:DX of INT 21h; a port number in DX stays a number', () => {
+    const t = source(` mov ax, data1\n mov ds, ax\n mov dx, msg\n mov ah, 9\n int 21h\n mov ax, [count]\n mov dx, 6\n out dx, al${EXIT}${DATA}`);
+    assert.match(t, /mov {5}dx, dat_(\w{4})_0000 - s_\1\n/);
+    assert.match(t, /mov {5}ax, \[dat_(\w{4})_0006 - s_\1\]/);
+    assert.match(t, /mov {5}dx, 0x6\n/);
+    assert.match(t, /dat_\w{4}_0000:\n {8}db 'Hello\$'\n\ndat_\w{4}_0006:/);
+  });
+
+  it('push / pop ds, push cs / pop ds, and the es: and cs: prefixes', () => {
+    const t = source(` mov bx, data1\n push bx\n pop ds\n inc [count]\n push cs\n pop ds\n mov cx, [own]\n mov es, bx\n mov cx, [es:count]\n mov cx, [cs:own]${EXIT}own dw 5${DATA}`);
+    assert.equal(count(t, /\[dat_\w{4}_0006 - s_/g), 1);
+    assert.equal(count(t, /\[es:dat_\w{4}_0006 - s_/g), 1);
+    assert.equal(count(t, /\[(cs:)?dat_0000_\w{4} - s_0000\]/g), 2);
+  });
+
+  it('in routines, and after a call: a routine that saves DS leaves it, one that changes it does not', () => {
+    const t = source(` mov ax, data1\n mov ds, ax\n call keeps\n mov si, [count]\n call sets\n mov di, [two]${EXIT}
+keeps: push bp\n mov bp, sp\n sub sp, 4\n push ds\n mov ax, data2\n mov ds, ax\n mov bx, [two]\n pop ds\n mov cx, [count]\n mov sp, bp\n pop bp\n ret
+sets: mov ax, data2\n mov ds, ax\n ret${DATA}`);
+    assert.match(t, /mov {5}si, \[dat_\w{4}_0006 - s_/);
+    assert.match(t, /mov {5}di, \[dat_\w{4}_0003 - s_/, 'DS as the routine set it');
+    assert.match(t, /mov {5}bx, \[dat_\w{4}_0003 - s_/);
+    assert.match(t, /mov {5}cx, \[dat_\w{4}_0006 - s_/);
+  });
+
+  it('stays a number where DS isn\u2019t known: two callers with different segments, a call it can\u2019t follow', () => {
+    const t = source(` mov ax, data1\n mov ds, ax\n call both\n mov ax, data2\n mov ds, ax\n call both\n call word [cs:ptr1]\n mov si, [two]${EXIT}both: mov cx, [3]\n ret\nptr1 dw both${DATA}`);
+    assert.match(t, /mov {5}cx, \[0x3\]/);
+    assert.match(t, /mov {5}si, \[0x3\]/);
+  });
+
+  it('claims only what the machine really has in DS and ES (random programs, compared step by step)', () => {
+    let seed = 5;
+    const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+    const pick = (a) => a[rnd(a.length)];
+    let labels = 0, claims = 0;
+    const body = (k, depth, routines) => {
+      const o = [];
+      let pushed = 0;
+      for (let i = 0; i < 8; i++) switch (rnd(8)) {
+        case 0: { const r = pick(['ax', 'bx']); o.push(`mov ${r}, ${pick(['d0', 'd1'])}`, `mov ${pick(['ds', 'es'])}, ${r}`); break; }
+        case 1: o.push(`push ${pick(['ds', 'es', 'cs', 'd1'])}`); pushed++; break;
+        case 2: if (pushed) { o.push(`pop ${pick(['ds', 'es', 'bx'])}`); pushed--; } break;
+        case 3: if (depth < 2) { const l = `l${labels++}`; o.push(`test byte [ss:0], ${1 << rnd(4)}`, `jz ${l}`, ...body(k, depth + 1, routines), `${l}:`); } break;
+        case 4: case 5: if (k + 1 < routines) { const c = k + 1 + rnd(routines - k - 1); o.push(...(c % 3 === 2 ? ['push cs', `call r${c}`] : c % 3 ? ['push ax', `call r${c}`] : [`call r${c}`])); } break;
+        case 6: o.push('inc byte [ss:0]'); break;
+        case 7: o.push(`cmp word [${pick(['', 'es:'])}v], 3`); break;
+      }
+      while (pushed--) o.push(`pop ${pick(['ds', 'es', 'cx'])}`);
+      return o;
+    };
+    for (let n = 0; n < 40; n++) {
+      const routines = 1 + rnd(5);
+      let src = ['format MZ', 'entry main:start', 'stack 400h', 'segment main', 'start:', ...body(-1, 0, routines), 'mov ax, 4c00h', 'int 21h'];
+      for (let k = 0; k < routines; k++) {
+        const frame = rnd(2);
+        src.push(`r${k}:`, ...(frame ? ['push bp', 'mov bp, sp', 'sub sp, 6'] : []), ...body(k, 0, routines), ...(frame ? ['mov sp, bp', 'pop bp'] : []), k % 3 === 2 ? 'retf' : k % 3 ? 'ret 2' : 'ret');
+      }
+      src = [...src, 'segment d0', 'db 32 dup 1', 'segment d1', 'db 16 dup 2', 'v dw 1'].join('\n');
+      const exe = assemble(src, { syntax: 'fasm' }).bytes, { out } = exeRoundTrip(exe);
+      const m = new Machine();
+      m.load(exe, 0, { exe: true });
+      const base = m.cpu.s[1] - w16(exe, 0x16);
+      for (let i = 0; i < 2000 && !m.exited; i++) {
+        const st = out.segmentsAt.get((m.cpu.s[1] - base) * 16 + m.cpu.ip);
+        for (const [k, s] of [['ds', 3], ['es', 0]]) if (typeof st?.[k] === 'number') { claims++; assert.equal((m.cpu.s[s] - base) & 0xffff, st[k], `${k} at ${m.cpu.ip.toString(16)}\n${src}`); }
+        m.stepOne();
+      }
+    }
+    assert.ok(claims > 1000, `${claims} claims`);
+  });
+});
