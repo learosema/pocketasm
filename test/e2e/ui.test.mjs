@@ -1032,13 +1032,14 @@ idtr:   dw idt_end - idt - 1
     await page.waitForFunction(() => window.__pocketasm.activePath === 'HELLO.ASM');
     assert.match(await page.textContent('#status'), /assembles to exactly HELLO\.COM/);
     assert.match(await app(page, (p) => p.editor.value), /mov {5}dx, dat_\w+/);
+    assert.match(await app(page, (p) => p.editor.value), /int {5}0x21 +; DOS: write a text: "Hi!"/);
     assert.ok(await page.locator('#pairbar').isHidden(), 'no bar above a matching source');
     // back to the executable: it matches
     await app(page, (p) => p.openFile('HELLO.COM'));
     await page.waitForFunction(() => /builds exactly this file/.test(document.getElementById('pairbar').textContent));
     // change the source: the bar above it says it differs, and lists the differences
     await app(page, (p) => p.openFile('HELLO.ASM'));
-    await setSource(page, (await app(page, (p) => p.editor.value)).replace('Hi!', 'Ho!'));
+    await setSource(page, (await app(page, (p) => p.editor.value)).replaceAll('Hi!', 'Ho!'));
     await page.waitForFunction(() => /doesn’t build HELLO\.COM: 1 byte differs/.test(document.getElementById('pairbar').textContent));
     await page.click('#pairbar [data-pair=diffs]');
     assert.equal(await page.locator('#pairbar .pairdiffs tbody tr').count(), 1);
@@ -1048,7 +1049,7 @@ idtr:   dw idt_end - idt - 1
     await page.waitForFunction(() => document.getElementById('pairbar').hidden);
     assert.equal(await app(page, (p) => p.project.read('HELLO.COM')[9]), 0x6f, 'HELLO.COM rebuilt');
     // disassemble again: asks first, then replaces the source
-    await setSource(page, (await app(page, (p) => p.editor.value)).replace('Ho!', 'Hu!'));
+    await setSource(page, (await app(page, (p) => p.editor.value)).replaceAll('Ho!', 'Hu!'));
     await page.waitForSelector('#pairbar:not([hidden])');
     await page.click('#pairbar [data-pair=replace]');
     await page.click('#pairbar [data-pair=replace-yes]');
