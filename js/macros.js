@@ -3,7 +3,7 @@
 // A macro's body is kept as it's written. Each use puts the parameters and new names for the local labels in, and the
 // result goes through the same steps as any other line: so a macro can use and define macros and constants.
 // NASM: %macro name 2 ... %endmacro, %1, %{1}, %0, %rotate, %%label, %+. Its lines are translated (nasm.js) after that.
-// FASM: macro name a, b* , c=5, rest& { ... }, [a, b] with forward / reverse / common, local label, #, `name.
+// FASM: macro name a, b* , c=5, rest& { ... }, [a, b] with forward / reverse / common, local label, #, `name; struc.
 // Repeated blocks work the same way: NASM's %rep, FASM's rept, irp and irps (repeat and while: asm.js, while assembling).
 
 import { NasmLines, macroHeader, outsideText, fillNasm, takes } from './nasm.js';
@@ -94,7 +94,7 @@ const nasmSyntax = (options) => {
   };
 };
 
-const FASM_BLOCK = new RegExp(`^\\s*(?:(?:(${IDENT})\\s*:\\s*)?(rept|irps?)\\b(?!\\s*:)|macro\\s+(${IDENT}))\\s*`, 'i');
+const FASM_BLOCK = new RegExp(`^\\s*(?:(?:(${IDENT})\\s*:\\s*)?(rept|irps?)\\b(?!\\s*:)|(macro|struc)\\s+(${IDENT}))\\s*`, 'i');
 const hideQuoted = (s) => s.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, (q) => '_'.repeat(q.length));
 /** Splits at commas, but not inside < > (plainGroup takes those off). */
 const splitGroups = (s) => {
@@ -139,14 +139,14 @@ function fasmBlock(lines, i, what) {
 }
 
 const FASM_WORD = new RegExp(`'(?:[^']|'')*'|"(?:[^"]|"")*"|\\\\+(?:${IDENT}|\\S)|[0-9][\\w.@$]*|${IDENT}|\\s+|.`, 'g');
-/** A line with `names` (name -> text) put in; a#b joins two words or texts, `name makes it a text, a \\ protects a word once. */
-function fillFasm(text, names) {
+/** A line with `names` (name -> text) put in, and in a struc its label in front of .names; a#b joins two words or texts, `name makes it a text, a \\ protects a word once. */
+function fillFasm(text, names, label = null) {
   let out = '', join = false, quote = false, last = ''; // (last: the text in quotes that `out` ends with)
   for (const [w] of text.matchAll(FASM_WORD)) {
     if (w === '#') { out = out.trimEnd(); join = true; continue; }
     if (w === '`') { quote = true; continue; }
     if (!w.trim()) { if (!join && !quote) out += w; continue; }
-    let t = w[0] === '\\' ? w.slice(1) : names.get(w) ?? w;
+    let t = w[0] === '\\' ? w.slice(1) : names.get(w) ?? (label && w[0] === '.' ? label + (w === '.' ? '' : w) : w);
     if (quote && t) { const [first] = symbolsOf(t); if (!/^['"]/.test(first)) t = `'${first}'` + t.slice(first.length); }
     if (join && last && /^(['"])(?:(?!\1).|\1\1)*\1$/.test(t)) { // 'ab'#"cd"
       const both = [last, t].map((q) => q.slice(1, -1).replaceAll(q[0] + q[0], q[0])).join('');
@@ -163,8 +163,9 @@ function fillFasm(text, names) {
 /**
  * The lines of one use of a { } body. groups: for each repetition the names -> texts of the [a, b] parameters (one empty
  * group if there are none); common: the same for the parts that see all of them at once. local names a new label.
+ * label: what a struc is used for.
  */
-function useFasm(body, names, unique, groups = [[]], common = []) {
+function useFasm(body, names, unique, groups = [[]], common = [], label = null) {
   const parts = [{ how: 'forward', lines: [] }];
   for (const l of body) {
     const m = /^\s*(forward|reverse|common)\b(?!\s*:)\s*(.*)$/i.exec(l.text);
@@ -175,7 +176,7 @@ function useFasm(body, names, unique, groups = [[]], common = []) {
     const locals = lines.map((l) => /^\s*local\s+(.*)$/i.exec(l.text)?.[1].split(',').map((n) => n.trim()));
     for (const n of locals.flat()) if (n) { if (how === 'common') { const u = unique(n); for (const m of [all, ...each]) m.set(n, u); } else for (const m of each) m.set(n, unique(n)); }
     const rest = lines.filter((_, i) => !locals[i]);
-    for (const m of how === 'common' ? [all] : how === 'reverse' ? [...each].reverse() : each) for (const l of rest) out.push({ text: fillFasm(l.text, m), no: l.no });
+    for (const m of how === 'common' ? [all] : how === 'reverse' ? [...each].reverse() : each) for (const l of rest) out.push({ text: fillFasm(l.text, m, label), no: l.no });
   }
   return out;
 }
@@ -195,15 +196,15 @@ const fasmConstants = () => {
 
 const fasmSyntax = (evaluate, constants = fasmConstants()) => ({
   define(lines, i, unique) {
-    const [start, label, loop, name] = FASM_BLOCK.exec(stripComment(lines[i].text)), { no } = lines[i];
-    const { header, body, next } = fasmBlock(lines, i, name ? `macro '${name}'` : `'${loop.toLowerCase()}'`), rest = header.slice(start.length).trim();
+    const [start, label, loop, kind, name] = FASM_BLOCK.exec(stripComment(lines[i].text)), { no } = lines[i];
+    const { header, body, next } = fasmBlock(lines, i, name ? `${kind.toLowerCase()} '${name}'` : `'${loop.toLowerCase()}'`), rest = header.slice(start.length).trim();
     if (name) {
       const list = splitGroups(rest).filter(Boolean), group = list.findIndex((p) => p.startsWith('['));
       if (group >= 0 && group < list.length - 1) fail(no, 'a [group] of parameters must be the last one');
       const params = (group < 0 ? list : [...list.slice(0, group), ...splitGroups(list[group].replace(/^\[|\]$/g, ''))]).map(fasmParameter);
       if (group >= 0 && params.at(-1).rest) fail(no, 'parameters in [ ] can\'t take the rest of the line (&)');
       if (params.slice(0, -1).some((p) => p.rest)) fail(no, "only a macro's last parameter can take the rest of the line (&)");
-      return { name, macro: { min: 0, max: group < 0 ? params.length : Infinity, group, rest: !!params.at(-1)?.rest, params, body }, next };
+      return { name, macro: { struc: /^s/i.test(kind), min: 0, max: group < 0 ? params.length : Infinity, group, rest: !!params.at(-1)?.rest, params, body }, next };
     }
     const block = (count, names) => ({ count, round: (k) => useFasm(body, new Map(names(k)), unique), next, label });
     if (loop.toLowerCase() === 'rept') { // rept count name:start, ...
@@ -221,12 +222,12 @@ const fasmSyntax = (evaluate, constants = fasmConstants()) => ({
   },
   args: splitGroups,
   plain: plainGroup,
-  use({ params, body, group }, args, unique) {
-    if (group < 0) return { lines: useFasm(body, new Map(params.map((p, i) => [p.name, args[i] || p.def])), unique) };
+  use({ params, body, group }, args, unique, label = null) {
+    if (group < 0) return { lines: useFasm(body, new Map(params.map((p, i) => [p.name, args[i] || p.def])), unique, undefined, undefined, label) };
     const many = params.slice(group), rounds = [];
     for (let i = group; i === group || i < args.length; i += many.length) rounds.push(many.map((p, k) => [p.name, args[i + k] || p.def]));
     const together = many.map((p, k) => [p.name, rounds.map((g) => g[k][1]).join(',')]);
-    return { lines: useFasm(body, new Map(params.slice(0, group).map((p, i) => [p.name, args[i] || p.def])), unique, rounds, together) };
+    return { lines: useFasm(body, new Map(params.slice(0, group).map((p, i) => [p.name, args[i] || p.def])), unique, rounds, together, label) };
   },
   line(text) { const s = stripComment(text); return FASM_BLOCK.test(s) ? null : constants(s); },
   end() {},
@@ -244,6 +245,7 @@ const fasmSyntax = (evaluate, constants = fasmConstants()) => ({
  */
 const MOST_LINES = 200000; // (a typing mistake in a %rep shouldn't freeze the page)
 export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction = () => false, evaluate = (text) => +text } = {}) {
+  const strucs = new Map(); // FASM's: name -> { ...macro, before: the one of that name that it replaced }
   const macros = new Map(); // name -> its macros, the newest first (FASM: only one)
   const syntax = nasm ? nasmSyntax({ mz, macros: (name) => macros.get(name.toLowerCase()) ?? [] }) : fasmSyntax(evaluate);
   const out = [];
@@ -252,18 +254,22 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
   const use = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`);
 
   const define = (name, macro) => {
+    if (macro.struc) { strucs.set(name, { ...macro, before: strucs.get(name) }); return; }
     const key = name.toLowerCase(), others = nasm ? macros.get(key) ?? [] : [];
     macros.set(key, [macro, ...others.filter((m) => m.min !== macro.min || m.max !== macro.max || m.rest !== macro.rest)]);
   };
 
+  const useStruc = new RegExp(`^\\s*(${IDENT}\\s*:\\s*)?(${IDENT})\\s+(${IDENT})(?![\\w.@$])\\s*(.*)$`);
+
   /** Which of the macros of one name a use means, and its parameters: { macro, args }; null: the instruction of that name. */
   const choose = (name, all, text, no) => {
+    const what = all[0].struc ? 'struc' : 'macro';
     const args = text.trim() ? syntax.args(text) : [], given = args.length, macro = all.find((m) => takes(m, given));
     if (!macro) {
       if (nasm && isInstruction(name.toLowerCase())) return null;
-      if (all.every((m) => !m.max)) fail(no, `macro '${name}' takes no parameters`);
+      if (all.every((m) => !m.max)) fail(no, `${what} '${name}' takes no parameters`);
       const counts = [...all].sort((a, b) => a.min - b.min).map(({ min, max, rest }) => (rest || max === Infinity ? `at least ${min}` : min === max ? `${max}` : nasm ? `${min} to ${max}` : `at most ${max}`)).join(' or ');
-      fail(no, `macro '${name}' takes ${counts} parameter${/\b1$/.test(counts) ? '' : 's'}, not ${given}`);
+      fail(no, `${what} '${name}' takes ${counts} parameter${/\b1$/.test(counts) ? '' : 's'}, not ${given}`);
     }
     return { macro, args: parameters(name, macro, args, no) };
   };
@@ -280,8 +286,11 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
     return args.map(syntax.plain);
   };
 
-  /** Expands the lines into `out`; frame: the macro they're in (NASM). True if %exitrep ended them early. */
-  const run = (lines, depth, frame = null) => {
+  /**
+   * Expands the lines into `out`; frame: the macro they're in (NASM); inside: the strucs they're in, name -> what the name
+   * means there (the struc before it, or nothing: `struc db` can use db). True if %exitrep ended them early.
+   */
+  const run = (lines, depth, frame = null, inside = new Map()) => {
     for (let i = 0; i < lines.length;) {
       const { no } = lines[i];
       if (++done > MOST_LINES + rawLines.length) fail(no, `macros and repeated blocks make more than ${MOST_LINES} lines`);
@@ -296,7 +305,7 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
         for (let k = 0; k < block.count; k++) {
           const state = syntax.state();
           if (++done > MOST_LINES + rawLines.length) fail(no, `macros and repeated blocks make more than ${MOST_LINES} lines`);
-          const left = run(block.round(k), depth + 1, frame);
+          const left = run(block.round(k), depth + 1, frame, inside);
           if (!left && syntax.state() !== state) fail(no, "'%if' and '%endif' must both be inside '%rep'");
           syntax.reset(state);
           if (left) break;
@@ -313,10 +322,18 @@ export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction
       const rotate = nasm && /^\s*%rotate\b(.*)$/i.exec(text);
       if (rotate) { if (!frame) fail(no, "'%rotate' outside of a macro"); syntax.rotate(frame, rotate[1], no); continue; }
       const u = use.exec(text), all = u && macros.get(u[2].toLowerCase()), chosen = all ? choose(u[2], all, u[3], no) : null;
+      const s = !chosen && strucs.size ? useStruc.exec(text) : null, struc = s && (inside.has(s[3]) ? inside.get(s[3]) : strucs.get(s[3]));
+      if (struc) { // label name parameters
+        const { args } = choose(s[3], [struc], s[4], no), label = s[2];
+        if (s[1]) out.push({ text: s[1], no });
+        if (!struc.body.some((l) => l.text.match(FASM_WORD)?.includes('.'))) out.push({ text: label + ':', no }); // (or the body says where it is)
+        run(syntax.use(struc, args, unique, label).lines.map((l) => ({ ...l, no })), depth + 1, null, new Map([...inside, [s[3], struc.before]]));
+        continue;
+      }
       if (!chosen) { out.push({ text, no }); continue; }
       if (u[1]) out.push({ text: u[1] + ':', no });
       const body = syntax.use(chosen.macro, chosen.args, unique);
-      if (run(body.lines.map(({ text: t }) => ({ text: t, no })), depth + 1, body.frame)) return true;
+      if (run(body.lines.map(({ text: t }) => ({ text: t, no })), depth + 1, body.frame, inside)) return true;
     }
     return false;
   };

@@ -29,6 +29,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
 | `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
+| `struc` `istruc` `virtual` | `struc point` … `endstruc` | `struc point x, y { … }`, `virtual at 0` | structures, see [Structures](#structures) |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
 
@@ -273,6 +274,58 @@ a `%define` with parameters is written out where it's used.
 
 When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
+
+## Structures
+
+Names for the places in a block of data, instead of numbers.
+
+**NASM:** `struc` describes the block, `istruc` makes one:
+
+```nasm
+struc point
+.x:     resw    1
+.y:     resw    1
+endstruc
+
+p:      istruc point
+        at .x, dw 10
+        at .y, dw 20
+        iend
+
+        mov     bx, p
+        mov     ax, [bx+point.y]
+        add     bx, point_size          ; the next one
+```
+
+- Only `resb`, `resw`, … and `alignb` can be in a `struc`. `name_size` is its size; `struc name, 4` starts at 4.
+- `at` lines come in the order of the `struc`. What's left out is filled with zeros.
+- A local label after `struc point` belongs to `point`: put a new label before it.
+
+**FASM:** `struc` is a macro that's used with a name in front, which the names with a dot get too:
+
+```fasm
+struc point x, y {
+        .x      dw x
+        .y      dw y
+}
+p       point   10, 20
+
+virtual at 0                            ; the offsets alone
+        point   point ?, ?
+        sizeof.point = $
+end virtual
+
+        mov     ax, [p.y]
+        mov     bx, p
+        mov     ax, [bx+point.y]
+```
+
+- `.` alone in a `struc` is the name itself: `. db text`. The parameters work as in a [macro](#macros).
+- `virtual at address` … `end virtual` gives labels an address without putting anything into the program; without `at`, it
+  starts at the current one. With a register (`virtual at bx`), the labels in it can be used on their own: `[p.y]` is then
+  `[bx+2]`.
+
+When NASM source is converted to FASM, a `struc` becomes a `virtual at 0`.
 
 ## Conditions
 
