@@ -84,6 +84,9 @@ function callArgs(text, at) {
   return { args: null, end: text.length };
 }
 
+// resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt
+const reserve = (s) => s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?(?:times\\s+.+?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`);
+
 /** Translates lines one by one, in their order (it remembers constants and which %if branch it's in). */
 export class NasmLines {
   /** macros(name): the macros of that name (for %ifmacro). */
@@ -307,8 +310,11 @@ export class NasmLines {
       return this.fasm ? `${m[1]}db (-$) and (${m[3]}-1) dup (${fill})` : `${m[1]}align ${m[3]}, ${fill}`;
     }
 
-    // resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt
-    return s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`);
+    // label istruc name (the colon is optional); at member, data
+    if ((m = new RegExp(`^(${IDENT})\\s+(istruc\\s.*)$`, 'i').exec(t))) return `${m[1]}: ${m[2]}`;
+    if ((m = new RegExp(`^((?:${IDENT}\\s*:\\s*)?at\\s+[^,]+,)(.+)$`, 'i').exec(t))) return m[1] + this.translate(m[2], no);
+
+    return reserve(s);
   }
 }
 
@@ -358,12 +364,35 @@ function macroNames(lines, headers) {
 }
 
 /**
- * NASM lines -> FASM lines for the user, one for each line: macros stay macros, their parameters get the names from the
+ * NASM's structures for FASM, which has no names for these: `virtual at 0` for struc (a line can become two), zeros up to
+ * the member for istruc. Returns the change for one converted line after the other; join: FASM's # in macros.
+ */
+function structuresToFasm() {
+  let struc = '', inst = '';
+  return (code, join) => {
+    const m = new RegExp(`^(\\s*(?:${IDENT}\\s*:\\s*)?)(struc|endstruc|istruc|at|iend)(?![\\w.@$?#~:])\\s*(.*)$`, 'i').exec(code);
+    if (!m) return code;
+    const [, pre, word, rest] = m, size = (name) => `${name}${join}_size`, fill = (to) => `${pre}times ${to}-($-_istruc) db 0`;
+    switch (word.toLowerCase()) {
+      case 'struc': { const [name, offset] = splitTop(rest).map((x) => x.trim()); struc = name; return `${pre}virtual at ${offset ?? 0}\n${name}:`; }
+      case 'endstruc': return struc ? `${pre}${size(struc)} = $-$$\nend virtual` : code;
+      case 'istruc': inst = rest.trim(); return `${pre}_istruc = $`;
+      case 'at': {
+        const [member] = splitTop(rest), data = rest.slice(member.length + 1).trim();
+        return inst ? fill(`${member.trim()[0] === '.' ? inst : ''}${member.trim()}-${inst}`) + (data ? `\n${/^\s*/.exec(pre)[0]}${data}` : '') : code;
+      }
+      default: return inst ? fill(size(inst)) : code;
+    }
+  };
+}
+
+/**
+ * NASM lines -> FASM lines for the user, one for each line (two for some of struc and istruc): macros stay macros, their parameters get the names from the
  * %macro line's comment ("%macro setdac 4 ; index, r, g, b") or _p1, _p2, ...; %if lines, what they skip and %pragma
  * lines become comments. %if in a macro or in %rep can change with every use: it becomes FASM's `if`, and %rep `repeat`.
  */
 function toFasmLines(lines, known = null) {
-  const out = [], headers = [], nasm = new NasmLines({ fasm: true }), names = macroNames(lines, known ?? []);
+  const out = [], headers = [], nasm = new NasmLines({ fasm: true }), names = macroNames(lines, known ?? []), structures = structuresToFasm();
   const groups = (s) => (/^\s*%|%\{/.test(s) ? s : outsideText(s, (code) => code.replace(/\{/g, '<').replace(/\}/g, '>'))); // {a, b}
   let params = null, loops = 0; // inside a macro: its parameters' names; inside %rep at the top: how deep
   lines.forEach((raw, idx) => {
@@ -383,7 +412,7 @@ function toFasmLines(lines, known = null) {
     if (params || loops || loop) {
       if (/^%endmacro\b/i.test(t)) { out.push('}'); params = null; return; }
       const brackets = /^\[\s*((?:bits|org|section|segment|global|extern|cpu|default)\b.*?)\s*\]$/i.exec(t);
-      const named = outsideText(brackets ? brackets[1] : s, (code) => code.replace(LOCAL, (_, n) => 'L_' + n)
+      const named = outsideText(brackets ? brackets[1] : params ? reserve(s) : s, (code) => code.replace(LOCAL, (_, n) => 'L_' + n)
         // (a parameter next to a word needs FASM's # between them; there's nothing for %0 and lists)
         .replace(PARAMETER, (all, n, from, to, at) => {
           const k = n ?? from, word = /[\w.@$?]/;
@@ -395,11 +424,11 @@ function toFasmLines(lines, known = null) {
         .replace(new RegExp(`^(\\s*)%assign\\s+(${IDENT})\\s+`, 'i'), '$1$2 = '));
       const condition = parseCondition(named.trim()), fasm = condition && toFasmCondition(condition);
       out.push(fasm ? /^\s*/.exec(named)[0] + fasm : params || /^\s*%/.test(named) ? named : /\S/.test(named) ? new NasmLines({ fasm: true }).translate(named, idx + 1) : '');
-      out.push(groups(out.pop()));
+      out.push(structures(groups(out.pop()), params ? '#' : ''));
       return;
     }
     const head = macroHeader(t);
-    if (!head) { out.push(groups(nasm.translate(s, idx + 1))); return; }
+    if (!head) { out.push(structures(groups(nasm.translate(s, idx + 1)), '')); return; }
     headers.push({ ...head, i: idx });
     // what's in the body: %%locals, the highest %1 ... %9, other words
     const locals = new Set(), words = new Set();
@@ -582,7 +611,7 @@ export function nasmToFasm(text) {
     const raw = lines[i];
     const codePart = stripComment(raw);
     const comment = raw.slice(codePart.length);
-    const conv = (/^;|^\s*(?:else\s+)?if\b/.test(code) ? code : convertOperators(code)).replace(/\s+$/, '');
+    const conv = (/^;|^\s*(?:else\s+)?if\b/.test(code) ? code : code.split('\n').map(convertOperators).join('\n')).replace(/\s+$/, '');
     if (!comment) return conv;
     if (!conv.trim()) return codePart + comment;                 // a comment-only line keeps its indentation
     return (conv.length < codePart.length ? conv.padEnd(codePart.length) : conv + ' ') + comment;

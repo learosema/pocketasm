@@ -37,6 +37,7 @@ describe('help', () => {
       assert.deepEqual(topic('org 100h'), { page: 'assembler.md', section: 'directives', key: 'org' });
       assert.deepEqual(topic('msg db "hi", 0'), { page: 'assembler.md', section: 'directives', key: 'db' });
       for (const l of ['%rep 4', '%endrep', 'repeat 4', 'rept 3 i {']) assert.equal(topic(l).key, '%rep', l);
+      for (const l of ['struc point', 'endstruc', 'istruc point', 'virtual at 0']) assert.equal(topic(l).key, 'struc', l);
       assert.deepEqual(topic('%macro setdac 4'), { page: 'assembler.md', section: 'directives', key: '%macro' });
     });
     it('a port of in/out, also through dx', () => {
