@@ -503,6 +503,8 @@ export function expandIncludes(src, opts = {}) {
 
 /* ------------------------------------------------------------------ assembler */
 
+const NASM_WORDS = new Set(['org', 'align', 'times', 'db', 'dw', 'dd', 'dq', 'dt']); // the only DIRECTIVES that NASM reserves
+
 class Assembler {
   run(src, opts = {}) {
     this.nasm = opts.syntax === 'nasm';
@@ -770,7 +772,7 @@ class Assembler {
       this.syms.set(name, r.big !== undefined ? { v: r.v, big: r.big, size: 0, isConst: true } : { v: r.v, size: 0, isConst: true });
       return;
     }
-    if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|dq|dt|rb|rw|rd|rq|rt)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !DIRECTIVES.has(m[1].toLowerCase())) {
+    if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|dq|dt|rb|rw|rd|rq|rt)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !(this.nasm ? NASM_WORDS : DIRECTIVES).has(m[1].toLowerCase())) {
       const size = { db: 1, rb: 1, dw: 2, rw: 2, dd: 4, rd: 4, dq: 8, rq: 8, dt: 10, rt: 10 }[m[2].toLowerCase()];
       this.define(m[1], this.pc, size);
       s = m[2] + m[3];
