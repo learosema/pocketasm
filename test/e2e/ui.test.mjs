@@ -652,6 +652,27 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('hides the pointer over the screen while the mouse is captured, also when the program draws its own cursor (#132)', async () => {
+    const page = await openApp(browser, server.url, { width: 800, height: 900 }); // (wide: the canvas moves to the screen window)
+    // the driver is in use, but its cursor is never shown; no Pointer Lock (it isn't always granted, and it hides the pointer itself)
+    await page.evaluate(() => { document.querySelector('#screen').requestPointerLock = () => Promise.reject(new Error('refused')); });
+    const cursor = (want) => page.waitForFunction((c) => document.querySelector('#screen').style.cursor === c, want, { timeout: 5000 });
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\nagain:\n  mov ax, 3\n  int 33h\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse?.installed);
+    await cursor(''); // not captured: it stays
+    await page.click('#screen');
+    await cursor('none');
+    await page.keyboard.down('Control'); await page.keyboard.down('Alt'); await page.keyboard.up('Alt'); await page.keyboard.up('Control');
+    await cursor('');
+    await page.click('#screen');
+    await cursor('none');
+    await page.click('#btn-pause');
+    await cursor('');
+    await page.context().close();
+  });
+
   it('touch mouse: the screen is a trackpad (moves without clicking, tap = click, two-finger tap = right click, tap and move = drag); Direct as a setting', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // left presses at 1000h, right presses at 1006h; the driver tracks the position and buttons itself
