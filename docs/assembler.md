@@ -116,6 +116,12 @@ used in `dq big * 3`). NASM wraps them at 64 bits like nasm does (`0x80000000000
 2^63 up is a logical shift); FASM keeps them exact (a value too big for its place is an error) and its `shr` divides by
 2^n rounding toward zero (`-1 shr 1` is 0).
 
+Negative values are one difference from nasm: its `/`, `%` and `>>` work on the unsigned 64-bit number with the same bits,
+while PocketASM's keep the sign of values within ±2^53 (`/` rounds toward zero, `>>` shifts the sign in). In 32 bits or
+fewer the results are the same when a power of two divides the value exactly, and for shifts by up to 32. Otherwise they
+differ: `dd -15 / 4` is -3 (nasm: -4), `dd -15 / 3` is -5 (nasm: 55555550h) and `dd -15 % 4` is -3 (nasm: 1). `//`, the
+signed division, gives the same result in both.
+
 ## Memory operands
 
 `[bx]`, `[bx+si+4]`, `[bp-2]`, `[label]`, `[es:di]` (segment override), and with 32-bit registers `[ebx+ecx*4+8]`
