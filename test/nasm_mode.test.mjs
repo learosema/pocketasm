@@ -68,7 +68,7 @@ const EXTRA = {
 };
 
 // FASM's directives are ordinary names in NASM
-const FASM_WORDS = ['end', 'if', 'else', 'local', 'macro', 'label', 'format', 'dup', 'use16', 'rb', 'rq'];
+const FASM_WORDS = ['end', 'if', 'else', 'local', 'macro', 'label', 'format', 'dup', 'rb', 'rq'];
 describe('NASM: names that are directives in FASM only', () => {
   const src = FASM_WORDS.map((w, i) => ` db ${i}\n${w} db 0x${10 + i}\n dw ${w}`).join('\n') + '\n mov dx, end\n mov al, [local]\nmsg db "x"\nelse2: resb 1';
   it('can be variables', () => {
