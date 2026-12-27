@@ -1546,13 +1546,20 @@ let img13 = null, imgText = null;
 const textRenderer = new TextRenderer();
 let curMode = 0;
 
+/**
+ * The real pointer hides over the screen while the program shows its mouse cursor, and while the mouse is captured:
+ * many programs draw a cursor of their own, and Pointer Lock (which hides it too) isn't always on then.
+ */
+function updatePointer() {
+  const hide = running && !!(machine.mouse?.visible || (captured && machine.mouse?.installed));
+  if ((canvas.style.cursor === 'none') !== hide) canvas.style.cursor = hide ? 'none' : '';
+}
+
 function render() {
   const video = machine.video;
-  // the real pointer hides over the screen while the program shows its mouse cursor
-  const hidePointer = running && !!machine.mouse?.visible;
   const mouseIn = !!machine.mouse?.installed;
   if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
-  if ((canvas.style.cursor === 'none') !== hidePointer) canvas.style.cursor = hidePointer ? 'none' : '';
+  updatePointer();
   if (video.graphics) {
     const { width, height } = machine.size();
     if (curMode !== 0x13 || display.width !== width || display.height !== height) {
@@ -1648,6 +1655,7 @@ function setCapture(on) {
     if (screenDoc().pointerLockElement === canvas) screenDoc().exitPointerLock();
   }
   SCREENWRAP.classList.toggle('captured', on);
+  updatePointer();
   const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-capture');
   if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
   updateCaptureHint(on && !isFullscreen() ? 'captured' : null);

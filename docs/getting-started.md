@@ -59,7 +59,7 @@ screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and
 them, for games that use them as buttons).
 
 **The mouse:** programs that use the mouse driver (INT 33h) get the pointer's position over the screen and its
-buttons; their mouse cursor replaces the pointer there. On phones, the screen works like a laptop's touchpad: move a
+buttons; their mouse cursor replaces the pointer there. The pointer is also hidden while the mouse is captured. On phones, the screen works like a laptop's touchpad: move a
 finger anywhere on it to move the cursor (faster moves go further), tap to click, tap with two fingers for a right
 click, and tap, then touch again and move, to drag with the button held. **⚙ Settings → Touch mouse → Direct** makes
 your finger the cursor instead (it holds the left button; a second finger makes it the right button).
