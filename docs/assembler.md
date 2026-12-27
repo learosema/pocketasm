@@ -125,6 +125,12 @@ signed division, gives the same result in both.
 NASM's `strict` keeps an immediate at the size you write: `cmp ax, strict word 5` is 3D 05 00, `cmp ax, 5` the shorter
 83 F8 05 (also for `push` and `imul`).
 
+Instructions between two registers can be encoded in two ways: `mov ax, bx` is 89 D8 or 8B C3. PocketASM writes the first
+one, like nasm and FASM. In NASM syntax, `%pragma pocketasm regs r,rm` switches to the second one from that line on, for
+`mov`, `add`, `or`, `adc`, `sbb`, `and`, `sub`, `xor` and `cmp`; `%pragma pocketasm regs rm,r` switches back. Source made
+from an executable uses it when most of the program is encoded that way. nasm ignores the line: the program does the same
+there, but its bytes differ. Other `%pragma` lines are ignored.
+
 ## Memory operands
 
 `[bx]`, `[bx+si+4]`, `[bp-2]`, `[label]`, `[es:di]` (segment override), and with 32-bit registers `[ebx+ecx*4+8]`

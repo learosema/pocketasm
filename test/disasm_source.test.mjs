@@ -49,11 +49,23 @@ count dw 7
 
   it('an instruction the assembler encodes differently becomes db with the instruction as a comment', () => {
     // 8B C3 is mov ax, bx too (the assembler writes 89 D8); EB 00 is a short jmp, E9 00 00 a near one
-    const bytes = Uint8Array.from([0x8b, 0xc3, 0xe9, 0x00, 0x00, 0xb8, 0x00, 0x4c, 0xcd, 0x21]);
+    const bytes = Uint8Array.from([0x8b, 0xc3, 0x89, 0xd8, 0xe9, 0x00, 0x00, 0xb8, 0x00, 0x4c, 0xcd, 0x21]);
     const out = roundTrip(bytes);
     assert.match(out.text, /db 0x8b, 0xc3 {2}; mov ax,bx/);
-    assert.match(out.text, /jmp {5}near loc_0105/);
+    assert.match(out.text, /jmp {5}near loc_0107/);
     assert.equal(out.asDb, 1);
+  });
+
+  it('registers encoded the other way in most of the program: a %pragma line instead of db (.COM and .EXE)', () => {
+    // mov ax,bx / xor al,al / add ecx,edx / cmp si,di as 8B, 32, 66 03, 3B; one mov ax,bx as 89
+    const code = [0x8b, 0xc3, 0x32, 0xc0, 0x66, 0x03, 0xca, 0x3b, 0xf7, 0x89, 0xd8, 0xb8, 0x00, 0x4c, 0xcd, 0x21];
+    const exe = ok(`format MZ\nentry c:s\nsegment c\ns: db ${code.join(', ')}`, { syntax: 'fasm' }).bytes;
+    for (const out of [roundTrip(Uint8Array.from(code)), exeRoundTrip(exe).out]) {
+      assert.match(out.text, /^%pragma pocketasm regs r,rm/m);
+      for (const re of [/^ +mov +ax, bx$/m, /^ +xor +al, al$/m, /^ +add +ecx, edx$/m, /^ +cmp +si, di$/m, /db 0x89, 0xd8 {2}; mov ax,bx/]) assert.match(out.text, re);
+      assert.equal(out.asDb, 1);
+    }
+    assert.doesNotMatch(roundTrip(Uint8Array.from([0x89, 0xd8, 0x31, 0xc0, 0x8b, 0xc3, 0xc3])).text, /%pragma/);
   });
 
   it('code it can’t follow stays data; bytes after the end of the program too', () => {
