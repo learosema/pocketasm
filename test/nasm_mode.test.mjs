@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { assemble } from '../js/asm.js';
 import { EXAMPLES } from '../js/examples.js';
 import { BUILTIN_SNIPPETS } from '../js/snippets.js';
-import { skipUnless, snippetProgram } from './helpers.mjs';
+import { skipUnless, snippetProgram, reference } from './helpers.mjs';
 
 let dir;
 function check(src) {
@@ -66,6 +66,18 @@ const EXTRA = {
 `,
   'segment prefixes on their own': `bits 16\norg 100h\ncs xlat\nes lodsb\nss movsw\nds stosb\nfs lodsw\ngs xlatb\nmov ax, cs\n`,
 };
+
+// FASM's directives are ordinary names in NASM
+const FASM_WORDS = ['end', 'if', 'else', 'local', 'macro', 'label', 'format', 'dup', 'use16', 'rb', 'rq'];
+describe('NASM: names that are directives in FASM only', () => {
+  const src = FASM_WORDS.map((w, i) => ` db ${i}\n${w} db 0x${10 + i}\n dw ${w}`).join('\n') + '\n mov dx, end\n mov al, [local]\nmsg db "x"\nelse2: resb 1';
+  it('can be variables', () => {
+    const r = assemble(src, { syntax: 'nasm' });
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual([...r.bytes.slice(0, 8)], [0, 0x10, 1, 0, 1, 0x11, 5, 0]);
+    if (!skipUnless('nasm', ['-v'])) assert.equal(Buffer.from(r.bytes).toString('hex'), reference('nasm', ['-f', 'bin', '-o'], src));
+  });
+});
 
 describe('NASM mode vs nasm', { skip: skipUnless('nasm', ['-v']) }, () => {
   before(() => { dir = mkdtempSync(join(tmpdir(), 'nm-')); });
