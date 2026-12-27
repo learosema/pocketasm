@@ -129,7 +129,7 @@ NASM's `strict` keeps an immediate at the size you write: `cmp ax, strict word 5
 Instructions between two registers can be encoded in two ways: `mov ax, bx` is 89 D8 or 8B C3. PocketASM writes the first
 one, like nasm and FASM. In NASM syntax, `%pragma pocketasm regs r,rm` switches to the second one from that line on, for
 `mov`, `add`, `or`, `adc`, `sbb`, `and`, `sub`, `xor` and `cmp`; `%pragma pocketasm regs rm,r` switches back. Source made
-from an executable uses it when most of the program is encoded that way. nasm ignores the line: the program does the same
+from an executable uses it for the parts of the program that are encoded that way. nasm ignores the line: the program does the same
 there, but its bytes differ. Other `%pragma` lines are ignored.
 
 ## Memory operands

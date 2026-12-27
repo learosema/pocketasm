@@ -56,6 +56,19 @@ count dw 7
     assert.equal(out.asDb, 1);
   });
 
+  it('parts of the program with different register encodings: a %pragma line at each change, not for a single odd one', () => {
+    const near = [0x89, 0xd8, 0x31, 0xc0, 0x01, 0xd6, 0x29, 0xcb, 0x39, 0xf7], far = [0x8b, 0xc3, 0x33, 0xc0, 0x03, 0xf2, 0x2b, 0xd9, 0x3b, 0xfe];
+    // the first part; call the second; the first again, with one odd instruction (8B C3)
+    const code = [...near, 0xe8, 13, 0, 0x8b, 0xc3, ...near, 0xc3, ...far, 0xc3];
+    const { text, asDb } = roundTrip(Uint8Array.from(code));
+    assert.deepEqual(text.match(/^%pragma pocketasm regs \S+/gm), ['%pragma pocketasm regs r,rm']);
+    assert.match(text, /^%pragma pocketasm regs r,rm.*\n(?:(?:;.*)?\n)*loc_\w+:\n +mov +ax, bx$/m, 'before the routine, not inside');
+    assert.equal(asDb, 1);
+    const back = roundTrip(Uint8Array.from([...far, ...near, 0xc3]));
+    assert.deepEqual(back.text.match(/^%pragma pocketasm regs \S+/gm), ['%pragma pocketasm regs r,rm', '%pragma pocketasm regs rm,r']);
+    assert.equal(back.asDb, 0);
+  });
+
   it('registers encoded the other way in most of the program: a %pragma line instead of db (.COM and .EXE)', () => {
     // mov ax,bx / xor al,al / add ecx,edx / cmp si,di as 8B, 32, 66 03, 3B; one mov ax,bx as 89
     const code = [0x8b, 0xc3, 0x32, 0xc0, 0x66, 0x03, 0xca, 0x3b, 0xf7, 0x89, 0xd8, 0xb8, 0x00, 0x4c, 0xcd, 0x21];
