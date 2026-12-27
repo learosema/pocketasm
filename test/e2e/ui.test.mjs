@@ -444,6 +444,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.match(await page.locator('#about').innerText(), /Released\s+26 December 2026/);
       const fits = await page.evaluate(() => { const b = document.querySelector('.about-body'); return b.scrollWidth <= b.clientWidth; });
       assert.ok(fits, 'no sideways scrolling');
+      assert.match(await page.locator('#about').innerText(), /Made with love by Lea, supported and sponsored by Angela/);
       assert.ok((await page.locator('#about').boundingBox()).height < 400, 'as high as its content');
       await page.click('#about-close');
       assert.ok(await page.locator('#about').isHidden() && await page.locator('#settings').isVisible());

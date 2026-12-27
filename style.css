@@ -506,3 +506,4 @@ dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100
 .set-about small { color: var(--dim); overflow-wrap: anywhere; }
 @media (min-width: 900px) { .set-about { display: none; } }
 .about-links a { color: var(--accent); }
+.about-thanks { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bg3); }
