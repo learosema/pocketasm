@@ -499,6 +499,7 @@ class Assembler {
       this.lines = this.preprocess(src);
     } catch (e) {
       if (e.nasmLine) return this.locate(this.fail(e.nasmLine, e.message));
+      if (e instanceof AsmError) return this.locate(this.fail(this.macroLine, e.message));
       throw e;
     }
     this.sizeMemo = new Map();
@@ -625,13 +626,23 @@ class Assembler {
       for (const [k, v] of equs) s = s.replace(new RegExp(`(?<![\\w.@$])${escRe(k)}(?![\\w.@$])`, 'g'), v);
       const mm = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`).exec(s);
       if (mm && macros.has(mm[2].toLowerCase())) {
-        const def = macros.get(mm[2].toLowerCase());
+        const { params, body: lines } = macros.get(mm[2].toLowerCase());
+        const args = mm[3].trim() ? splitTop(mm[3]).map((a) => a.trim()) : [], given = args.length;
+        const n = params.length, last = params[n - 1];
+        if (last?.rest && given > n) args.push(args.splice(n - 1).join(', '));
+        const required = params.filter((p) => p.required).length;
+        if ((given > n && !last?.rest) || (this.nasm && given < required)) {
+          // (NASM: a macro named like an instruction is only used with its own number of parameters)
+          if (this.nasm && MNEMONICS.has(mm[2].toLowerCase())) { out.push({ text: s, no }); return; }
+          const takes = last?.rest ? `at least ${required}` : required < n && this.nasm ? `${required} to ${n}` : `${this.nasm ? '' : 'at most '}${n}`;
+          err(n ? `macro '${mm[2]}' takes ${takes} parameter${/\b1$/.test(takes) ? '' : 's'}, not ${given}` : `macro '${mm[2]}' takes no parameters`);
+        }
+        if (!this.nasm) params.forEach((p, i) => { if (p.required && !args[i] && !p.def) err(`macro '${mm[2]}' needs its parameter '${p.name}'`); });
         if (mm[1]) out.push({ text: mm[1] + ':', no });
-        const args = mm[3].trim() ? splitTop(mm[3]).map((a) => a.trim()) : [];
         const map = new Map();
-        def.params.forEach((p, i) => map.set(p.name, args[i] !== undefined && args[i] !== '' ? args[i] : p.def));
+        params.forEach((p, i) => map.set(p.name, args[i] !== undefined && args[i] !== '' ? args[i] : p.def));
         const body = [];
-        for (const l of def.body) {
+        for (const l of lines) {
           const lm = /^\s*local\s+(.*)$/i.exec(l);
           if (lm) { for (const nm of lm[1].split(',')) map.set(nm.trim(), `${nm.trim()}__${++uid}`); continue; }
           body.push(l);
@@ -649,12 +660,16 @@ class Assembler {
     let i = 0;
     while (i < raw.length) {
       const line = stripComment(raw[i]);
+      this.macroLine = i + 1; // (for errors)
       const m = hdr.exec(line);
       if (!m) { expandLine(raw[i], i + 1, 0); i++; continue; }
-      const params = m[2].split(',').map((p) => p.trim().replace(/\*$/, '')).filter(Boolean).map((p) => {
-        const [name, ...d] = p.split('=');
-        return { name: name.trim(), def: d.join('=').trim() };
+      // name, name* (required), name=default; the last one with & takes the rest of the line, commas included
+      const params = splitTop(m[2]).map((p) => p.trim()).filter(Boolean).map((p) => {
+        const rest = p.endsWith('&');
+        const [name, ...d] = p.replace(/\s*&$/, '').split('=');
+        return { name: name.replace(/\*\s*$/, '').trim(), def: d.join('=').trim(), required: /\*\s*$/.test(name), rest };
       });
+      if (params.slice(0, -1).some((p) => p.rest)) err("only a macro's last parameter can take the rest of the line (&)");
       let rest = m[3];
       let j = i;
       if (rest === undefined) {
