@@ -214,6 +214,7 @@ public:
   }
   /** Bytes at linear [a, a + n) were written (by the CPU or a host service): throw away compiled code made from them. */
   void jitWritten(uint32_t a, uint32_t n);
+  void poke(uint32_t a, uint8_t v); // the debugger edits a byte (a physical address)
   JitEntry &jitSlot(uint32_t key) { return jitE[(key ^ (key >> 14) ^ (key >> 20)) & (JIT_SLOTS - 1)]; }
 
   uint32_t portIn(uint32_t p, int sz);
