@@ -143,3 +143,6 @@ The **⚙** button in the header opens the settings: the [project's](projects.md
 line, standard input, output file, drives, folder trust) and this device's (theme, editor font, MIDI). *Theme* chooses the colours: **System** follows the light or dark
 setting of your device, or pick **Dark**, **Light** or **Blue** (in the style of the blue DOS IDEs). The emulated screen
 stays black in every theme, like a monitor. The choice is kept in this browser.
+
+**Help → About PocketASM** (on phones: the last line of the settings) shows the version. **Copy** puts it on the clipboard
+together with the browser's name and version, for a bug report.

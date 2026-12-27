@@ -321,6 +321,30 @@
       <label class="check" id="set-jit-row"><input type="checkbox" id="set-jit"> Compile hot code (JIT)
         <small>Programs run several times faster. Off: the interpreter runs every instruction, to check whether a problem comes from the JIT. The debugger always steps with the interpreter.</small></label>
     </section>
+    <!-- (phones: they have no menu bar with Help → About) -->
+    <button id="set-about" class="set-about" aria-haspopup="dialog"><span>About PocketASM</span> <small id="set-version"></small></button>
+  </div>
+</dialog>
+
+<dialog id="about" class="dlg" aria-labelledby="about-title">
+  <div class="help-bar">
+    <h2 id="about-title">About PocketASM</h2>
+    <span class="grow"></span>
+    <button id="about-close" title="Close (Esc)"><span data-icon="close"></span><span class="visually-hidden">Close about</span></button>
+  </div>
+  <div class="about-body">
+    <h3 id="about-name">PocketASM</h3>
+    <p class="hint">x86 assembler, emulator and debugger</p>
+    <dl>
+      <div><dt>Version</dt><dd id="about-version"></dd></div>
+      <div id="about-date-row"><dt id="about-date-label"></dt><dd id="about-date"></dd></div>
+    </dl>
+    <div class="about-copy"><span id="about-copied" class="hint" role="status"></span><button id="about-copy" title="Copies the version and the browser, for bug reports">Copy</button></div>
+    <p class="about-links">
+      <a id="about-news" target="_blank" rel="noopener">What's new</a>
+      <a id="about-source" target="_blank" rel="noopener">Source code</a>
+      <a id="about-bug" target="_blank" rel="noopener">Report a bug</a>
+    </p>
   </div>
 </dialog>
 

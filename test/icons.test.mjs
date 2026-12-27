@@ -6,7 +6,7 @@ import { ICON_NAMES, icon } from '../js/icons.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 // the UI's own files (not the examples, snippets or the CP437 table, where these characters are content)
-const UI = ['index.html', 'style.css', 'js/app.js', 'js/explorer.js', 'js/landing.js', 'js/editor.js', 'js/help.js', 'js/theme.js'];
+const UI = ['index.html', 'style.css', 'js/app.js', 'js/explorer.js', 'js/landing.js', 'js/editor.js', 'js/help.js', 'js/theme.js', 'js/about.js'];
 // arrows, technical symbols, geometric shapes, dingbats, emoji, ×, •, ⓘ
 const SYMBOL = /[←-⇿⌀-⏿■-◿☀-➿•×ⓘ\u{1f300}-\u{1faff}]/u;
 

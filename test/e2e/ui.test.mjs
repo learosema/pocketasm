@@ -415,6 +415,42 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.context().close();
     });
 
+    it('shows the version in Help → About, and copies it for bug reports', async () => {
+      const page = await openApp(browser, server.url);
+      await page.evaluate(() => { navigator.clipboard.writeText = async (t) => { window.copied = t; }; });
+      await menu(page, 'Help', 'About PocketASM');
+      assert.ok(await page.locator('#about').isVisible());
+      assert.equal(await page.locator('#about-version').innerText(), 'Local copy');
+      assert.ok(await page.locator('#about-date-row').isHidden(), 'a local copy has no date');
+      await page.click('#about-copy');
+      await page.waitForFunction(() => document.querySelector('#about-copied').textContent === 'Copied');
+      assert.match(await page.evaluate(() => window.copied), /^PocketASM \(local copy\)\nMozilla/);
+      await page.keyboard.press('Escape');
+      assert.ok(await page.locator('#about').isHidden());
+      await page.click('#btn-settings');
+      assert.ok(await page.locator('#set-about').isHidden(), 'the menu bar has it');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('opens About from the end of the settings on a phone, and closing it returns there', async () => {
+      const page = await openApp(browser, server.url, { width: 390, height: 844 });
+      await page.route('**/js/version.js', (r) => r.fulfill({ contentType: 'text/javascript', body: "export const VERSION = { version: '20261226201210.0.0-g5688d0c-123-1', channel: 'release' };" }));
+      await page.reload();
+      await page.waitForFunction(() => window.__pocketasm);
+      await page.click('#btn-settings');
+      assert.match(await page.locator('#set-about').innerText(), /About PocketASM\s+20261226201210\.0\.0-g5688d0c$/);
+      await page.click('#set-about');
+      assert.match(await page.locator('#about').innerText(), /Released\s+26 December 2026/);
+      const fits = await page.evaluate(() => { const b = document.querySelector('.about-body'); return b.scrollWidth <= b.clientWidth; });
+      assert.ok(fits, 'no sideways scrolling');
+      assert.ok((await page.locator('#about').boundingBox()).height < 400, 'as high as its content');
+      await page.click('#about-close');
+      assert.ok(await page.locator('#about').isHidden() && await page.locator('#settings').isVisible());
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
     it('follows the OS colour scheme while "System" is chosen', async () => {
       const page = await openApp(browser, server.url);
       await page.emulateMedia({ colorScheme: 'light' });

@@ -28,6 +28,8 @@ import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
 import { makeZip, readZip } from './zip.js';
 import { takeWaitingUpdate } from './sw-update.js';
+import { VERSION } from './version.js';
+import { aboutVersion, REPO } from './about.js';
 
 const $ = (id) => document.getElementById(id);
 fillIcons(); // the SVG icons of the static markup (index.html)
@@ -2733,6 +2735,23 @@ $('help-body').addEventListener('click', (e) => {
   openHelp({ page: file || helpPage, anchor });
 });
 
+/* ------------------------------------------------------------------ about */
+
+const about = aboutVersion(VERSION);
+$('about-version').textContent = $('set-version').textContent = about.version;
+$('about-name').textContent = about.name;
+$('about-date-row').hidden = !about.date;
+$('about-date-label').textContent = about.dateLabel; $('about-date').textContent = about.date;
+$('about-news').href = REPO + '/releases'; $('about-source').href = REPO; $('about-bug').href = REPO + '/issues/new';
+function openAbout() { $('about-copied').textContent = ''; $('about').showModal(); }
+$('set-about').addEventListener('click', openAbout);
+$('about-close').addEventListener('click', () => $('about').close());
+$('about').addEventListener('click', (e) => { if (e.target === $('about')) $('about').close(); });
+$('about-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(`${about.copy}\n${navigator.userAgent}`); $('about-copied').textContent = 'Copied'; }
+  catch { $('about-copied').textContent = "The browser doesn't allow copying"; }
+});
+
 /* ------------------------------------------------------------------ explorer and run settings */
 
 const explorer = new Explorer({
@@ -2863,6 +2882,8 @@ menuBar($('menubar'), [
     { label: 'Instructions', action: () => openHelp({ page: 'instructions.md' }) },
     { label: 'BIOS and DOS', action: () => openHelp({ page: 'bios-dos.md' }) },
     { label: 'Debugger', action: () => openHelp({ page: 'debugger.md' }) },
+    '-',
+    { label: 'About PocketASM', action: openAbout },
   ] },
 ]);
 
