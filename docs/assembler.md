@@ -204,7 +204,11 @@ NASM:
         setdac  1, 63, 0, 0
 ```
 
-Parameters are `%1` … `%9`; `%%name` is a label that is new for every use of the macro. FASM:
+Parameters are `%1` … `%9`; `%%name` is a label that is new for every use of the macro. `%macro name 1-3 5, 'x'` takes one
+to three parameters, with the default values 5 and 'x' for the second and third; with a `+` (`%macro name 2+`) the last
+one takes the rest of the line, commas included. Another number of parameters is an error (nasm says so too); a macro
+named like an instruction is only used with its own number, so `push ax` stays an instruction next to `%macro push 2`.
+FASM:
 
 ```fasm
 macro setdac index, r, g, b {
@@ -214,7 +218,8 @@ macro setdac index, r, g, b {
 }
 ```
 
-with `local name` for labels inside. When NASM macros are converted to FASM, the parameters take their names from the
+with `local name` for labels inside, `name*` for a parameter that must be there, `name=5` for a default value, and `name&`
+as the last parameter for the rest of the line, commas included. When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Not supported

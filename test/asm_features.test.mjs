@@ -1,7 +1,21 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { assemble } from '../js/asm.js';
-import { ok, hex } from './helpers.mjs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { nasmToFasm } from '../js/nasm.js';
+import { ok, hex, skipUnless, FASM } from './helpers.mjs';
+
+/** The bytes a real assembler makes from `src`, as hex: `cmd ...args output input` (nasm) or `cmd input output` (fasm). */
+function reference(cmd, args, src) {
+  const dir = mkdtempSync(join(tmpdir(), 'ref-')), a = join(dir, 'a.asm'), b = join(dir, 'a.bin');
+  writeFileSync(a, src + '\n');
+  const r = spawnSync(cmd, args.length ? [...args, b, a] : [a, b], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr + r.stdout + src);
+  return readFileSync(b).toString('hex');
+}
 
 describe('assembler', () => {
   describe('labels and jumps', () => {
@@ -120,6 +134,44 @@ x = $$`);
   });
 
   describe('macros and prefixes', () => {
+    const hexOf = (src, syntax = 'nasm') => { const r = assemble(src + '\n', { syntax }); assert.deepEqual(r.errors, [], src); return Buffer.from(r.bytes).toString('hex'); };
+    const error = (src, syntax = 'nasm') => { const r = assemble(src + '\n', { syntax }); assert.equal(r.ok, false, src); return `${r.errors[0].line}: ${r.errors[0].msg}`; };
+    // [NASM source, bytes]: also compared with nasm where it's installed, and converted to FASM with fasm
+    const NASM_MACROS = [
+      ['%macro m 1+\n db %1\n%endmacro\n m 1,2,3\n m 4', '01020304'],
+      ['%macro m 2+ ; first, rest\n db %1\n dw %2\n%endmacro\n m 1, ",x" , 3\n m 1,2', '012c780300' + '010200'],
+      ['%macro a 1+\n db %1\n%endmacro\n%macro b 1+\n a 9,%1\n%endmacro\n b 1,2', '090102'],
+      ['%macro m 1-3 7, "x,y"\n db %1,%2,%3\n%endmacro\n m 1\n m 1,2\n m 1,2,3', '0107782c79' + '0102782c79' + '010203'],
+      ['%macro m 1-2+ 7\n db %1,%2\n%endmacro\n m 1\n m 1,2,3', '0107010203'],
+      ['%macro m 1-*\n db %1,%2\n%endmacro\n m 1,2,3', '0102'],
+    ];
+    it('NASM: + takes the rest of the line, default values, any number of parameters', () => {
+      for (const [src, hex] of NASM_MACROS) {
+        assert.equal(hexOf(src), hex, src);
+        assert.equal(hexOf(nasmToFasm(src), 'fasm'), hex, 'as FASM: ' + src);
+      }
+    });
+    it('the same bytes as nasm', { skip: skipUnless('nasm', ['-v']) }, () => {
+      for (const [src, hex] of NASM_MACROS) assert.equal(reference('nasm', ['-f', 'bin', '-o'], src), hex, src);
+    });
+    it('the same bytes as fasm', { skip: skipUnless(FASM) }, () => {
+      for (const [src, hex] of NASM_MACROS) assert.equal(reference(FASM, [], nasmToFasm(src)), hex, nasmToFasm(src));
+      const own = 'macro m a*, b& {\n db a\n dw b\n}\n m 1,2,3\n m 4,5';
+      assert.equal(hexOf(own, 'fasm'), '0102000300' + '040500');
+      assert.equal(reference(FASM, [], own), hexOf(own, 'fasm'));
+    });
+    it('another number of parameters is an error on its line, not silently something else', () => {
+      assert.equal(error('%macro m 1\n db %1\n%endmacro\n m 1,2,3'), "4: macro 'm' takes 1 parameter, not 3");
+      assert.equal(error('%macro m 2\n db %1\n%endmacro\n nop\n m 1'), "5: macro 'm' takes 2 parameters, not 1");
+      assert.equal(error('%macro m 1-2\n db %1\n%endmacro\n m'), "4: macro 'm' takes 1 to 2 parameters, not 0");
+      assert.equal(error('%macro m 0\n nop\n%endmacro\n m 1'), "4: macro 'm' takes no parameters");
+      assert.equal(error('macro m a {\n db a\n}\n m 1,2', 'fasm'), "4: macro 'm' takes at most 1 parameter, not 2");
+      assert.equal(error('macro m a*, b {\n db 1\n}\n m ,2', 'fasm'), "4: macro 'm' needs its parameter 'a'");
+      assert.equal(error('macro m a {\n m a\n}\n nop\n m 1', 'fasm'), '5: macro nesting too deep');
+    });
+    it('NASM: a macro named like an instruction leaves the instruction alone', () => {
+      assert.equal(hexOf('%macro push 2\n push %1\n push %2\n%endmacro\n push ax, bx\n push cx'), '505351');
+    });
     it('expands macros with parameters and local labels', () => {
       const r = ok(`org 100h
 macro waitkey reg {

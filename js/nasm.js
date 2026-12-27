@@ -97,24 +97,30 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
       // collect %%locals in the body first
       const locals = new Set();
       const bodyWords = new Set();
+      let used = 0; // the highest %1 ... %9 in the body
       let j = idx + 1;
       for (; j < lines.length; j++) {
         const bl = stripComment(lines[j]);
         if (/^\s*%endmacro\b/i.test(bl)) break;
+        for (const [, d] of bl.matchAll(/%([1-9])\b/g)) used = Math.max(used, +d);
         for (const lm of bl.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add(toLocal(lm[1]));
         for (const w of bl.replace(/%%?[\w.@$?#~]+/g, ' ').matchAll(/[A-Za-z_.@?$][\w.@$?#~]*/g)) bodyWords.add(w[0].toLowerCase());
       }
       if (j >= lines.length) throw Object.assign(new Error("'%macro' without '%endmacro'"), { nasmLine: idx + 1 });
-      const nm = /^(\d+)(?:-(\d+|\*))?/.exec(m[2].trim());
-      let n = 0;
-      if (nm) n = nm[2] && nm[2] !== '*' ? +nm[2] : +nm[1];
+      // the number of parameters: 2, 1-3, 1-* (any number), and with + the last one takes the rest of the line
+      const nm = /^(\d+)(?:-(\d+|\*))?(\+)?/.exec(m[2].trim()), any = nm?.[2] === '*';
+      const min = nm ? +nm[1] : 0;
+      const defaults = (nm ? m[2].trim().slice(nm[0].length).replace(/^\.nolist\b/i, '').trim() : '').split(/,(?=(?:[^'"]|'[^']*'|"[^"]*")*$)/).map((x) => x.trim()); // those of the optional ones
+      const n = any ? Math.max(min, used) : nm?.[2] ? +nm[2] : min;
       let params = Array.from({ length: n }, (_, i) => '_p' + (i + 1));
       if (readableParams) {
         // names from the comment, if it lists exactly n plain names that don't occur in the body otherwise
         const names = raw.slice(stripComment(raw).length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
         if (names.length === n && names.every((x) => /^[A-Za-z_][\w]*$/.test(x) && !bodyWords.has(x.toLowerCase())) && new Set(names.map((x) => x.toLowerCase())).size === n) params = names;
       }
-      out.push(`macro ${m[1]} ${params.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
+      const declared = params.map((p, i) => p + (!readableParams && i < min ? '*' : '') + (i >= min && defaults[i - min] ? '=' + defaults[i - min] : '') + (nm?.[3] && !any && i === n - 1 ? '&' : ''));
+      if (any || (nm?.[3] && !n)) declared.push('_more&'); // (accepted, whatever it is)
+      out.push(`macro ${m[1]} ${declared.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
       macro = { name: m[1], params };
       continue;
     }
