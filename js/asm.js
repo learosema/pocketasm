@@ -201,6 +201,7 @@ function evalExpr(text, ctx) {
       return r;
     }
     pos++;
+    if (t.v === '%' && t.t === 'o' && !ctx.nasm) return { v: ctx.round, undef: false }; // which repetition this is
     if (t.t === 'n') return { v: t.v, undef: false };
     if (t.t === 's') {
       if (!t.v.length) err('empty string in expression');
@@ -235,6 +236,13 @@ function evalExpr(text, ctx) {
   if (isBig(r.v)) return { ...r, v: Number(r.v), big: r.v };
   return r;
 }
+
+/** A number for FASM's preprocessor (`rept 2*3`): there are no labels yet. */
+const preprocessorNumber = (text, line, what) => {
+  try { return evalExpr(text, { nasm: false, sym: (n) => err(`'${n}' has no value yet: ${what} repeats before the program is assembled (repeat does it while assembling)`) }).v; } catch (e) {
+    throw e instanceof AsmError ? Object.assign(new Error(`${what}: ${e.message}`), { macroLine: line }) : e;
+  }
+};
 
 /* FASM's conditions (`if`) */
 
@@ -467,7 +475,7 @@ export const MNEMONICS = new Set([
   ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...SIMD_MNEMONICS, 'pause', 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore', 'repeat', 'while', 'break', 'rept', 'irp', 'irps']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -505,6 +513,9 @@ export function expandIncludes(src, opts = {}) {
 
 const NASM_WORDS = new Set(['org', 'align', 'times', 'db', 'dw', 'dd', 'dq', 'dt']); // the only DIRECTIVES that NASM reserves
 
+const LABELLED_BLOCK = new RegExp(`^\\s*(${IDENT})\\s*:\\s*(?=(?:if|repeat|while)\\b(?!\\s*:))`, 'i');
+const MOST_STEPS = 500000; // lines assembled in loops, per pass
+
 class Assembler {
   run(src, opts = {}) {
     this.nasm = opts.syntax === 'nasm';
@@ -515,14 +526,14 @@ class Assembler {
     this.origin = inc.origin;
     if (inc.error) return this.locate(this.fail(inc.error.line, inc.error.msg));
     try {
-      this.lines = expandMacros(this.rawLines, { nasm: this.nasm, mz: this.format === 'mz', isInstruction: (w) => MNEMONICS.has(w) });
+      this.lines = expandMacros(this.rawLines, { nasm: this.nasm, mz: this.format === 'mz', isInstruction: (w) => MNEMONICS.has(w), evaluate: preprocessorNumber });
     } catch (e) {
       if (e.macroLine) return this.locate(this.fail(e.macroLine, e.message));
       throw e;
     }
     this.sizeMemo = new Map();
     this.countOf = new Map(); // see count()
-    let prev = new Map(), prevAnon = [];
+    let prev = new Map(), prevAnon = [], steps = 0;
     let pass;
     for (pass = 1; pass <= 40; pass++) {
       this.pass = pass;
@@ -547,12 +558,20 @@ class Assembler {
       this.lastGlobal = '';
       this.seq = 0;
       this.counts = 0;
-      this.ifs = []; // the open `if`s: { on: this branch is assembled, done: a branch was taken, outer, no: its line }
+      // the open `if`s: { on: this branch is assembled, done: a branch was taken, outer, no: its line }; the open loops
+      // also have { loop: 'repeat' or 'while', at: their line's index, i: which repetition, n or test }
+      this.ifs = [];
+      this.round = 0; // `%`: the repetition of the innermost loop or `times`
+      steps = 0;
       this.wasUsed = this.isUsed ?? new Set(); // `used name`: in the pass before this one
       this.isUsed = new Set();
       this.curLine = 0;
-      for (const ln of this.lines) this.doLine(ln);
-      for (const { no } of this.ifs) this.errors.push({ line: no, msg: "'if' without 'end if'" });
+      for (this.at = 0; this.at < this.lines.length; this.at++) { // (`end repeat` and `end while` go back)
+        if (++steps > this.lines.length + MOST_STEPS) break;
+        this.doLine(this.lines[this.at]);
+      }
+      if (this.at < this.lines.length) { this.errors = [{ line: this.ifs.find((c) => c.loop)?.no ?? this.curLine, msg: `this loop doesn't end (after ${MOST_STEPS} lines)` }]; break; }
+      for (const { no, loop } of this.ifs) this.errors.push({ line: no, msg: `'${loop ?? 'if'}' without 'end ${loop ?? 'if'}'` });
       const same = pass > 1 && symsEqual(this.syms, prev) && this.anon.length === prevAnon.length && this.anon.every((v, i) => v === prevAnon[i]);
       prev = this.syms;
       prevAnon = this.anon;
@@ -560,6 +579,7 @@ class Assembler {
       if (pass === 40 && this.lines.some((l) => /^\s*if\b/i.test(l.text)) && !this.nasm && !this.errors.length) this.errors.push({ line: 1, msg: "an 'if' depends on what it assembles: it never settles" });
     }
     for (const [name, line] of this.pending) this.errors.push({ line, msg: `undefined symbol '${name}'` });
+    if (this.lines.length < steps) this.errors = [...new Map(this.errors.map((e) => [`${e.line} ${e.msg}`, e])).values()]; // (once, not for each repetition)
     this.errors.sort((a, b) => a.line - b.line);
 
     const org = this.org ?? 0;
@@ -690,8 +710,50 @@ class Assembler {
 
   value(text) { return evalExpr(text, this); }
 
-  /** FASM: `if` / `else if` / `else` / `end if`; true for such a line, and for one in a branch that isn't assembled. */
+  /** FASM: `if` / `else if` / `else` / `end if`, loops; true for such a line, and for one in a branch that isn't assembled. */
   conditional(ln) {
+    const label = LABELLED_BLOCK.exec(ln.text);
+    if (label) {
+      if (this.ifs.at(-1)?.on ?? true) this.define(label[1], this.pc);
+      ln = { ...ln, text: ln.text.slice(label[0].length) };
+    }
+    return this.loop(ln) || this.ifBranch(ln);
+  }
+
+  /** `repeat n` ... `end repeat`, `while condition` ... `end while`, `break`: true if the line is one of them. */
+  loop(ln) {
+    const m = /^\s*(?:(repeat|while)\b(?!\s*:)(.*)|(break)|end\s+(repeat|while))\s*$/i.exec(ln.text), top = this.ifs.at(-1);
+    if (!m) return false;
+    const on = !top || top.on, word = (m[1] ?? m[4])?.toLowerCase();
+    if (m[1]) {
+      const c = { loop: word, on: false, done: true, outer: on, no: ln.no, at: this.at, i: 1, round: this.round, test: m[2] };
+      this.ifs.push(c);
+      if (!on) return true;
+      if (word === 'while') { this.round = 1; c.on = holds(m[2], this); } else {
+        c.n = this.count(m[2]);
+        if (!Number.isInteger(c.n) || c.n < 0) err('repeat needs a number of repetitions');
+        c.on = c.n > 0;
+        this.round = 1;
+      }
+      if (!c.on) this.round = c.round;
+    } else if (m[3]) {
+      if (!on) return true;
+      const inner = this.ifs.findLastIndex((c) => c.loop);
+      if (inner < 0) err("'break' outside of a loop");
+      for (const c of this.ifs.slice(inner)) c.on = c.outer = false; // (nothing more up to the loop's end)
+    } else {
+      if (top?.loop !== word) err(`'end ${word}' without '${word}'`);
+      if (top.on) {
+        this.round = ++top.i;
+        if (word === 'while' ? holds(top.test, this) : top.i <= top.n) { this.at = top.at; return true; }
+      }
+      this.round = top.round;
+      this.ifs.pop();
+    }
+    return true;
+  }
+
+  ifBranch(ln) {
     const m = /^\s*(?:(else)\s+)?if\b(?!\s*:)(.*)$|^\s*(else|end\s+if)\s*$/i.exec(ln.text), top = this.ifs[this.ifs.length - 1];
     if (!m) return !!top && !top.on;
     if (!m[1] && !m[3]) {
@@ -700,7 +762,7 @@ class Assembler {
       if (outer) c.on = c.done = holds(m[2], this);
       return true;
     }
-    if (!top) err(`'${(m[1] ? 'else if' : m[3]).toLowerCase()}' without 'if'`);
+    if (!top || top.loop) err(`'${(m[1] ? 'else if' : m[3]).toLowerCase()}' without 'if'`);
     if (m[1]) { const open = top.outer && !top.done; top.on = false; if (open) top.on = top.done = holds(m[2], this); }
     else if (/^else/i.test(m[3])) { top.on = top.outer && !top.done; top.done = true; }
     else this.ifs.pop();
@@ -911,9 +973,9 @@ class Assembler {
     const n = this.count(text.slice(0, split));
     if (!Number.isInteger(n) || n < 0 || n > 0x100000) err('invalid times count');
     const inner = { ...ln, text: text.slice(split).trim() };
-    const pc0 = this.pc, outer = this.collect, repeating = this.repeating, bytes = [];
+    const pc0 = this.pc, outer = this.collect, repeating = this.repeating, round = this.round, bytes = [];
     this.collect = bytes;
-    try { for (let i = 0; i < n; i++) { this.statement(inner); this.repeating = true; } } finally { this.collect = outer; this.repeating = repeating; }
+    try { for (let i = 0; i < n; i++) { this.round = i + 1; this.statement(inner); this.repeating = true; } } finally { this.collect = outer; this.repeating = repeating; this.round = round; }
     this.pc = pc0;
     this.emit(ln, bytes);
   }

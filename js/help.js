@@ -89,6 +89,8 @@ const DIRECTIVE_KEYS = {
   align: 'align', alignb: 'alignb', '%macro': '%macro', '%endmacro': '%macro', macro: 'macro', section: 'section',
   global: 'global', extern: 'extern', cpu: 'cpu', if: 'if', else: 'if', end: 'if',
   ...Object.fromEntries(['%if', '%ifdef', '%ifndef', '%ifidn', '%ifidni', '%ifnum', '%ifid', '%ifstr', '%ifempty', '%ifmacro', '%elif', '%else', '%endif'].map((k) => [k, '%if'])),
+  ...Object.fromEntries(['%rep', '%endrep', '%exitrep', 'repeat', 'while', 'break', 'rept', 'irp', 'irps'].map((k) => [k, '%rep'])),
+  '%xdefine': '%define', restore: 'equ',
 };
 const CC = /^(?:o|no|b|c|nae|ae|nb|nc|e|z|ne|nz|be|na|a|nbe|s|ns|p|pe|np|po|l|nge|ge|nl|le|ng|g|nle)$/;
 
