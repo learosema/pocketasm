@@ -35,7 +35,8 @@ Notes for anyone working on the code, people and coding agents alike. The help f
   secrets. The job runs in the `pocketasm.app` environment, which only `main` can deploy to.
 - **Versions are [TrunkVers](https://trunkver.org)** made from the commit: `20261226193012.0.0-g1152d3f-<run>-<attempt>`
   (commit time UTC, hash, CI run). `npm run build:site -- --channel dev|release` builds the site into `_site/`
-  locally (`tools/build-site.mjs`); `js/version.js` holds the version for the app (`local` in the repository).
+  locally (`tools/build-site.mjs`); `js/version.js` holds the version for the app (`local` in the repository). The dev
+  site is named "PocketASM (DEV)" and has the yellow icons of `icons/dev`: change both sets when the icon changes.
 
 ## Design
 

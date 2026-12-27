@@ -35,6 +35,17 @@ describe('build-site', () => {
     assert.ok(!existsSync(join(rel.out, 'CNAME')));
   });
 
+  it('gives the dev site its own icons, with the same names and sizes; the release keeps the normal ones', () => {
+    const size = (png) => [png.readUInt32BE(16), png.readUInt32BE(20)];
+    for (const f of ['favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png']) {
+      const src = readFileSync(f), d = readFileSync(join(dev.out, f));
+      assert.ok(readFileSync(join(rel.out, f)).equals(src), `release: ${f}`);
+      assert.ok(!d.equals(src), `dev: ${f}`);
+      if (f.endsWith('.png')) assert.deepEqual(size(d), size(src), f);
+    }
+    for (const s of [dev, rel]) assert.ok(!existsSync(join(s.out, 'icons/dev')));
+  });
+
   it('holds the app only: no tests, core sources, tools or developer docs; every file the service worker caches', () => {
     for (const f of ['test', 'core', 'tools', 'node_modules', 'package.json', 'docs/dev', '.github']) assert.ok(!existsSync(join(rel.out, f)), f);
     for (const f of ['index.html', 'js/core/pocketasm-core.wasm', 'docs/index.md', 'icons/icon-512.png']) assert.ok(existsSync(join(rel.out, f)), f);
