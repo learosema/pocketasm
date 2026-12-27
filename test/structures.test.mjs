@@ -46,6 +46,20 @@ const NASM = [
   ['%macro mk 1\nstruc %1\n.a: resb 1\n.b: resb 1\nendstruc\n%endmacro\n mk q\n db q.b, q_size', '0102'],
   [PT + '%macro new 2\n%1: istruc pt\n at .x, dw %2\n iend\n%endmacro\n new a, 5\n new b, 6\n db b-a', '050000000600000004'],
   [PT + '%rep 2\n istruc pt\n at pt.x, db 1\n at pt.y, db 2\n iend\n%endrep\n times pt_size db 3', '010002000100020003030303'],
+  ['struc pt, 3\n.x: resw 1\n.s equ $-$$\nendstruc\n db pt.s', '05'],
+  // absolute: labels outside of the program, up to the next section
+  [' db 1\nabsolute 10h\na: resw 1\nb: resb 1\nsection .text\n db a, b\nc: db c-$$', '01101203'],
+  ['[absolute 10h]\na: resw 1\nb: resb 1\n[section .text]\n db a, b', '1012'],
+  [' mov ax,[b]\nabsolute 200h\na: resw 1\nb: resw 1', 'a10202'],
+  ['org 100h\n mov ax,[b]\nend_:\nabsolute end_\na: resw 1\nb: resw 1', 'a10501'],
+  [' db 1,2\n mov ax,[b]\nabsolute $\na: resw 1\nb: resw 1', '0102a10700'],
+  ['absolute 10h\na: resb 1\nabsolute 20h\nb: resb 1\nsegment .text\n db a,b', '1020'],
+  ['absolute 10h\na: resb 3\nn equ $-$$\nm equ $-a\nsection .text\n db n,m', '1303'],
+  ['absolute 11h\nv:\n.a: resb 1\n alignb 4\n.b: times 3 resb 1\nc:\nsection .text\n db v.b, c', '1417'],
+  ['absolute 10h\na: resb 1\n' + PT + 'b: resb 1\nsection .text\n db a,b,pt.y', '101002'],
+  ['absolute 10h\na: resb 1\nsection .text\norg 100h\nc: db a\n dw c', '100001'],
+  ['absolute 10h\n db 1', "2: nothing can be put at an 'absolute' address: only resb, resw, ... can be in it"],
+  ['absolute 10h\n nop', "2: nothing can be put at an 'absolute' address: only resb, resw, ... can be in it"],
 ];
 const FASM_SYNTAX = [
   ['org 100h\n' + PXY + 'p pt 1,2\n mov ax,[p.y]\n db p-100h', '01000200a1020100'],
@@ -101,6 +115,22 @@ describe('structures', () => {
   });
   it('FASM: struc, virtual', () => check(FASM_SYNTAX, 'fasm'));
   it('the same as fasm', { skip: skipUnless(FASM) }, () => compare(FASM_SYNTAX, 'fasm', FASM, []));
+  it('NASM to FASM: absolute is a virtual, closed at the next section or the end', () => {
+    const src = ' db 1\nabsolute 10h ; there\na: resw 1\n' + PT + 'b: resb 1\nsection .text\n db a, b\n[absolute 200h]\nc: resw 1\nabsolute c+4\nd: resb 1\n', all = src + 'section .text\n dw d\n';
+    for (const [s, want] of [[src, '011010'], [all, '0110100402']]) {
+      assert.equal(run(s, { syntax: 'nasm' }), want);
+      const fasm = nasmToFasm(s);
+      assert.equal(run(fasm, { syntax: 'fasm' }), want, fasm);
+      if (!skipUnless(FASM)) assert.equal(reference(FASM, [], fasm), want, fasm);
+      if (!skipUnless('nasm', ['-v'])) assert.equal(reference('nasm', ['-f', 'bin', '-o'], s), want);
+    }
+  });
+  it('.exe: absolute ends at the next segment', () => {
+    const src = (s) => `segment code\n..start:\n mov ax, 10h\n mov ah, 4Ch\n int 21h\n${s}segment data\nd: db 1\nsegment stack stack\n resb 64\n`;
+    const plain = run(src(''), { syntax: 'nasm', format: 'mz' });
+    assert.match(plain, /^4d5a/);
+    assert.equal(run(src('absolute 10h\na: resw 8\n').replace('ax, 10h', 'ax, a'), { syntax: 'nasm', format: 'mz' }), plain);
+  });
   it('.exe: a struc in a segment takes no room there', () => {
     const src = (s) => `segment code\n..start:\n${s} mov ax, 4\n mov dx, seg d\n mov ah, 4Ch\n int 21h\nsegment data\nd: db 1\nsegment stack stack\n resb 64\n`;
     const plain = run(src(''), { syntax: 'nasm', format: 'mz' });

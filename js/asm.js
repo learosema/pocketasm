@@ -555,7 +555,7 @@ class Assembler {
       this.errors = [];
       this.pending = new Map();
       this.pc = 0;
-      this.virtual = []; // open `virtual` (FASM) or `struc` (NASM): { word, no, start, regs, pc: where it goes on after it, name }
+      this.virtual = []; // open `virtual` (FASM), `struc` or `absolute` (NASM): { word, no, start, regs, pc: where it goes on after it, name }
       this.instance = null; // NASM: the open `istruc`: { name, start, no }
       this.org = null;
       code32 = false;
@@ -583,7 +583,7 @@ class Assembler {
       }
       if (this.at < this.lines.length) { this.errors = [{ line: this.ifs.find((c) => c.loop)?.no ?? this.curLine, msg: `this loop doesn't end (after ${MOST_STEPS} lines)` }]; break; }
       for (const { no, loop } of this.ifs) this.errors.push({ line: no, msg: `'${loop ?? 'if'}' without 'end ${loop ?? 'if'}'` });
-      for (const { no, word } of this.virtual) this.errors.push({ line: no, msg: `'${word}' without '${word === 'struc' ? 'endstruc' : 'end virtual'}'` });
+      for (const { no, word } of this.virtual) if (word !== 'absolute') this.errors.push({ line: no, msg: `'${word}' without '${word === 'struc' ? 'endstruc' : 'end virtual'}'` });
       if (this.instance) this.errors.push({ line: this.instance.no, msg: "'istruc' without 'iend'" });
       const same = pass > 1 && symsEqual(this.syms, prev) && this.anon.length === prevAnon.length && this.anon.every((v, i) => v === prevAnon[i]);
       prev = this.syms;
@@ -672,7 +672,7 @@ class Assembler {
   sym(name) {
     const virtual = this.virtual.at(-1), regs = virtual?.regs ? { regs: virtual.regs } : {};
     if (name === '$') return { v: this.pc, undef: false, ...regs };
-    if (name === '$$') return { v: virtual ? virtual.start : this.org ?? 0, undef: false, ...regs };
+    if (name === '$$') return { v: virtual ? (this.nasm ? 0 : virtual.start) : this.org ?? 0, undef: false, ...regs };
     const low = name.toLowerCase();
     if (low === '@b' || low === '@r') {
       if (!this.anon.length) err("no previous '@@' label");
@@ -834,7 +834,7 @@ class Assembler {
     }
     this.sizeMemo.set(key, Math.max(bytes.length, this.sizeMemo.get(key) ?? 0));
     if (this.virtual.length) { // only the addresses count
-      if (this.nasm && !res && bytes.length) err("a 'struc' has no contents: only resb, resw, ... can be in it");
+      if (this.nasm && !res && bytes.length) err(`${this.virtual.at(-1).word === 'struc' ? "a 'struc' has no contents" : "nothing can be put at an 'absolute' address"}: only resb, resw, ... can be in it`);
       this.pc += bytes.length;
       return;
     }
@@ -1024,19 +1024,28 @@ class Assembler {
       case 'struc': {
         const [name, offset] = splitTop(rest).map((x) => x.trim()), start = offset ? this.value(offset).v : 0;
         if (!new RegExp(`^${IDENT}$`).test(name)) err('struc needs a name');
-        if (this.virtual.length) err("a 'struc' can't be inside another one");
+        if (this.virtual.at(-1)?.word === 'struc') err("a 'struc' can't be inside another one");
         this.virtual.push({ word, no: ln.no, start, pc: this.pc, name });
         this.pc = start;
         this.define(name, start);
         return true;
       }
       case 'endstruc': {
+        if (this.virtual.at(-1)?.word !== 'struc') err("'endstruc' without 'struc'");
         const s = this.virtual.pop();
-        if (!s) err("'endstruc' without 'struc'");
         this.syms.set(`${s.name}_size`, { v: this.pc - s.start, size: 0 });
-        this.pc = s.pc;
+        this.pc = this.virtual.at(-1)?.start ?? s.pc; // (nasm goes back to where the `absolute` around it starts)
         return true;
       }
+      case 'absolute': { // absolute address: up to the next section
+        const start = this.value(rest).v;
+        if (this.virtual.at(-1)?.word === 'struc') err("'absolute' can't be inside 'struc'");
+        this.endAbsolute();
+        this.virtual.push({ word, no: ln.no, start, pc: this.pc });
+        this.pc = start;
+        return true;
+      }
+      case 'pasm_section': this.endAbsolute(); return true;
       case 'istruc':
         if (inst) err("an 'istruc' can't be inside another one");
         if (!new RegExp(`^${IDENT}$`).test(rest.trim())) err('istruc needs the name of a struc');
@@ -1059,7 +1068,11 @@ class Assembler {
     }
   }
 
+  /** The program goes on where it was before `absolute`. */
+  endAbsolute() { if (this.virtual.at(-1)?.word === 'absolute') this.pc = this.virtual.pop().pc; }
+
   directive(ln, word, rest) {
+    if (this.nasm && word === 'segment') this.endAbsolute();
     if (this.nasm && this.structure(ln, word, rest)) return true;
     if (this.virtual.length && ['org', 'format', 'segment'].includes(word)) err(`'${word}' can't be inside '${this.virtual.at(-1).word}'`);
     switch (word) {
