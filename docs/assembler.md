@@ -205,10 +205,27 @@ NASM:
         setdac  1, 63, 0, 0
 ```
 
-Parameters are `%1` … `%9`; `%%name` is a label that is new for every use of the macro. `%macro name 1-3 5, 'x'` takes one
+Parameters are `%1`, `%2`, …; `%%name` is a label that is new for every use of the macro. `%macro name 1-3 5, 'x'` takes one
 to three parameters, with the default values 5 and 'x' for the second and third; with a `+` (`%macro name 2+`) the last
 one takes the rest of the line, commas included. Another number of parameters is an error (nasm says so too); a macro
 named like an instruction is only used with its own number, so `push ax` stays an instruction next to `%macro push 2`.
+
+- `%macro name 1-*` takes any number of parameters. `%0` is how many there are, `%{2:4}` a list of some, and `%rotate 1`
+  moves them all one place, so a [`%rep`](#repeating) can go through them:
+
+```nasm
+%macro pushall 1-*
+%rep %0
+        push    %1
+%rotate 1
+%endrep
+%endmacro
+        pushall ax, bx, si
+```
+
+- Joining names: `lab%1`, `%{1}_end`; `%+` joins what's on both sides, constants included (`lab %+ i`)
+- `{a, b}` is one parameter with a comma in it
+
 FASM:
 
 ```fasm
@@ -220,7 +237,23 @@ macro setdac index, r, g, b {
 ```
 
 with `local name` for labels inside, `name*` for a parameter that must be there, `name=5` for a default value, and `name&`
-as the last parameter for the rest of the line, commas included. When NASM macros are converted to FASM, the parameters take their names from the
+as the last parameter for the rest of the line, commas included.
+
+- Any number of parameters: with `macro name a, [b, c]`, the ones in brackets take as many groups as there are. The body is
+  repeated for each group. After `common` it's there once and `b` is the whole list; `reverse` goes from the last group to
+  the first, and `forward` is the normal order again.
+
+```fasm
+macro pushall [reg] {
+        push    reg
+}
+        pushall ax, bx, si
+```
+
+- Joining names: `lab#a`; `` `a`` makes a text of a name
+- `<a, b>` is one parameter with a comma in it
+
+When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Conditions
