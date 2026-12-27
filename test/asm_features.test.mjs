@@ -1,21 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { assemble } from '../js/asm.js';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { nasmToFasm } from '../js/nasm.js';
-import { ok, hex, skipUnless, FASM } from './helpers.mjs';
-
-/** The bytes a real assembler makes from `src`, as hex: `cmd ...args output input` (nasm) or `cmd input output` (fasm). */
-function reference(cmd, args, src) {
-  const dir = mkdtempSync(join(tmpdir(), 'ref-')), a = join(dir, 'a.asm'), b = join(dir, 'a.bin');
-  writeFileSync(a, src + '\n');
-  const r = spawnSync(cmd, args.length ? [...args, b, a] : [a, b], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr + r.stdout + src);
-  return readFileSync(b).toString('hex');
-}
+import { ok, hex, skipUnless, reference, FASM } from './helpers.mjs';
 
 describe('assembler', () => {
   describe('labels and jumps', () => {

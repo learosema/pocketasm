@@ -87,7 +87,8 @@ const DIRECTIVE_KEYS = {
   org: 'org', bits: 'bits', use16: 'use16', db: 'db', dw: 'dw', dd: 'dd', resb: 'resb', resw: 'resw', resd: 'resd',
   rb: 'rb', rw: 'rw', rd: 'rd', times: 'times', dup: 'dup', equ: 'equ', '%define': '%define', '%assign': '%assign',
   align: 'align', alignb: 'alignb', '%macro': '%macro', '%endmacro': '%macro', macro: 'macro', section: 'section',
-  global: 'global', extern: 'extern', cpu: 'cpu',
+  global: 'global', extern: 'extern', cpu: 'cpu', if: 'if', else: 'if', end: 'if',
+  ...Object.fromEntries(['%if', '%ifdef', '%ifndef', '%ifidn', '%ifidni', '%ifnum', '%ifid', '%ifstr', '%ifempty', '%ifmacro', '%elif', '%else', '%endif'].map((k) => [k, '%if'])),
 };
 const CC = /^(?:o|no|b|c|nae|ae|nb|nc|e|z|ne|nz|be|na|a|nbe|s|ns|p|pe|np|po|l|nge|ge|nl|le|ng|g|nle)$/;
 
