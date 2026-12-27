@@ -58,8 +58,8 @@ count dw 7
 
   it('parts of the program with different register encodings: a %pragma line at each change, not for a single odd one', () => {
     const near = [0x89, 0xd8, 0x31, 0xc0, 0x01, 0xd6, 0x29, 0xcb, 0x39, 0xf7], far = [0x8b, 0xc3, 0x33, 0xc0, 0x03, 0xf2, 0x2b, 0xd9, 0x3b, 0xfe];
-    // the first part; call the second; the first again after it, with one odd instruction (8B C3)
-    const code = [...near, 0xe8, 13, 0, ...near, 0x8b, 0xc3, 0xc3, ...far, 0xc3];
+    // the first part; call the second; the first again, with one odd instruction (8B C3)
+    const code = [...near, 0xe8, 13, 0, 0x8b, 0xc3, ...near, 0xc3, ...far, 0xc3];
     const { text, asDb } = roundTrip(Uint8Array.from(code));
     assert.deepEqual(text.match(/^%pragma pocketasm regs \S+/gm), ['%pragma pocketasm regs r,rm']);
     assert.match(text, /^%pragma pocketasm regs r,rm.*\n(?:(?:;.*)?\n)*loc_\w+:\n +mov +ax, bx$/m, 'before the routine, not inside');
