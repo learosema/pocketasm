@@ -7,7 +7,7 @@
 // use32 / bits 32 (32-bit code).
 // Not supported: if/repeat.
 
-import { translateNasm } from './nasm.js';
+import { expandMacros, splitTop } from './macros.js';
 import { UNI_TO_CP437 } from './cp437.js';
 import { SIMD_BY_MN, rmLetter } from './simd.js';
 
@@ -40,43 +40,11 @@ const CC = {
 
 /* ------------------------------------------------------------------ small helpers */
 
-export function splitTop(s, sep = ',') {
-  const out = [];
-  let depth = 0, q = null, cur = '';
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) {
-      cur += c;
-      if (c === q) { if (s[i + 1] === q) cur += s[++i]; else q = null; }
-      continue;
-    }
-    if (c === "'" || c === '"') { q = c; cur += c; continue; }
-    if (c === '(' || c === '[' || c === '{') depth++;
-    else if (c === ')' || c === ']' || c === '}') depth--;
-    if (c === sep && depth === 0) { out.push(cur); cur = ''; continue; }
-    cur += c;
-  }
-  out.push(cur);
-  return out;
-}
-
-function stripComment(s) {
-  let q = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) { if (c === q) { if (s[i + 1] === q) i++; else q = null; } }
-    else if (c === "'" || c === '"') q = c;
-    else if (c === ';') return s.slice(0, i);
-  }
-  return s;
-}
-
 const le = (v, size) => {
   const out = [];
   for (let i = 0; i < size; i++) out.push(Math.floor(v / 256 ** i) & 0xff);
   return out;
 };
-const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const IDENT = '[A-Za-z_.@][\\w.@$]*';
 
 function parseNum(w) {
@@ -496,10 +464,9 @@ class Assembler {
     this.origin = inc.origin;
     if (inc.error) return this.locate(this.fail(inc.error.line, inc.error.msg));
     try {
-      this.lines = this.preprocess(src);
+      this.lines = expandMacros(this.rawLines, { nasm: this.nasm, mz: this.format === 'mz', isInstruction: (w) => MNEMONICS.has(w) });
     } catch (e) {
-      if (e.nasmLine) return this.locate(this.fail(e.nasmLine, e.message));
-      if (e instanceof AsmError) return this.locate(this.fail(this.macroLine, e.message));
+      if (e.macroLine) return this.locate(this.fail(e.macroLine, e.message));
       throw e;
     }
     this.sizeMemo = new Map();
@@ -607,98 +574,6 @@ class Assembler {
       });
     });
     return rows.join('\n');
-  }
-
-  /* -------------------------------------------------------------- preprocessing */
-
-  preprocess() {
-    const raw = this.nasm ? translateNasm(this.rawLines, { mz: this.format === 'mz' }) : this.rawLines;
-    const macros = new Map();
-    const equs = [];
-    const out = [];
-    let uid = 0;
-
-    const expandLine = (text, no, depth) => {
-      if (depth > 30) err('macro nesting too deep');
-      let s = stripComment(text);
-      let m;
-      if ((m = new RegExp(`^\\s*(${IDENT})\\s+equ\\s+(.*)$`, 'i').exec(s))) { equs.push([m[1], m[2].trim()]); return; }
-      for (const [k, v] of equs) s = s.replace(new RegExp(`(?<![\\w.@$])${escRe(k)}(?![\\w.@$])`, 'g'), v);
-      const mm = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`).exec(s);
-      if (mm && macros.has(mm[2].toLowerCase())) {
-        const { params, body: lines } = macros.get(mm[2].toLowerCase());
-        const args = mm[3].trim() ? splitTop(mm[3]).map((a) => a.trim()) : [], given = args.length;
-        const n = params.length, last = params[n - 1];
-        if (last?.rest && given > n) args.push(args.splice(n - 1).join(', '));
-        const required = params.filter((p) => p.required).length;
-        if ((given > n && !last?.rest) || (this.nasm && given < required)) {
-          // (NASM: a macro named like an instruction is only used with its own number of parameters)
-          if (this.nasm && MNEMONICS.has(mm[2].toLowerCase())) { out.push({ text: s, no }); return; }
-          const takes = last?.rest ? `at least ${required}` : required < n && this.nasm ? `${required} to ${n}` : `${this.nasm ? '' : 'at most '}${n}`;
-          err(n ? `macro '${mm[2]}' takes ${takes} parameter${/\b1$/.test(takes) ? '' : 's'}, not ${given}` : `macro '${mm[2]}' takes no parameters`);
-        }
-        if (!this.nasm) params.forEach((p, i) => { if (p.required && !args[i] && !p.def) err(`macro '${mm[2]}' needs its parameter '${p.name}'`); });
-        if (mm[1]) out.push({ text: mm[1] + ':', no });
-        const map = new Map();
-        params.forEach((p, i) => map.set(p.name, args[i] !== undefined && args[i] !== '' ? args[i] : p.def));
-        const body = [];
-        for (const l of lines) {
-          const lm = /^\s*local\s+(.*)$/i.exec(l);
-          if (lm) { for (const nm of lm[1].split(',')) map.set(nm.trim(), `${nm.trim()}__${++uid}`); continue; }
-          body.push(l);
-        }
-        for (const l of body) {
-          const sub = l.replace(new RegExp(IDENT, 'g'), (w) => (map.has(w) ? map.get(w) : w));
-          expandLine(sub, no, depth + 1);
-        }
-        return;
-      }
-      out.push({ text: s, no });
-    };
-
-    const hdr = new RegExp(`^\\s*macro\\s+(${IDENT})\\s*([^{]*)(\\{.*)?$`, 'i');
-    let i = 0;
-    while (i < raw.length) {
-      const line = stripComment(raw[i]);
-      this.macroLine = i + 1; // (for errors)
-      const m = hdr.exec(line);
-      if (!m) { expandLine(raw[i], i + 1, 0); i++; continue; }
-      // name, name* (required), name=default; the last one with & takes the rest of the line, commas included
-      const params = splitTop(m[2]).map((p) => p.trim()).filter(Boolean).map((p) => {
-        const rest = p.endsWith('&');
-        const [name, ...d] = p.replace(/\s*&$/, '').split('=');
-        return { name: name.replace(/\*\s*$/, '').trim(), def: d.join('=').trim(), required: /\*\s*$/.test(name), rest };
-      });
-      if (params.slice(0, -1).some((p) => p.rest)) err("only a macro's last parameter can take the rest of the line (&)");
-      let rest = m[3];
-      let j = i;
-      if (rest === undefined) {
-        j++;
-        while (j < raw.length && !stripComment(raw[j]).trim()) j++;
-        rest = stripComment(raw[j] ?? '').trim();
-        if (!rest.startsWith('{')) err(`macro '${m[1]}' is missing '{'`);
-      }
-      // collect body until the matching brace
-      let depth = 0;
-      let text = '';
-      let cur = rest;
-      for (;;) {
-        let done = false;
-        for (let k = 0; k < cur.length; k++) {
-          if (cur[k] === '{') { depth++; if (depth === 1) continue; }
-          if (cur[k] === '}') { depth--; if (depth === 0) { cur = cur.slice(0, k); done = true; break; } }
-        }
-        text += (depth === 0 && done ? cur : cur) + '\n';
-        if (done) break;
-        j++;
-        if (j >= raw.length) err(`macro '${m[1]}' is missing '}'`);
-        cur = stripComment(raw[j]);
-      }
-      const bodyLines = text.replace(/^\s*\{/, '').split('\n').map((l) => l.replace(/^\s*\{/, '')).filter((l) => l.trim());
-      macros.set(m[1].toLowerCase(), { params, body: bodyLines });
-      i = j + 1;
-    }
-    return out;
   }
 
   /* -------------------------------------------------------------- symbols and expressions */

@@ -169,6 +169,15 @@ x = $$`);
       assert.equal(error('macro m a*, b {\n db 1\n}\n m ,2', 'fasm'), "4: macro 'm' needs its parameter 'a'");
       assert.equal(error('macro m a {\n m a\n}\n nop\n m 1', 'fasm'), '5: macro nesting too deep');
     });
+    it('NASM: a macro\'s lines are like any others: they define constants and macros, reserve space, have their own labels', { skip: skipUnless('nasm', ['-v']) }, () => {
+      for (const src of [
+        '%macro m 1\n%define q %1\n db q\n%endmacro\n m 3\n db q',
+        '%macro m 0\n%macro n 0\n nop\n%endmacro\n n\n%endmacro\n m\n n',
+        '%macro m 1\n resb 2\nx%1: dw x%1\n%endmacro\n m 1\n m 2',
+        '%macro m 1\n times %1 db 5\n times 2 nop\nv%1 equ %1\n db v%1\n%endmacro\n m 3\n m 4',
+        '%macro m 1\n.l: jmp .l\n%%x: jmp %%x\n db %1\n%endmacro\na: m 1\nb: m 2',
+      ]) assert.equal(hexOf('org 100h\n' + src), reference('nasm', ['-f', 'bin', '-o'], 'org 100h\n' + src), src);
+    });
     it('NASM: a macro named like an instruction leaves the instruction alone', () => {
       assert.equal(hexOf('%macro push 2\n push %1\n push %2\n%endmacro\n push ax, bx\n push cx'), '505351');
     });
