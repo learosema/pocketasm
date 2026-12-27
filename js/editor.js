@@ -2,7 +2,7 @@
 
 import { MNEMONICS, DIRECTIVES as ASM_DIRECTIVES, REGISTER_NAMES } from './asm.js';
 
-const DIRECTIVES = new Set([...ASM_DIRECTIVES, 'bits', 'times', 'resb', 'resw', 'resd', 'section', 'segment', 'global', 'extern', 'cpu', 'alignb', 'equ', '%macro', '%endmacro', '%define', '%xdefine', '%assign', '%undef', '%rep', '%endrep', '%exitrep', 'endstruc', 'istruc', 'iend', 'absolute']);
+const DIRECTIVES = new Set([...ASM_DIRECTIVES, 'bits', 'times', 'resb', 'resw', 'resd', 'section', 'segment', 'global', 'extern', 'cpu', 'alignb', 'equ', '%macro', '%imacro', '%rmacro', '%endmacro', '%unmacro', 'purge', '%idefine', '%iassign', '%define', '%xdefine', '%assign', '%undef', '%rep', '%endrep', '%exitrep', 'endstruc', 'istruc', 'iend', 'absolute']);
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
