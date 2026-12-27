@@ -131,8 +131,8 @@ const fasmSyntax = {
  * instruction only with its own number of parameters. Errors are thrown with `macroLine`.
  */
 export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction = () => false } = {}) {
-  const syntax = nasm ? nasmSyntax({ mz }) : fasmSyntax;
-  const macros = new Map(), constants = [], out = [];
+  const macros = new Map(), syntax = nasm ? nasmSyntax({ mz, macro: (name) => macros.get(name.toLowerCase()) }) : fasmSyntax;
+  const constants = [], out = [];
   let count = 0;
   const unique = (name) => `${name}__${++count}`;
   const constant = new RegExp(`^\\s*(${IDENT})\\s+equ\\s+(.*)$`, 'i');

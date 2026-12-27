@@ -26,7 +26,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
 | `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
 | `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`) |
-| `%ifdef` `%ifndef` `%if` `%elif` `%else` `%endif` | `%ifdef com_file` … `%else` … `%endif` | — | conditional assembly (NASM); `%if` takes numbers, `%define`s and C operators (`== != < > && \|\| !`) |
+| `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
@@ -222,7 +222,53 @@ with `local name` for labels inside, `name*` for a parameter that must be there,
 as the last parameter for the rest of the line, commas included. When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
 
+## Conditions
+
+Lines are assembled only if a condition holds. Inside a macro it can depend on the parameters:
+
+```nasm
+%macro load 2                   ; register, value (NASM)
+%ifidn %2, 0
+        xor     %1, %1
+%else
+        mov     %1, %2
+%endif
+%endmacro
+        load    ax, 0           ; xor ax, ax
+```
+
+```fasm
+macro load reg, value {
+  if value eq 0
+        xor     reg, reg
+  else
+        mov     reg, value
+  end if
+}
+```
+
+**NASM** decides while it reads the source, so the condition can use numbers, `%define` / `%assign` / `equ` constants from
+above and parameters, but no labels:
+
+- `%if`: numbers with C's operators (`== = != < > <= >= && || ^^ ! & | ^ ~ << >> + - * / %`)
+- `%ifdef name`: is there a `%define` of that name?
+- `%ifidn a, b`: are the two the same text? `%ifidni` ignores upper and lower case
+- `%ifnum x`, `%ifstr x`, `%ifid x`: is it a number, a text in quotes, a name (or register)?
+- `%ifempty x`: is there nothing? `%ifmacro name 2`: is there a macro of that name (for two parameters)?
+
+Each has an opposite with `n` (`%ifndef`, `%ifnidn`, …) and a form for further branches (`%elif`, `%elifidn`, …).
+`%error text` stops with that text.
+
+**FASM** decides while it assembles, so labels work too, also later ones (`if end_of_data - data > 512`):
+
+- comparisons `= <> < > <= >=`; `~` (not), `&` (and), `|` (or), taken from left to right; use parentheses to group them
+- `a eq b`: the same text or register? `a eq` with nothing behind it: is it empty? `a in <ax, bx>`: is it one of these?
+- `a eqtype b`: the same kind of operand (number, register, text, memory)?
+- `defined name`: does the label or constant exist? `used name`: does anything use it?
+
+When NASM source is converted to FASM, conditions inside macros become `if`; those FASM has nothing for (such as
+`%ifnum`) stay as they are and need a change by hand.
+
 ## Not supported
 
-SSE, FASM's conditional assembly (`if`),
 `repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

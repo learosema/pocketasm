@@ -5,7 +5,7 @@
 // the 8086/186 instruction set and the commonly used 386 additions, the x87 FPU (dq/dt, float constants).
 // MMX, SSE, SSE2 (the table in simd.js), cpuid/xadd/cmpxchg/cmpxchg8b, the protected-mode system instructions.
 // use32 / bits 32 (32-bit code).
-// Not supported: if/repeat.
+// FASM: if / else if / else / end if. Not supported: repeat, while, struc, virtual (see issue #120).
 
 import { expandMacros, splitTop } from './macros.js';
 import { UNI_TO_CP437 } from './cp437.js';
@@ -236,6 +236,55 @@ function evalExpr(text, ctx) {
   return r;
 }
 
+/* FASM's conditions (`if`) */
+
+const QUOTED = /'(?:[^']|'')*'|"(?:[^"]|"")*"/g;
+/** `text` with what's in quotes and < > lists hidden, so operators can be looked for (the positions stay). */
+const hideText = (text) => text.replace(QUOTED, (q) => '_'.repeat(q.length));
+
+/** What kind of operand a text is, for `eqtype`. */
+function kindOf(text) {
+  const t = text.trim(), low = t.toLowerCase();
+  if (!t) return '';
+  if (/^(['"]).*\1$/.test(t)) return 'text';
+  if (REGS.has(low)) return 'register';
+  if (/\[.*\]$/.test(t)) return 'memory';
+  return /^[-+]?\d+\.\d*(e[-+]?\d+)?$/i.test(t) ? 'float' : 'number';
+}
+const sameText = (t) => t.trim().replace(/\s+/g, ' ').replace(/ ?([,[\]()+*/-]) ?/g, '$1').replace(/[A-Za-z_.@][\w.@$]*/g, (w) => (REGS.has(w.toLowerCase()) || MNEMONICS.has(w.toLowerCase()) ? w.toLowerCase() : w));
+
+/** Whether a condition holds: comparisons, eq, eqtype, in <...>, defined, used, combined with ~ & | and ( ). */
+function holds(text, ctx) {
+  const all = hideText(text);
+  const t = text.trim();
+  let m, depth = 0, cut = -1; // the last & or | outside of brackets: FASM takes them from left to right
+  for (let i = 0; i < all.length; i++) { if ('([{'.includes(all[i])) depth++; else if (')]}'.includes(all[i])) depth--; else if ('&|'.includes(all[i]) && !depth) cut = i; }
+  if (cut >= 0) { const l = holds(text.slice(0, cut), ctx), r = holds(text.slice(cut + 1), ctx); return all[cut] === '&' ? l && r : l || r; }
+  if (t[0] === '~') return !holds(t.slice(1), ctx);
+  if (t[0] === '(') {
+    let i = 0;
+    for (const h = hideText(t); i < h.length; i++) if (h[i] === '(') depth++; else if (h[i] === ')' && --depth === 0) break;
+    if (i === t.length - 1) return holds(t.slice(1, -1), ctx);
+  }
+  if ((m = /^(defined|used)\s+(.+)$/i.exec(t))) {
+    const names = lex(m[2]).filter((k) => k.t === 'i' && k.v[0] !== '$' && !WORD_OPS.has(k.v.toLowerCase())).map((k) => (k.v[0] === '.' ? ctx.lastGlobal + k.v : k.v));
+    return names.every((n) => (/^u/i.test(m[1]) ? ctx.wasUsed.has(n) : ctx.syms.has(n) || ctx.prev.has(n)));
+  }
+  if ((m = /(?:^|[\s\])>'"])(eqtype|eq|in)(?=$|[\s[(<'"])/i.exec(hideText(text)))) {
+    const at = m.index + m[0].length - m[1].length, a = text.slice(0, at), b = text.slice(at + m[1].length), op = m[1].toLowerCase();
+    if (op === 'eq') return sameText(a) === sameText(b);
+    if (op === 'eqtype') { const [x, y] = [a, b].map((s) => splitTop(s).map(kindOf).join()); return x === y; }
+    const list = /^\s*<(.*)>\s*$/.exec(b);
+    if (!list) err("'in' needs a list: x in <a, b>");
+    return splitTop(list[1]).some((x) => sameText(x) === sameText(a));
+  }
+  if ((m = /<=|>=|<>|=|<|>/.exec(all))) {
+    const a = ctx.value(text.slice(0, m.index)).v, b = ctx.value(text.slice(m.index + m[0].length)).v;
+    return { '<=': a <= b, '>=': a >= b, '<>': a !== b, '=': a === b, '<': a < b, '>': a > b }[m[0]];
+  }
+  return ctx.value(text).v !== 0;
+}
+
 /**
  * A flat binary (org 0) that begins with an MZ header describing it: { headerSize, imageSize, entry, ss, sp, relocs,
  * minalloc, maxalloc, flat: true }, else null.
@@ -418,7 +467,7 @@ export const MNEMONICS = new Set([
   ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...SIMD_MNEMONICS, 'pause', 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -496,12 +545,17 @@ class Assembler {
       this.lastGlobal = '';
       this.seq = 0;
       this.counts = 0;
+      this.ifs = []; // the open `if`s: { on: this branch is assembled, done: a branch was taken, outer, no: its line }
+      this.wasUsed = this.isUsed ?? new Set(); // `used name`: in the pass before this one
+      this.isUsed = new Set();
       this.curLine = 0;
       for (const ln of this.lines) this.doLine(ln);
+      for (const { no } of this.ifs) this.errors.push({ line: no, msg: "'if' without 'end if'" });
       const same = pass > 1 && symsEqual(this.syms, prev) && this.anon.length === prevAnon.length && this.anon.every((v, i) => v === prevAnon[i]);
       prev = this.syms;
       prevAnon = this.anon;
       if (same) break;
+      if (pass === 40 && this.lines.some((l) => /^\s*if\b/i.test(l.text)) && !this.nasm && !this.errors.length) this.errors.push({ line: 1, msg: "an 'if' depends on what it assembles: it never settles" });
     }
     for (const [name, line] of this.pending) this.errors.push({ line, msg: `undefined symbol '${name}'` });
     this.errors.sort((a, b) => a.line - b.line);
@@ -593,6 +647,7 @@ class Assembler {
       return v === undefined ? { v: 0, undef: true } : { v, undef: false };
     }
     if (name[0] === '.') name = this.lastGlobal + name;
+    this.isUsed.add(name);
     let s = this.syms.get(name) || this.prev.get(name);
     if (s) return s.reloc ? { v: s.v, undef: false, size: s.size, reloc: s.reloc } : { v: s.big ?? s.v, undef: false, size: s.size };
     if (!this.pending.has(name)) this.pending.set(name, this.curLine);
@@ -633,6 +688,23 @@ class Assembler {
 
   value(text) { return evalExpr(text, this); }
 
+  /** FASM: `if` / `else if` / `else` / `end if`; true for such a line, and for one in a branch that isn't assembled. */
+  conditional(ln) {
+    const m = /^\s*(?:(else)\s+)?if\b(?!\s*:)(.*)$|^\s*(else|end\s+if)\s*$/i.exec(ln.text), top = this.ifs[this.ifs.length - 1];
+    if (!m) return !!top && !top.on;
+    if (!m[1] && !m[3]) {
+      const outer = !top || top.on, c = { on: false, done: true, outer, no: ln.no };
+      this.ifs.push(c); // (before the condition: if that's an error, its `end if` still belongs to it)
+      if (outer) c.on = c.done = holds(m[2], this);
+      return true;
+    }
+    if (!top) err(`'${(m[1] ? 'else if' : m[3]).toLowerCase()}' without 'if'`);
+    if (m[1]) { const open = top.outer && !top.done; top.on = false; if (open) top.on = top.done = holds(m[2], this); }
+    else if (/^else/i.test(m[3])) { top.on = top.outer && !top.done; top.done = true; }
+    else this.ifs.pop();
+    return true;
+  }
+
   /**
    * How often something is repeated or how much is reserved. It may depend on what comes after it (`times end - start
    * db 0`) as long as that settles; `times end nop` right before `end:` would grow with every pass.
@@ -653,7 +725,7 @@ class Assembler {
 
   doLine(ln) {
     this.curLine = ln.no;
-    try { this.statement(ln); } catch (e) {
+    try { if (this.nasm || !this.conditional(ln)) this.statement(ln); } catch (e) {
       if (!(e instanceof AsmError)) throw e;
       this.errors.push({ line: ln.no, msg: e.message });
     }
