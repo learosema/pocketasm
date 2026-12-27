@@ -76,7 +76,12 @@ public:
   uint32_t pelMask = 0xff;
   uint32_t loadSeg = 0x1000, loadBase = 0;
   uint8_t stopOnInt3 = 1;
+  /**
+   * After a stop, run() goes past the breakpoint it stopped at: 1 = the one at CS:IP when run() starts, 2 = the one at
+   * skipBpAt, until that instruction runs (an interrupt handler may run first and return to it).
+   */
   uint8_t skipBreakpointOnce = 0;
+  uint32_t skipBpAt = 0;
   double nextTick = 0;  // instruction count of the next timer interrupt (IRQ 0)
   double nextEvent = 0; // instruction count at which events() runs next
 

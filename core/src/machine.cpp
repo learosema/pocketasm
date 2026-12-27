@@ -931,8 +931,7 @@ int Machine::run(double budget) {
   CPU &c = cpu;
   c.csLin = c.segBase(CS); // (the host or the tests may have written CS; inside the CPU loadSeg keeps it)
   const double limit = c.icount + budget;
-  bool first = skipBreakpointOnce;
-  skipBreakpointOnce = 0;
+  if (skipBreakpointOnce == 1) { skipBreakpointOnce = 2; skipBpAt = c.linIP(); }
   while (c.icount < limit) {
     if (c.icount >= nextEvent || c.irqWindow) {
       if (c.irqWindow == 1 && c.icount < nextEvent && !irqNow()) c.irqWindow = 0; // (nothing to deliver: no need for events())
@@ -945,11 +944,12 @@ int Machine::run(double budget) {
       continue;
     }
     if (untilOn && c.ip == untilIp && c.s[CS] == untilCs && c.sp() >= untilSp) { untilOn = 0; skipBreakpointOnce = 1; return R_UNTIL; }
-    if (bpCount && !first) {
-      uint32_t a = c.linIP();
-      if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
+    if (!bpCount) skipBreakpointOnce = 0;
+    else {
+      const uint32_t a = c.linIP();
+      if (skipBreakpointOnce && a == skipBpAt) skipBreakpointOnce = 0;
+      else if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
-    first = false;
     if (__builtin_expect(c.fl & TF, 0)) c.traceStep(); // the trap flag: one instruction at a time, INT 1 after each
     else if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
       c.stepPaged();
