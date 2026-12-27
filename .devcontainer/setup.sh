@@ -21,9 +21,10 @@ rm -f ./*.deb
 python3 -m venv uc
 uc/bin/pip install -q unicorn==2.1.4
 
-# CMake (the base image has none; npm run build:core needs it)
+# CMake (the base image has none; npm run build:core needs it) and the 32-bit C library (fasm is a 32-bit program:
+# without it, it doesn't start and its tests are skipped)
 sudo apt-get update -qq
-sudo apt-get install -y -qq cmake
+sudo apt-get install -y -qq cmake libc6-i386
 
 # emsdk, the version in core/EMSDK_VERSION
 cd - >/dev/null
@@ -35,5 +36,12 @@ V=$(cat core/EMSDK_VERSION)
 # the app's dev dependencies and Chromium (with its system libraries) for the browser tests
 npm ci
 npx --yes playwright-core install --with-deps chromium
+
+# do both assemblers start? (tests for a missing one are skipped, not failed)
+C=$(mktemp -d)
+echo nop > "$C/a.asm"
+"$T/tools/usr/bin/nasm" -f bin -o "$C/nasm.bin" "$C/a.asm"
+"$T/tools/usr/bin/fasm" "$C/a.asm" "$C/fasm.bin" >/dev/null
+rm -r "$C"
 
 echo "PocketASM dev container ready: npm test, npm run test:e2e, npm run build:core"
