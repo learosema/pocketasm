@@ -190,7 +190,7 @@ x = $$`);
       assert.equal(error('%macro m 0\n nop\n%endmacro\n m 1'), "4: macro 'm' takes no parameters");
       assert.equal(error('macro m a {\n db a\n}\n m 1,2', 'fasm'), "4: macro 'm' takes at most 1 parameter, not 2");
       assert.equal(error('macro m a*, b {\n db 1\n}\n m ,2', 'fasm'), "4: macro 'm' needs its parameter 'a'");
-      assert.equal(error('macro m a {\n m a\n}\n nop\n m 1', 'fasm'), '5: macro nesting too deep');
+      assert.equal(error('macro m a {\n m a\n}\n nop\n m 1', 'fasm'), "5: unknown instruction 'm'");
     });
     it('NASM: a macro\'s lines are like any others: they define constants and macros, reserve space, have their own labels', { skip: skipUnless('nasm', ['-v']) }, () => {
       for (const src of [

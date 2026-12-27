@@ -270,7 +270,17 @@ macro pushall [reg] {
 - A name isn't replaced inside its own value, so `twice(twice(1))` is an error (nasm says so too).
 - `%xdefine` takes the constants in the value as they are at that line.
 
-FASM has neither: when NASM source is converted, macros of one name get a name each (`put_1`, `put_2`), and the value of
+**Names:**
+
+- Upper and lower case matter in the names of macros and constants. NASM has forms where they don't: `%imacro`,
+  `%idefine`, `%ixdefine`, `%iassign`.
+- A macro can be named like an instruction and use that instruction: in `%macro push 2` (or `macro push a, b {`), `push`
+  is the instruction. In FASM, a macro's name inside itself is the macro of that name before it, if there was one.
+- `%rmacro` (NASM) is a macro that can use itself.
+- `%unmacro name 2` (NASM) removes the macro with that number of parameters. `purge name` (FASM) removes the last one of
+  that name, so the one before it counts again; `restruc name` does it for a `struc`.
+
+FASM has no macros with different numbers of parameters and no `%define` with parameters: when NASM source is converted, macros of one name get a name each (`put_1`, `put_2`), and the value of
 a `%define` with parameters is written out where it's used.
 
 When NASM macros are converted to FASM, the parameters take their names from the
