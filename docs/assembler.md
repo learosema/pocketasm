@@ -24,9 +24,10 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes; integers and expressions exactly up to 64 bits) and ten-byte values (FPU) |
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
-| `equ` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text) | constants |
-| `%define` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`) |
+| `equ` `restore` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back |
+| `%define` `%xdefine` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; `%xdefine` takes the constants in its value as they are now; both can be set again, `%undef name` removes one) |
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
+| `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
@@ -128,7 +129,7 @@ NASM's `strict` keeps an immediate at the size you write: `cmp ax, strict word 5
 Instructions between two registers can be encoded in two ways: `mov ax, bx` is 89 D8 or 8B C3. PocketASM writes the first
 one, like nasm and FASM. In NASM syntax, `%pragma pocketasm regs r,rm` switches to the second one from that line on, for
 `mov`, `add`, `or`, `adc`, `sbb`, `and`, `sub`, `xor` and `cmp`; `%pragma pocketasm regs rm,r` switches back. Source made
-from an executable uses it when most of the program is encoded that way. nasm ignores the line: the program does the same
+from an executable uses it for the parts of the program that are encoded that way. nasm ignores the line: the program does the same
 there, but its bytes differ. Other `%pragma` lines are ignored.
 
 ## Memory operands
@@ -204,10 +205,27 @@ NASM:
         setdac  1, 63, 0, 0
 ```
 
-Parameters are `%1` … `%9`; `%%name` is a label that is new for every use of the macro. `%macro name 1-3 5, 'x'` takes one
+Parameters are `%1`, `%2`, …; `%%name` is a label that is new for every use of the macro. `%macro name 1-3 5, 'x'` takes one
 to three parameters, with the default values 5 and 'x' for the second and third; with a `+` (`%macro name 2+`) the last
 one takes the rest of the line, commas included. Another number of parameters is an error (nasm says so too); a macro
 named like an instruction is only used with its own number, so `push ax` stays an instruction next to `%macro push 2`.
+
+- `%macro name 1-*` takes any number of parameters. `%0` is how many there are, `%{2:4}` a list of some, and `%rotate 1`
+  moves them all one place, so a [`%rep`](#repeating) can go through them:
+
+```nasm
+%macro pushall 1-*
+%rep %0
+        push    %1
+%rotate 1
+%endrep
+%endmacro
+        pushall ax, bx, si
+```
+
+- Joining names: `lab%1`, `%{1}_end`; `%+` joins what's on both sides, constants included (`lab %+ i`)
+- `{a, b}` is one parameter with a comma in it
+
 FASM:
 
 ```fasm
@@ -219,7 +237,23 @@ macro setdac index, r, g, b {
 ```
 
 with `local name` for labels inside, `name*` for a parameter that must be there, `name=5` for a default value, and `name&`
-as the last parameter for the rest of the line, commas included. When NASM macros are converted to FASM, the parameters take their names from the
+as the last parameter for the rest of the line, commas included.
+
+- Any number of parameters: with `macro name a, [b, c]`, the ones in brackets take as many groups as there are. The body is
+  repeated for each group. After `common` it's there once and `b` is the whole list; `reverse` goes from the last group to
+  the first, and `forward` is the normal order again.
+
+```fasm
+macro pushall [reg] {
+        push    reg
+}
+        pushall ax, bx, si
+```
+
+- Joining names: `lab#a`; `` `a`` makes a text of a name
+- `<a, b>` is one parameter with a comma in it
+
+When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
 
 ## Conditions
@@ -269,6 +303,42 @@ Each has an opposite with `n` (`%ifndef`, `%ifnidn`, …) and a form for further
 When NASM source is converted to FASM, conditions inside macros become `if`; those FASM has nothing for (such as
 `%ifnum`) stay as they are and need a change by hand.
 
+## Repeating
+
+`times` repeats one statement; these repeat any lines, also inside macros.
+
+```nasm
+%assign i 0                     ; a table of squares (NASM)
+%rep 16
+        dw      i*i
+%assign i i+1
+%endrep
+```
+
+```fasm
+repeat 16                       ; the same in FASM: % is 1, 2, 3, ...
+        dw      (%-1)*(%-1)
+end repeat
+```
+
+**NASM:** `%rep` takes a number, constants included, but no labels. `%exitrep` ends the block at once.
+
+**FASM** has two kinds. While it assembles, so labels and `=` constants work:
+
+- `repeat count` … `end repeat`; `%` is the number of the repetition, from 1 on (also in `times 3 db %`)
+- `while condition` … `end while`, with the same conditions as `if`
+- `break` leaves the innermost of the two
+
+Before it assembles, with the text of the block (the count can use `equ` constants only):
+
+- `rept 4 i { … }`: `i` is replaced by 1, 2, 3, 4; `rept 4 i:0` starts at 0
+- `irp r, ax, bx, <1, 2> { … }`: once for each part of the list; `< >` keeps commas together
+- `irps r, ax bx cx { … }`: once for each symbol
+
+Such a block inside a macro or another block is written with `\{` and `\}`.
+
+When NASM source is converted to FASM, `%rep` becomes `repeat`.
+
 ## Not supported
 
-`repeat`, structures, `group`, `wrt`, and output formats other than a flat binary and MZ.
+Structures, `group`, `wrt`, and output formats other than a flat binary and MZ.

@@ -129,17 +129,17 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
 
   /* 3 + 4. each instruction on its own (at its address, labels as their values): different bytes -> db; then the whole file */
   const asDb = new Set();
-  const pragma = regsPragma([...insns].map(([a, d]) => [a, d.len]), at);
+  const regs = regsPlan([...insns].map(([a, d]) => [a, d.len]), at, (a) => labelOf.has(a));
   const valueOf = new Map([...labelOf].map(([v, n]) => [n, v]));
   const cache = new Map();
   for (const [a, d] of insns) {
     const line = sourceOf(a, d, labelOf, refs, at);
     const relative = d.target !== undefined;
-    const key = relative ? null : line + '|' + Array.from({ length: d.len }, (_, k) => at(a + k)).join(','); // the same text can be other bytes (67h AC is lodsb too)
+    const key = relative ? null : regs.forms.get(a) + line + '|' + Array.from({ length: d.len }, (_, k) => at(a + k)).join(','); // the same text can be other bytes (67h AC is lodsb too)
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
       const used = (line.match(/\b(?:loc|dat|tab)_[0-9a-f]{4}\b/g) || []).map((n) => `${n} equ ${hx(valueOf.get(n))}`).join('\n');
-      const r = assemble(`${pragma}\n${used}\norg ${hx(a)}\n${line}\n`, { syntax: 'nasm' });
+      const r = assemble(`${REGS[regs.forms.get(a)]}\n${used}\norg ${hx(a)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === d.len && r.bytes.every((x, k) => x === at(a + k));
       if (key !== null) cache.set(key, good);
     }
@@ -157,10 +157,11 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
     push('; code the assembler would encode differently (the same instruction, other bytes).');
     push('');
     push(`        org ${hx(org)}`);
-    if (pragma) push(pragma + REGS_NOTE);
+    if (regs.lines.has(-1)) push(regs.lines.get(-1)); // (from the start on)
     push('');
     let a = org;
     while (a < end) {
+      if (regs.lines.has(a)) { if (lines[lines.length - 1] !== '') push(''); push(regs.lines.get(a)); }
       if (labelOf.has(a)) { if (lines[lines.length - 1] !== '') push(''); for (const l of above(does.routines.get(a))) push(l); push(`${labelOf.get(a)}:`); }
       const d = insns.get(a);
       if (d && !asDb.has(a)) {
@@ -211,23 +212,57 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
   return { text, ok, code, data: bytes.length - code, asDb: asDb.size, states: does.states };
 }
 
+const REGS = { 'r,rm': '%pragma pocketasm regs r,rm', 'rm,r': '%pragma pocketasm regs rm,r' };
+const REGS_NOTES = { 'r,rm': '  ; mov ax, bx is 8B C3 here, not 89 D8 (other assemblers ignore this line)', 'rm,r': '  ; mov ax, bx is 89 D8 again' };
+const SWITCH_COST = 3; // a switch must save more db lines than this
+
 /**
- * The line that makes the assembler write register-to-register instructions the way most of the program's are encoded
- * (`mov ax, bx`: 89 D8 like nasm, or 8B C3 like most C and Pascal compilers); '' if that's nasm's way already.
- * `code`: [address, length] of the instructions.
+ * The lines that make the assembler write register-to-register instructions the way the program's are encoded:
+ * `mov ax, bx` as 89 D8 like nasm (rm,r), or as 8B C3 like most C and Pascal compilers (r,rm). A program can be made of
+ * parts with different ones; single odd instructions in between aren't worth a switch. `code`: [address, length] of the
+ * instructions; labelled(address): a good place for the line. Returns { lines: address -> the line before it (-1: at the top), forms:
+ * instruction's address -> the form that's on there }.
  */
-function regsPragma(code, at) {
-  let load = 0;
-  for (const [a, len] of code) {
+function regsPlan(code, at, labelled) {
+  const list = [...code].sort((a, b) => a[0] - b[0]);
+  const formOf = ([a, len]) => {
     let k = 0;
     while (k < len && PREFIX.has(at(a + k))) k++;
     const op = at(a + k);
-    if (len - k !== 2 || at(a + k + 1) < 0xc0) continue;
-    if ((op >= 0x88 && op <= 0x8b) || (op < 0x40 && (op & 7) < 4)) load += op & 2 ? 1 : -1;
+    if (len - k !== 2 || at(a + k + 1) < 0xc0) return null;
+    return (op >= 0x88 && op <= 0x8b) || (op < 0x40 && (op & 7) < 4) ? (op & 2 ? 'r,rm' : 'rm,r') : null;
+  };
+  const both = list.map((x, i) => ({ i, form: formOf(x) })).filter((x) => x.form);
+  // the cheapest way through: an instruction in the other form costs 1, a switch SWITCH_COST (nasm's form is on at first)
+  let cost = { 'rm,r': 0, 'r,rm': 1 };
+  const from = [];
+  for (const { form } of both) {
+    const next = {}, step = {};
+    for (const f of ['rm,r', 'r,rm']) {
+      const other = f === 'rm,r' ? 'r,rm' : 'rm,r', stay = from.length === 0 || cost[f] <= cost[other] + SWITCH_COST;
+      step[f] = stay ? f : other;
+      next[f] = (stay ? cost[f] : cost[other] + SWITCH_COST) + (form === f ? 0 : 1);
+    }
+    cost = next;
+    from.push(step);
   }
-  return load > 0 ? '%pragma pocketasm regs r,rm' : '';
+  const chosen = [];
+  for (let k = both.length - 1, f = cost['rm,r'] <= cost['r,rm'] ? 'rm,r' : 'r,rm'; k >= 0; k--) { chosen[k] = f; f = from[k][f]; }
+  const lines = new Map(), forms = new Map(), starts = new Map(); // starts: index in `list` -> the form from there on
+  let on = 'rm,r';
+  both.forEach(({ i }, k) => {
+    if (chosen[k] === on) return;
+    on = chosen[k];
+    // in front of the last label since the instruction before; the first one: at the top of the source
+    let p = k > 0 ? i : 0;
+    if (k > 0) for (let q = i; q > both[k - 1].i; q--) if (labelled(list[q][0])) { p = q; break; }
+    lines.set(k > 0 ? list[p][0] : -1, REGS[on] + REGS_NOTES[on]);
+    starts.set(p, on);
+  });
+  on = 'rm,r';
+  list.forEach(([a], i) => { on = starts.get(i) ?? on; forms.set(a, on); });
+  return { lines, forms };
 }
-const REGS_NOTE = '  ; mov ax, bx is 8B C3 here, not 89 D8 (other assemblers ignore this line)';
 
 /** An instruction's source: jump targets and data references as labels, the encoding's size where it's ambiguous. */
 function sourceOf(a, d, labelOf, refs, at) {
@@ -509,7 +544,7 @@ function disassembleExe(bytes, name) {
 
   /* 3. each instruction on its own (at its address, the names as their values); then the whole file */
   const asDb = new Set();
-  const pragma = regsPragma([...insns].map(([p, ins]) => [p, ins.d.len]), at);
+  const regs = regsPlan([...insns].map(([p, ins]) => [p, ins.d.len]), at, (p) => labelOf.has(p));
   const nameValue = (n) => {
     let mm;
     if ((mm = /^seg_([0-9a-f]{4})$/.exec(n))) return parseInt(mm[1], 16);
@@ -521,11 +556,11 @@ function disassembleExe(bytes, name) {
   for (const [p, ins] of insns) {
     const line = lineOf(p, ins);
     if (line === null) { asDb.add(p); continue; }
-    const key = ins.d.target !== undefined || ins.d.far ? null : line + '|' + Array.from({ length: ins.d.len }, (_, k) => at(p + k)).join(',');
+    const key = ins.d.target !== undefined || ins.d.far ? null : regs.forms.get(p) + line + '|' + Array.from({ length: ins.d.len }, (_, k) => at(p + k)).join(',');
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
       const used = [...new Set(line.match(/\b(?:seg|s|loc|tab|dat)_[0-9a-f]{4}(?:_[0-9a-f]{4})?\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
-      const r = assemble(`${pragma}\n${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
+      const r = assemble(`${REGS[regs.forms.get(p)]}\n${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === ins.d.len && r.bytes.every((x, k) => x === at(p + k));
       if (key !== null) cache.set(key, good);
     }
@@ -558,7 +593,7 @@ function disassembleExe(bytes, name) {
     push('; in the comment are code the assembler would encode differently.');
     push('');
     push('        org 0');
-    if (pragma) push(pragma + REGS_NOTE);
+    if (regs.lines.has(-1)) push(regs.lines.get(-1)); // (from the start on)
     push('');
     for (const v of imgSegs) push(`${segName(v)} equ (${segLabel(v)} - image) / 16`);
     for (const v of [...outSegs].sort((a, b) => a - b)) push(`${segName(v)} equ ${hx(v)}`.padEnd(44) + '; (beyond the program in the file)');
@@ -596,6 +631,7 @@ function disassembleExe(bytes, name) {
     let p = 0;
     const placed = new Set(); // segment labels written (the others start inside an instruction: an equ at the end)
     while (p < N) {
+      if (regs.lines.has(p)) { if (lines[lines.length - 1] !== '') push(''); push(regs.lines.get(p)); }
       if (segs.has(p / 16) && p % 16 === 0) { push(''); push(`${segLabel(p / 16)}:`); placed.add(p / 16); }
       if (labelOf.has(p)) { if (lines[lines.length - 1] !== '' && !/^s_/.test(lines[lines.length - 1])) push(''); for (const l of above(does.routines.get(p))) push(l); push(`${labelOf.get(p)}:${guessed.has(p) ? '  ; (nothing visible leads here: found by how it looks)' : ''}`); }
       const ins = insns.get(p);

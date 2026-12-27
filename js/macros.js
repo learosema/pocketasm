@@ -2,13 +2,13 @@
 //
 // A macro's body is kept as it's written. Each use puts the parameters and new names for the local labels in, and the
 // result goes through the same steps as any other line: so a macro can use and define macros and constants.
-// NASM: %macro name 2 ... %endmacro, %1 ... %9, %%label. Its lines are translated (nasm.js) after that.
-// FASM: macro name a, b* , c=5, rest& { ... }, local label.
+// NASM: %macro name 2 ... %endmacro, %1, %{1}, %0, %rotate, %%label, %+. Its lines are translated (nasm.js) after that.
+// FASM: macro name a, b* , c=5, rest& { ... }, [a, b] with forward / reverse / common, local label, #, `name.
+// Repeated blocks work the same way: NASM's %rep, FASM's rept, irp and irps (repeat and while: asm.js, while assembling).
 
-import { NasmLines, macroHeader, outsideText, PARAMETER, LOCAL } from './nasm.js';
+import { NasmLines, macroHeader, outsideText, fillNasm } from './nasm.js';
 
 const IDENT = '[A-Za-z_.@][\\w.@$]*';
-const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Splits at `sep`, but not inside quotes or brackets. */
 export function splitTop(s, sep = ',') {
@@ -47,135 +47,268 @@ const fail = (line, msg) => { throw Object.assign(new Error(msg), { macroLine: l
 /* ------------------------------------------------------------------ the two syntaxes */
 
 /*
- * A syntax: define(lines, i) -> the macro that's defined at lines[i]: { name, macro, next (the line after it) };
- * macro: { min, max (parameters), rest (the last one takes the rest of the line), params, body: [text] }
- * use(macro, args, unique) -> the body's lines for one use
- * line(text, no) -> the line for the assembler; null where a macro's definition starts; end(no): after the last line
+ * A syntax: define(lines, i, unique) -> what starts at lines[i]: a macro { name, macro, next (the line after it) } or a
+ * repeated block { count, round(k) -> its lines [{ text, no }] the k-th time (from 0), next, label (in front of it) };
+ * macro: { min, max (parameters), rest (the last one takes the rest of the line), params, body: [{ text, no }] }
+ * args(text) -> the parameters of a use, as they're written; plain(arg): without the brackets that keep commas together
+ * use(macro, args, unique) -> { lines: the body for one use, frame: what fill(text, frame) puts into each line when its
+ * turn comes (NASM: %rotate changes it on the way) }
+ * line(text, no) -> the line for the assembler, with the text constants replaced; null where a macro's definition or a
+ * repeated block starts;
+ * end(no): after the last line; state() / reset(state): the open conditions, for leaving a block early
  */
 
 const nasmSyntax = (options) => {
   const translate = new NasmLines(options);
   return {
-    define(lines, i) {
-      const head = macroHeader(stripComment(lines[i].text));
+    define(lines, i, unique, first) {
+      const rep = /^\s*%rep\b(.*)$/i.exec(stripComment(first)), word = rep ? 'rep' : 'macro';
+      const start = new RegExp(`^\\s*%${word}\\b`, 'i'), stop = new RegExp(`^\\s*%end${word}\\b`, 'i');
       let end = i + 1;
       for (let inner = 0; end < lines.length; end++) { // (a macro can define macros)
-        if (/^\s*%macro\b/i.test(lines[end].text)) inner++;
-        else if (/^\s*%endmacro\b/i.test(lines[end].text) && --inner < 0) break;
+        if (start.test(lines[end].text)) inner++;
+        else if (stop.test(lines[end].text) && --inner < 0) break;
       }
-      if (end >= lines.length) fail(lines[i].no, "'%macro' without '%endmacro'");
-      return { name: head.name, macro: { ...head, body: lines.slice(i + 1, end).map((l) => stripComment(l.text)).filter((l) => l.trim()) }, next: end + 1 };
+      if (end >= lines.length) fail(lines[i].no, `'%${word}' without '%end${word}'`);
+      if (rep) { const body = lines.slice(i + 1, end); return { count: translate.repCount(rep[1], lines[i].no), round: () => body, next: end + 1 }; }
+      const head = macroHeader(stripComment(first));
+      return { name: head.name, macro: { ...head, body: lines.slice(i + 1, end).map(({ text, no }) => ({ text: stripComment(text), no })).filter((l) => l.text.trim()) }, next: end + 1 };
     },
-    use({ body, defaults, min }, args, unique) {
-      const locals = new Map();
-      const local = (_, n) => { if (!locals.has(n)) locals.set(n, unique('L_' + n)); return locals.get(n); };
-      return body.map((l) => outsideText(l, (code) => code.replace(LOCAL, local)))
-        .map((l) => outsideText(l, (code) => code.replace(PARAMETER, (_, d) => args[d - 1] || defaults[d - 1 - min] || '')));
+    args: (text) => splitTop(text).map((a) => a.trim()),
+    plain: (arg) => (/^\{.*\}$/.test(arg) ? arg.slice(1, -1).trim() : arg),
+    use({ body, defaults, min }, given, unique) {
+      const args = [...given];
+      for (let i = args.length; i - min < defaults.length; i++) args.push(defaults[i - min]);
+      return { lines: body, frame: { args, locals: new Map(), unique } };
     },
-    line: (text, no) => translate.line(text, no),
+    fill: fillNasm,
+    rotate({ args }, text, no) {
+      if (!args.length) fail(no, "'%rotate' in a macro without parameters");
+      const n = translate.number(text, (msg) => fail(no, msg.replace(/^%if/, '%rotate'))) % args.length;
+      args.push(...args.splice(0, n < 0 ? n + args.length : n));
+    },
+    line(text, no) { const s = translate.line(translate.join(text), no); return s && translate.join(translate.expand(s, translate.texts)); },
     end: (no) => translate.end(no),
+    state: () => translate.conds.length,
+    reset(n) { translate.conds.length = n; },
   };
 };
 
-const FASM_HEADER = new RegExp(`^\\s*macro\\s+(${IDENT})\\s*([^{]*)(\\{.*)?$`, 'i');
-const fasmSyntax = {
-  define(lines, i) {
-    const m = FASM_HEADER.exec(stripComment(lines[i].text)), { no } = lines[i];
-    // name, name* (required), name=default; the last one with & takes the rest of the line, commas included
-    const params = splitTop(m[2]).map((p) => p.trim()).filter(Boolean).map((p) => {
-      const rest = p.endsWith('&');
-      const [name, ...d] = p.replace(/\s*&$/, '').split('=');
-      return { name: name.replace(/\*\s*$/, '').trim(), def: d.join('=').trim(), required: /\*\s*$/.test(name), rest };
-    });
-    if (params.slice(0, -1).some((p) => p.rest)) fail(no, "only a macro's last parameter can take the rest of the line (&)");
-    let cur = m[3], j = i;
-    if (cur === undefined) {
-      j++;
-      while (j < lines.length && !stripComment(lines[j].text).trim()) j++;
-      cur = stripComment(lines[j]?.text ?? '').trim();
-      if (!cur.startsWith('{')) fail(no, `macro '${m[1]}' is missing '{'`);
-    }
-    // the body goes to the matching brace
-    let depth = 0, text = '';
-    for (;;) {
-      let done = false;
-      for (let k = 0; k < cur.length; k++) {
-        if (cur[k] === '{') depth++;
-        else if (cur[k] === '}' && --depth === 0) { cur = cur.slice(0, k); done = true; break; }
-      }
-      text += cur + '\n';
-      if (done) break;
-      if (++j >= lines.length) fail(no, `macro '${m[1]}' is missing '}'`);
-      cur = stripComment(lines[j].text);
-    }
-    const body = text.replace(/^\s*\{/, '').split('\n').map((l) => l.replace(/^\s*\{/, '')).filter((l) => l.trim());
-    return { name: m[1], macro: { min: 0, max: params.length, rest: !!params[params.length - 1]?.rest, params, body }, next: j + 1 };
-  },
-  use({ params, body }, args, unique) {
-    const names = new Map(params.map((p, i) => [p.name, args[i] || p.def])), lines = [];
-    for (const l of body) {
-      const local = /^\s*local\s+(.*)$/i.exec(l);
-      if (local) for (const n of local[1].split(',')) names.set(n.trim(), unique(n.trim())); else lines.push(l);
-    }
-    return lines.map((l) => outsideText(l, (code) => code.replace(new RegExp(IDENT, 'g'), (w) => names.get(w) ?? w)));
-  },
-  line(text) { const s = stripComment(text); return FASM_HEADER.test(s) ? null : s; },
-  end() {},
+const FASM_BLOCK = new RegExp(`^\\s*(?:(?:(${IDENT})\\s*:\\s*)?(rept|irps?)\\b(?!\\s*:)|macro\\s+(${IDENT}))\\s*`, 'i');
+const hideQuoted = (s) => s.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, (q) => '_'.repeat(q.length));
+/** Splits at commas, but not inside < > (plainGroup takes those off). */
+const splitGroups = (s) => {
+  const out = [], opens = (t) => /^(?:[\w.@$*]+\s*=\s*)?</.test(t) && (hideQuoted(t).match(/</g) ?? []).length > (hideQuoted(t).match(/>/g) ?? []).length;
+  for (const part of splitTop(s)) if (out.length && opens(out.at(-1))) out[out.length - 1] += ',' + part.trimEnd(); else out.push(part.trim());
+  return out;
 };
+const plainGroup = (p) => (/^<.*>$/.test(p) ? p.slice(1, -1).trim() : p);
+/** The symbols of a text, for irps: names, numbers, text in quotes, other characters one by one. */
+const symbolsOf = (s) => s.match(/'(?:[^']|'')*'|"(?:[^"]|"")*"|[^\s+\-*/=<>()[\]{}:,|&~#`\\'"]+|\S/g) ?? [];
+/** name, name* (required), name=default; & (the rest of the line, commas included) */
+const fasmParameter = (p) => {
+  const rest = p.endsWith('&'), [name, ...d] = p.replace(/\s*&$/, '').split('=');
+  return { name: name.replace(/\*\s*$/, '').trim(), def: plainGroup(d.join('=').trim()), required: /\*\s*$/.test(name), rest };
+};
+
+/** What starts at lines[i] and has its body in { }: { header (the text before it), body: [{ text, no }], next }. */
+function fasmBlock(lines, i, what) {
+  const { no } = lines[i], first = stripComment(lines[i].text), brace = (s) => /(?<!\\)\{/.exec(hideQuoted(s))?.index ?? -1;
+  let at = brace(first), j = i, cur = first;
+  const header = at < 0 ? first : first.slice(0, at);
+  if (at < 0) {
+    do cur = stripComment(lines[++j]?.text ?? ''); while (j < lines.length && !cur.trim());
+    if (!cur.trim().startsWith('{')) fail(no, `${what} is missing '{'`);
+    at = brace(cur);
+  }
+  cur = cur.slice(at + 1);
+  // the body goes to the matching brace; \{ and \} are for a block inside of it
+  const body = [];
+  for (let depth = 1; ;) {
+    const hidden = hideQuoted(cur);
+    let end = -1;
+    for (let k = 0; k < cur.length && end < 0; k++) {
+      if (hidden[k] === '\\') { while (hidden[k + 1] === '\\') k++; k++; } else if (hidden[k] === '{') depth++; else if (hidden[k] === '}' && --depth === 0) end = k;
+    }
+    const text = end < 0 ? cur : cur.slice(0, end);
+    if (text.trim()) body.push({ text, no: lines[j].no });
+    if (end >= 0) return { header, body, next: j + 1 };
+    if (++j >= lines.length) fail(no, `${what} is missing '}'`);
+    cur = stripComment(lines[j].text);
+  }
+}
+
+const FASM_WORD = new RegExp(`'(?:[^']|'')*'|"(?:[^"]|"")*"|\\\\+(?:${IDENT}|\\S)|[0-9][\\w.@$]*|${IDENT}|\\s+|.`, 'g');
+/** A line with `names` (name -> text) put in; a#b joins two words or texts, `name makes it a text, a \\ protects a word once. */
+function fillFasm(text, names) {
+  let out = '', join = false, quote = false, last = ''; // (last: the text in quotes that `out` ends with)
+  for (const [w] of text.matchAll(FASM_WORD)) {
+    if (w === '#') { out = out.trimEnd(); join = true; continue; }
+    if (w === '`') { quote = true; continue; }
+    if (!w.trim()) { if (!join && !quote) out += w; continue; }
+    let t = w[0] === '\\' ? w.slice(1) : names.get(w) ?? w;
+    if (quote && t) { const [first] = symbolsOf(t); if (!/^['"]/.test(first)) t = `'${first}'` + t.slice(first.length); }
+    if (join && last && /^(['"])(?:(?!\1).|\1\1)*\1$/.test(t)) { // 'ab'#"cd"
+      const both = [last, t].map((q) => q.slice(1, -1).replaceAll(q[0] + q[0], q[0])).join('');
+      out = out.slice(0, -last.length);
+      t = `'${both.replaceAll("'", "''")}'`;
+    } else if (join && t && (last || /^['"]/.test(t))) t = ' ' + t;
+    out += t;
+    if (t) last = /^\s*(['"]).*\1$/.test(t) ? t.trim() : '';
+    join = quote = false;
+  }
+  return out;
+}
+
+/**
+ * The lines of one use of a { } body. groups: for each repetition the names -> texts of the [a, b] parameters (one empty
+ * group if there are none); common: the same for the parts that see all of them at once. local names a new label.
+ */
+function useFasm(body, names, unique, groups = [[]], common = []) {
+  const parts = [{ how: 'forward', lines: [] }];
+  for (const l of body) {
+    const m = /^\s*(forward|reverse|common)\b(?!\s*:)\s*(.*)$/i.exec(l.text);
+    if (m) parts.push({ how: m[1].toLowerCase(), lines: m[2] ? [{ ...l, text: m[2] }] : [] }); else parts.at(-1).lines.push(l);
+  }
+  const each = groups.map((g) => new Map([...names, ...g])), all = new Map([...names, ...common]), out = [];
+  for (const { how, lines } of parts) {
+    const locals = lines.map((l) => /^\s*local\s+(.*)$/i.exec(l.text)?.[1].split(',').map((n) => n.trim()));
+    for (const n of locals.flat()) if (n) { if (how === 'common') { const u = unique(n); for (const m of [all, ...each]) m.set(n, u); } else for (const m of each) m.set(n, unique(n)); }
+    const rest = lines.filter((_, i) => !locals[i]);
+    for (const m of how === 'common' ? [all] : how === 'reverse' ? [...each].reverse() : each) for (const l of rest) out.push({ text: fillFasm(l.text, m), no: l.no });
+  }
+  return out;
+}
+
+/** FASM's text constants: name equ value, restore name. A value is taken as it is at that line (`x equ x+1` adds up). */
+const fasmConstants = () => {
+  const all = new Map(); // name -> its values, the last one counts
+  const equ = new RegExp(`^\\s*(${IDENT})\\s+equ\\b\\s*(.*)$`, 'i');
+  const expand = (s) => (all.size ? outsideText(s, (code) => code.replace(/[\w.@$]+/g, (w) => all.get(w)?.at(-1) ?? w)) : s);
+  return (s) => {
+    const c = equ.exec(s), restore = new RegExp(`^\\s*restore\\s+(${IDENT}(?:\\s*,\\s*${IDENT})*)\\s*$`, 'i').exec(s);
+    if (c) { const value = expand(c[2].trim()); if (all.has(c[1])) all.get(c[1]).push(value); else all.set(c[1], [value]); return ''; }
+    if (restore) { for (const n of restore[1].split(',')) { const values = all.get(n.trim()); if (values?.pop() !== undefined && !values.length) all.delete(n.trim()); } return ''; }
+    return expand(s);
+  };
+};
+
+const fasmSyntax = (evaluate, constants = fasmConstants()) => ({
+  define(lines, i, unique) {
+    const [start, label, loop, name] = FASM_BLOCK.exec(stripComment(lines[i].text)), { no } = lines[i];
+    const { header, body, next } = fasmBlock(lines, i, name ? `macro '${name}'` : `'${loop.toLowerCase()}'`), rest = header.slice(start.length).trim();
+    if (name) {
+      const list = splitGroups(rest).filter(Boolean), group = list.findIndex((p) => p.startsWith('['));
+      if (group >= 0 && group < list.length - 1) fail(no, 'a [group] of parameters must be the last one');
+      const params = (group < 0 ? list : [...list.slice(0, group), ...splitGroups(list[group].replace(/^\[|\]$/g, ''))]).map(fasmParameter);
+      if (group >= 0 && params.at(-1).rest) fail(no, 'parameters in [ ] can\'t take the rest of the line (&)');
+      if (params.slice(0, -1).some((p) => p.rest)) fail(no, "only a macro's last parameter can take the rest of the line (&)");
+      return { name, macro: { min: 0, max: group < 0 ? params.length : Infinity, group, rest: !!params.at(-1)?.rest, params, body }, next };
+    }
+    const block = (count, names) => ({ count, round: (k) => useFasm(body, new Map(names(k)), unique), next, label });
+    if (loop.toLowerCase() === 'rept') { // rept count name:start, ...
+      const m = new RegExp(`^(.*?)(?:\\s+(${IDENT}\\s*(?:[:,].*)?))?$`).exec(constants(rest)), number = (text) => evaluate(text, no, 'rept');
+      const counters = m[2] ? splitTop(m[2]).map((c) => { const [n, ...from] = c.split(':'); return [n.trim(), from.length ? number(from.join(':')) : 1]; }) : [];
+      const count = number(m[1]);
+      if (!Number.isInteger(count) || count < 0) fail(no, `rept: ${m[1].trim()} is no number of repetitions`);
+      return block(count, (k) => counters.map(([n, from]) => [n, String(from + k)]));
+    }
+    const [first, ...list] = splitTop(rest), p = fasmParameter(first.trim());
+    if (!new RegExp(`^${IDENT}$`).test(p.name) || !list.length) fail(no, `${loop.toLowerCase()} needs a name and a list: ${loop.toLowerCase()} x, ${loop.length === 3 ? '1, 2, 3' : '1 2 3'}`);
+    const values = loop.length === 3 ? splitGroups(constants(list.join(','))).map(plainGroup) : symbolsOf(constants(list.join(',')));
+    if (p.required && values.some((v) => !v)) fail(no, `irp needs a value for '${p.name}'`);
+    return block(values.length, (k) => [[p.name, values[k] || p.def]]);
+  },
+  args: splitGroups,
+  plain: plainGroup,
+  use({ params, body, group }, args, unique) {
+    if (group < 0) return { lines: useFasm(body, new Map(params.map((p, i) => [p.name, args[i] || p.def])), unique) };
+    const many = params.slice(group), rounds = [];
+    for (let i = group; i === group || i < args.length; i += many.length) rounds.push(many.map((p, k) => [p.name, args[i + k] || p.def]));
+    const together = many.map((p, k) => [p.name, rounds.map((g) => g[k][1]).join(',')]);
+    return { lines: useFasm(body, new Map(params.slice(0, group).map((p, i) => [p.name, args[i] || p.def])), unique, rounds, together) };
+  },
+  line(text) { const s = stripComment(text); return FASM_BLOCK.test(s) ? null : constants(s); },
+  end() {},
+  state: () => 0,
+  reset() {},
+});
 
 /* ------------------------------------------------------------------ expanding */
 
 /**
  * The source's lines -> [{ text, no }]: no macros and text constants left, in the assembler's own (FASM-like) syntax;
  * `no` is the line it comes from (for a macro: where it's used). isInstruction(name): NASM uses a macro named like an
- * instruction only with its own number of parameters. Errors are thrown with `macroLine`.
+ * instruction only with its own number of parameters. evaluate(text, no, what): the number a FASM expression gives without
+ * labels. Errors are thrown with `macroLine`.
  */
-export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction = () => false } = {}) {
-  const macros = new Map(), syntax = nasm ? nasmSyntax({ mz, macro: (name) => macros.get(name.toLowerCase()) }) : fasmSyntax;
-  const constants = [], out = [];
-  let count = 0;
+const MOST_LINES = 200000; // (a typing mistake in a %rep shouldn't freeze the page)
+export function expandMacros(rawLines, { nasm = false, mz = false, isInstruction = () => false, evaluate = (text) => +text } = {}) {
+  const macros = new Map(), syntax = nasm ? nasmSyntax({ mz, macro: (name) => macros.get(name.toLowerCase()) }) : fasmSyntax(evaluate);
+  const out = [];
+  let count = 0, done = 0, loops = 0;
   const unique = (name) => `${name}__${++count}`;
-  const constant = new RegExp(`^\\s*(${IDENT})\\s+equ\\s+(.*)$`, 'i');
   const use = new RegExp(`^\\s*(?:(${IDENT})\\s*:\\s*)?(${IDENT})\\b\\s*(.*)$`);
 
   /** The parameters of a use; null: not this macro but the instruction of that name. */
   const parameters = (name, macro, text, no) => {
     const { min, max, rest, params } = macro;
-    const args = text.trim() ? splitTop(text).map((a) => a.trim()) : [], given = args.length;
+    const args = text.trim() ? syntax.args(text) : [], given = args.length;
     if ((given > max && !rest) || given < min) {
       if (nasm && isInstruction(name.toLowerCase())) return null;
       if (!max) fail(no, `macro '${name}' takes no parameters`);
-      const takes = rest ? `at least ${min}` : min === max ? `${max}` : nasm ? `${min} to ${max}` : `at most ${max}`;
+      const takes = rest || max === Infinity ? `at least ${min}` : min === max ? `${max}` : nasm ? `${min} to ${max}` : `at most ${max}`;
       fail(no, `macro '${name}' takes ${takes} parameter${/\b1$/.test(takes) ? '' : 's'}, not ${given}`);
     }
-    if (rest && max && given > max) args.push(args.splice(max - 1).join(', '));
+    if (rest && max && given >= max) { // (nasm: a {group} there is the whole parameter)
+      const tail = args.splice(max - 1);
+      return [...args.map(syntax.plain), nasm && syntax.plain(tail[0]) !== tail[0] ? syntax.plain(tail[0]) : tail.join(', ')];
+    }
     const missing = params?.find((p, i) => p.required && !args[i] && !p.def);
     if (missing) fail(no, `macro '${name}' needs its parameter '${missing.name}'`);
-    return args;
+    return args.map(syntax.plain);
   };
 
-  const run = (lines, depth) => {
+  /** Expands the lines into `out`; frame: the macro they're in (NASM). True if %exitrep ended them early. */
+  const run = (lines, depth, frame = null) => {
     for (let i = 0; i < lines.length;) {
       const { no } = lines[i];
+      if (++done > MOST_LINES + rawLines.length) fail(no, `macros and repeated blocks make more than ${MOST_LINES} lines`);
       if (depth > 30) fail(no, 'macro nesting too deep');
-      const text = syntax.line(lines[i].text, no);
-      if (text === null) { // a macro's definition
-        const { name, macro, next } = syntax.define(lines, i);
-        macros.set(name.toLowerCase(), macro);
-        i = next;
+      const source = frame ? syntax.fill(lines[i].text, frame) : lines[i].text, text = syntax.line(source, no);
+      if (text === null) { // a macro's definition or a repeated block
+        const block = syntax.define(lines, i, unique, source);
+        i = block.next;
+        if (block.macro) { macros.set(block.name.toLowerCase(), block.macro); continue; }
+        if (block.label) out.push({ text: block.label + ':', no });
+        loops++;
+        for (let k = 0; k < block.count; k++) {
+          const state = syntax.state();
+          if (++done > MOST_LINES + rawLines.length) fail(no, `macros and repeated blocks make more than ${MOST_LINES} lines`);
+          const left = run(block.round(k), depth + 1, frame);
+          if (!left && syntax.state() !== state) fail(no, "'%if' and '%endif' must both be inside '%rep'");
+          syntax.reset(state);
+          if (left) break;
+        }
+        loops--;
         continue;
       }
       i++;
-      const c = constant.exec(text);
-      if (c) { constants.push([new RegExp(`(?<![\\w.@$])${escRe(c[1])}(?![\\w.@$])`, 'g'), c[2].trim()]); continue; }
-      let s = text;
-      for (const [name, value] of constants) s = outsideText(s, (code) => code.replace(name, () => value));
-      const u = use.exec(s), macro = u && macros.get(u[2].toLowerCase());
+      if (nasm && /^\s*%(?:exitrep|endrep)\b/i.test(text)) {
+        if (/%endrep/i.test(text)) fail(no, "'%endrep' without '%rep'");
+        if (!loops) fail(no, "'%exitrep' outside of '%rep'");
+        return true;
+      }
+      const rotate = nasm && /^\s*%rotate\b(.*)$/i.exec(text);
+      if (rotate) { if (!frame) fail(no, "'%rotate' outside of a macro"); syntax.rotate(frame, rotate[1], no); continue; }
+      const s = text, u = use.exec(s), macro = u && macros.get(u[2].toLowerCase());
       const args = macro ? parameters(u[2], macro, u[3], no) : null;
       if (!args) { out.push({ text: s, no }); continue; }
       if (u[1]) out.push({ text: u[1] + ':', no });
-      run(syntax.use(macro, args, unique).map((l) => ({ text: l, no })), depth + 1);
+      const body = syntax.use(macro, args, unique);
+      if (run(body.lines.map(({ text: t }) => ({ text: t, no })), depth + 1, body.frame)) return true;
     }
+    return false;
   };
   run(rawLines.map((text, i) => ({ text, no: i + 1 })), 0);
   syntax.end(rawLines.length);

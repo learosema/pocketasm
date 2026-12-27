@@ -31,7 +31,7 @@ void Machine::mouseDims(int32_t &w, int32_t &h) const {
   else { w = 640; h = int32_t(rows()) * 8; } // 40 columns too: a cell is 16 wide then
 }
 
-/** Driver state as after INT 33h AX=0000h (also at machine reset; `installed` says whether a program called it). */
+/** Driver state as after INT 33h AX=0000h (also at machine reset; `installed` says whether a program uses the mouse). */
 void Machine::mouseReset() {
   const uint8_t inst = mouse.installed;
   const int32_t x = mouse.x, y = mouse.y;
@@ -147,9 +147,11 @@ bool Machine::int33() {
   uint32_t *r = cpu.r;
   const uint32_t ax = r[0] & 0xffff, bx = r[3] & 0xffff, cx = r[1] & 0xffff, dx = r[2] & 0xffff;
   auto set = [&](int reg, uint32_t v) { cpu.setReg(reg, 2, v & 0xffff); };
+  // reading the mouse, showing its cursor or setting a handler: the program uses the mouse, also when it never resets
+  // the driver (some only check that there is one)
+  if (ax == 0 || ax == 1 || ax == 3 || ax == 5 || ax == 6 || ax == 0x0b || ax == 0x0c || ax == 0x14 || ax == 0x21) mouse.installed = 1;
   switch (ax) {
     case 0x00: case 0x21:
-      mouse.installed = 1;
       mouseReset();
       set(0, 0xffff); set(3, 2);
       break;
