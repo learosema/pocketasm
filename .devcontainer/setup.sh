@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The dev container's tools, in the versions CI uses (.github/workflows/ci.yml): nasm 2.16.03, fasm 1.73.32 and
-# Unicorn 2.1.4 for the differential tests, Chromium for the browser tests, emsdk for the core. Into /opt/pocketasm.
+# Unicorn 2.1.4 for the differential tests, Chromium for the browser tests, emsdk for the core. Into /opt/pocketasm
+# (CMake, for the core's build: the distribution's package).
 set -euo pipefail
 T=/opt/pocketasm
 sudo mkdir -p "$T" && sudo chown "$(id -u):$(id -g)" "$T"
@@ -19,6 +20,10 @@ rm -f ./*.deb
 # Unicorn (the CPU reference)
 python3 -m venv uc
 uc/bin/pip install -q unicorn==2.1.4
+
+# CMake (the base image has none; npm run build:core needs it)
+sudo apt-get update -qq
+sudo apt-get install -y -qq cmake
 
 # emsdk, the version in core/EMSDK_VERSION
 cd - >/dev/null
