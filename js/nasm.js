@@ -31,7 +31,7 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
   const defines = new Map(); // %define / %assign name -> value text ('' for a flag)
   const conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
   const active = () => !conds.length || conds[conds.length - 1].on;
-  const skip = (raw) => out.push(readableParams && raw.trim() ? '; ' + raw.trim() : '');
+  const skip = (raw) => { const code = stripComment(raw).trim(); out.push(readableParams && code ? '; ' + code : ''); }; // (nasmToFasm adds the line's comment)
 
   const toLocal = (name) => 'L_' + name;
 
@@ -307,7 +307,7 @@ export function nasmToFasm(text) {
     const raw = lines[i];
     const codePart = stripComment(raw);
     const comment = raw.slice(codePart.length);
-    const conv = convertOperators(code).replace(/\s+$/, '');
+    const conv = (code.startsWith(';') ? code : convertOperators(code)).replace(/\s+$/, '');
     if (!comment) return conv;
     if (!conv.trim()) return codePart + comment;                 // a comment-only line keeps its indentation
     return (conv.length < codePart.length ? conv.padEnd(codePart.length) : conv + ' ') + comment;
