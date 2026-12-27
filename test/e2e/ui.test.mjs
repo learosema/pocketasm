@@ -654,10 +654,10 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
   it('hides the pointer over the screen while the mouse is captured, also when the program draws its own cursor (#132)', async () => {
     const page = await openApp(browser, server.url, { width: 800, height: 900 }); // (wide: the canvas moves to the screen window)
-    // the driver is in use, but its cursor is never shown; no Pointer Lock (it isn't always granted, and it hides the pointer itself)
+    // the program only reads the mouse: no reset, and the driver's cursor is never shown; no Pointer Lock (it isn't always granted, and it hides the pointer itself)
     await page.evaluate(() => { document.querySelector('#screen').requestPointerLock = () => Promise.reject(new Error('refused')); });
     const cursor = (want) => page.waitForFunction((c) => document.querySelector('#screen').style.cursor === c, want, { timeout: 5000 });
-    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\nagain:\n  mov ax, 3\n  int 33h\n  jmp again\n');
+    await setSource(page, 'org 100h\nagain:\n  mov ax, 3\n  int 33h\n  jmp again\n');
     await page.waitForFunction(() => window.__pocketasm.result?.ok);
     await run(page);
     await page.waitForFunction(() => window.__pocketasm.machine.mouse?.installed);
