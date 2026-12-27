@@ -31,6 +31,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
 | `struc` `istruc` `virtual` | `struc point` … `endstruc` | `struc point x, y { … }`, `virtual at 0` | structures, see [Structures](#structures) |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
+| `absolute` | `absolute 200h` | `virtual at 200h` | labels for memory outside of the program: `resb`, `resw`, … after it (up to the next `section`) take no room in it |
 | `section` `global` `extern` `cpu` | accepted | — | ignored in a flat binary; `segment` / `section` start a segment of an `.exe` |
 
 ## EXE files (MZ)

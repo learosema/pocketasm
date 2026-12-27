@@ -22,7 +22,7 @@ function stripComment(s) {
 /** Changes a line with `change`, but not what's in quotes. */
 export const outsideText = (s, change) => s.split(/('(?:[^']|'')*'|"(?:[^"]|"")*")/).map((part, i) => (i % 2 ? part : change(part))).join('');
 
-const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|absolute|warning)\b/i;
+const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|warning)\b/i;
 
 // in a macro: %1 or %{1}, %{2:4} (a list), %0 (how many), %%label
 const PARAMETER = /%(\d+)|%\{(-?\d+)(?::(-?\d+))?\}/g, LOCAL = /%%([A-Za-z_.@?$][\w.@$?#~]*)/g;
@@ -271,7 +271,7 @@ export class NasmLines {
 
     // [bits 16] / [org 100h] style directives
     m = /^\[\s*(.*?)\s*\]$/.exec(t);
-    if (m && /^(bits|org|section|segment|global|extern|cpu|default)\b/i.test(m[1])) { s = m[1]; t = s; }
+    if (m && /^(bits|org|section|segment|absolute|global|extern|cpu|default)\b/i.test(m[1])) { s = m[1]; t = s; }
 
     if ((m = /^%pragma\b\s*(.*)$/i.exec(t))) {
       const own = /^pocketasm\b\s*(.*)$/i.exec(m[1]);
@@ -283,6 +283,7 @@ export class NasmLines {
 
     // MZ (.exe, like NASM -f obj): `segment name [attributes]`; the combine type `stack` makes it the stack segment
     if (this.mz && (m = /^(?:segment|section)\s+([A-Za-z_.@?$][\w.@$?#~]*)(.*)$/i.exec(t))) return `segment ${m[1]}${/\bstack\b/i.test(m[2]) ? ' stack' : ''}`;
+    if (/^(?:section|segment)\b/i.test(t)) return 'pasm_section'; // (it ends `absolute`)
     if (IGNORED.test(s)) return '';
     if (/^bits\s+16\b/i.test(t)) return 'use16';
     if (/^bits\s+32\b/i.test(t)) return 'use32';
@@ -365,17 +366,20 @@ function macroNames(lines, headers) {
 
 /**
  * NASM's structures for FASM, which has no names for these: `virtual at 0` for struc (a line can become two), zeros up to
- * the member for istruc. Returns the change for one converted line after the other; join: FASM's # in macros.
+ * the member for istruc; `absolute` is a virtual too. Returns { line(code, join): the change for one converted line after the
+ * other (join: FASM's # in macros), end: what's missing after the last one }.
  */
 function structuresToFasm() {
-  let struc = '', inst = '';
-  return (code, join) => {
-    const m = new RegExp(`^(\\s*(?:${IDENT}\\s*:\\s*)?)(struc|endstruc|istruc|at|iend)(?![\\w.@$?#~:])\\s*(.*)$`, 'i').exec(code);
+  let struc = '', inst = '', absolute = null;
+  const line = (code, join) => {
+    const m = new RegExp(`^(\\s*(?:${IDENT}\\s*:\\s*)?)(struc|endstruc|istruc|at|iend|absolute|pasm_section)(?![\\w.@$?#~:])\\s*(.*)$`, 'i').exec(code);
     if (!m) return code;
     const [, pre, word, rest] = m, size = (name) => `${name}${join}_size`, fill = (to) => `${pre}times ${to}-($-_istruc) db 0`;
     switch (word.toLowerCase()) {
       case 'struc': { const [name, offset] = splitTop(rest).map((x) => x.trim()); struc = name; return `${pre}virtual at ${offset ?? 0}\n${name}:`; }
-      case 'endstruc': return struc ? `${pre}${size(struc)} = $-$$\nend virtual` : code;
+      case 'endstruc': return struc ? `${pre}${size(struc)} = $-$$\nend virtual${absolute === null ? '' : `\nend virtual\nvirtual at ${absolute}`}` : code; // (nasm: back to the start of `absolute`)
+      case 'absolute': { const before = absolute === null ? '' : 'end virtual\n'; absolute = rest.trim(); return `${before}${pre}virtual at ${absolute}`; }
+      case 'pasm_section': { const open = absolute !== null; absolute = null; return open ? 'end virtual' : ''; }
       case 'istruc': inst = rest.trim(); return `${pre}_istruc = $`;
       case 'at': {
         const [member] = splitTop(rest), data = rest.slice(member.length + 1).trim();
@@ -384,6 +388,7 @@ function structuresToFasm() {
       default: return inst ? fill(size(inst)) : code;
     }
   };
+  return { line, end: () => (absolute === null ? [] : ['end virtual']) };
 }
 
 /**
@@ -411,7 +416,7 @@ function toFasmLines(lines, known = null) {
     if (/^%pragma\b/i.test(t)) { nasm.translate(s, idx + 1); asComment(); return; }
     if (params || loops || loop) {
       if (/^%endmacro\b/i.test(t)) { out.push('}'); params = null; return; }
-      const brackets = /^\[\s*((?:bits|org|section|segment|global|extern|cpu|default)\b.*?)\s*\]$/i.exec(t);
+      const brackets = /^\[\s*((?:bits|org|section|segment|absolute|global|extern|cpu|default)\b.*?)\s*\]$/i.exec(t);
       const named = outsideText(brackets ? brackets[1] : params ? reserve(s) : s, (code) => code.replace(LOCAL, (_, n) => 'L_' + n)
         // (a parameter next to a word needs FASM's # between them; there's nothing for %0 and lists)
         .replace(PARAMETER, (all, n, from, to, at) => {
@@ -424,11 +429,11 @@ function toFasmLines(lines, known = null) {
         .replace(new RegExp(`^(\\s*)%assign\\s+(${IDENT})\\s+`, 'i'), '$1$2 = '));
       const condition = parseCondition(named.trim()), fasm = condition && toFasmCondition(condition);
       out.push(fasm ? /^\s*/.exec(named)[0] + fasm : params || /^\s*%/.test(named) ? named : /\S/.test(named) ? new NasmLines({ fasm: true }).translate(named, idx + 1) : '');
-      out.push(structures(groups(out.pop()), params ? '#' : ''));
+      out.push(structures.line(groups(out.pop()), params ? '#' : ''));
       return;
     }
     const head = macroHeader(t);
-    if (!head) { out.push(structures(groups(nasm.translate(s, idx + 1)), '')); return; }
+    if (!head) { out.push(structures.line(groups(nasm.translate(s, idx + 1)), '')); return; }
     headers.push({ ...head, i: idx });
     // what's in the body: %%locals, the highest %1 ... %9, other words
     const locals = new Set(), words = new Set();
@@ -451,7 +456,7 @@ function toFasmLines(lines, known = null) {
     out.push(`macro ${names.header(idx) ?? head.name} ${declared.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
   });
   nasm.end(lines.length);
-  return known || new Set(headers.map((h) => h.name.toLowerCase())).size === headers.length ? out : toFasmLines(lines, headers); // (again, with names)
+  return known || new Set(headers.map((h) => h.name.toLowerCase())).size === headers.length ? [...out, ...structures.end()] : toFasmLines(lines, headers); // (again, with names)
 }
 
 /**
@@ -608,7 +613,7 @@ const balanced = (s) => { let d = 0; for (const c of s) { if (c === '(') d++; el
 export function nasmToFasm(text) {
   const lines = text.replace(/\n$/, '').split('\n');
   const out = toFasmLines(lines).map((code, i) => {
-    const raw = lines[i];
+    const raw = lines[i] ?? ''; // (`absolute` can need a line after the last one)
     const codePart = stripComment(raw);
     const comment = raw.slice(codePart.length);
     const conv = (/^;|^\s*(?:else\s+)?if\b/.test(code) ? code : code.split('\n').map(convertOperators).join('\n')).replace(/\s+$/, '');
