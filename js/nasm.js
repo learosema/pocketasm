@@ -3,7 +3,7 @@
 //
 // Supported NASM subset: bits 16, org, db/dw/dd/dq/dt, resb/resw/resd/resq/rest, times N db/dw/dd/nop, equ, %define,
 // %assign, %macro/%endmacro (positional %1.., %%local labels), align/alignb, section/global/extern/cpu (ignored),
-// local .labels, C-like operator precedence (the expression evaluator switches precedence in NASM mode).
+// %pragma pocketasm regs r,rm | rm,r (other pragmas are ignored, like nasm does), local .labels, C-like operator precedence (the expression evaluator switches precedence in NASM mode).
 
 const IDENT = '[A-Za-z_.@?$][\\w.@$?#~]*';
 
@@ -68,6 +68,18 @@ export function translateNasm(lines, { readableParams = false, mz = false } = {}
     // [bits 16] / [org 100h] style directives
     let m = /^\[\s*(.*?)\s*\]$/.exec(t);
     if (m && /^(bits|org|section|segment|global|extern|cpu|default)\b/i.test(m[1])) { s = m[1]; t = s; }
+
+    if ((m = /^%pragma\b\s*(.*)$/i.exec(t))) {
+      const own = /^pocketasm\b\s*(.*)$/i.exec(m[1]);
+      if (own) {
+        const r = /^regs\s+(r\s*,\s*rm|rm\s*,\s*r)$/i.exec(own[1]);
+        if (!r) throw Object.assign(new Error("%pragma pocketasm: 'regs r,rm' or 'regs rm,r' expected"), { nasmLine: idx + 1 });
+        s = `pasm_regs ${r[1].replace(/\s/g, '').toLowerCase()}`;
+      } else s = '';
+      if (readableParams) s = '; ' + t; // (FASM has no such line)
+      out.push(s);
+      continue;
+    }
 
     if (macro) {
       if (/^%endmacro\b/i.test(t)) {

@@ -85,7 +85,9 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   `cmp` before it gives their size) become `dw` lists of labels (`tab_0130`), and the code they point at is followed
   too. Everything else stays `db` (data, or code reached in ways it can't see). An instruction that assembles to other
   bytes than the file has (the same instruction can often be encoded in two ways) is written as `db` with the
-  instruction in a comment. In a FASM project the file is called *HELLO.nasm*, as the disassembly is NASM syntax.
+  instruction in a comment. Where most of the program's instructions between two registers use the other encoding than
+  PocketASM's (many compilers do that), the source starts with `%pragma pocketasm regs r,rm` and they stay instructions
+  (see [Assembler](assembler.md)). In a FASM project the file is called *HELLO.nasm*, as the disassembly is NASM syntax.
 - **Code nothing visible leads to** (called through pointers or tables in the data) is found in an .EXE by how it looks:
   routines that start with `push bp` / `mov bp, sp`, what follows known code, far pointers the loader fixes up. It's
   taken only if it decodes to sensible instructions up to a `ret` or `jmp`, and its label has a comment that says so.

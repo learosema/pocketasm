@@ -517,6 +517,7 @@ class Assembler {
       this.pc = 0;
       this.org = null;
       code32 = false;
+      this.regsLoad = false; // %pragma pocketasm regs r,rm: `mov ax, bx` as 8B C3 instead of 89 D8
       // MZ (.exe): segments (linear base in the image, paragraph aligned), relocations, entry, stack, heap
       this.mz = this.format === 'mz' ? { entry: null, stack: null, heap: null } : null;
       this.prevSegs = this.segs || []; // forward references (`seg label` further down) use the previous pass's layout
@@ -957,6 +958,7 @@ class Assembler {
         return true;
       case 'use16': code32 = false; return true;
       case 'use32': code32 = true; return true;
+      case 'pasm_regs': if (!this.nasm) return false; this.regsLoad = rest.trim() === 'r,rm'; return true;
       case 'bits': { // (NASM's spelling; accepted in FASM mode too)
         const n = rest.trim();
         if (n === '32') code32 = true; else if (n === '16') code32 = false; else err('bits 16 or bits 32');
@@ -1634,9 +1636,9 @@ class Assembler {
         else if (short) { e.body.push(0x83); this.rm(e, idx, a); e.body.push(b.val & 0xff); }
         else { e.body.push(0x81); this.rm(e, idx, a); e.body.push(...le(b.val, s)); }
       }
-    } else if (b.k === 'r') {
+    } else if (b.k === 'r' && !(this.regsLoad && a.k === 'r')) {
       e.body.push(base + (s === 1 ? 0 : 1)); this.rm(e, b.n, a);
-    } else if (a.k === 'r' && b.k === 'm') {
+    } else if (a.k === 'r') {
       e.body.push(base + (s === 1 ? 2 : 3)); this.rm(e, a.n, b);
     } else err(`invalid operands for ${mn}`);
     return e.bytes();
@@ -1743,8 +1745,8 @@ class Assembler {
       e.mem = true; if (a.a32) e.a32 = true;
       e.body.push(s === 1 ? 0xa2 : 0xa3, ...le(a.disp.v, a.a32 ? 4 : 2)); return e.bytes();
     }
-    if (b.k === 'r') { e.body.push(s === 1 ? 0x88 : 0x89); this.rm(e, b.n, a); }
-    else if (a.k === 'r' && b.k === 'm') { e.body.push(s === 1 ? 0x8a : 0x8b); this.rm(e, a.n, b); }
+    if (b.k === 'r' && !(this.regsLoad && a.k === 'r')) { e.body.push(s === 1 ? 0x88 : 0x89); this.rm(e, b.n, a); }
+    else if (a.k === 'r') { e.body.push(s === 1 ? 0x8a : 0x8b); this.rm(e, a.n, b); }
     else err('invalid operands for mov');
     return e.bytes();
   }

@@ -126,6 +126,7 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
 
   /* 3 + 4. each instruction on its own (at its address, labels as their values): different bytes -> db; then the whole file */
   const asDb = new Set();
+  const pragma = regsPragma([...insns].map(([a, d]) => [a, d.len]), at);
   const valueOf = new Map([...labelOf].map(([v, n]) => [n, v]));
   const cache = new Map();
   for (const [a, d] of insns) {
@@ -135,7 +136,7 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
       const used = (line.match(/\b(?:loc|dat|tab)_[0-9a-f]{4}\b/g) || []).map((n) => `${n} equ ${hx(valueOf.get(n))}`).join('\n');
-      const r = assemble(`${used}\norg ${hx(a)}\n${line}\n`, { syntax: 'nasm' });
+      const r = assemble(`${pragma}\n${used}\norg ${hx(a)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === d.len && r.bytes.every((x, k) => x === at(a + k));
       if (key !== null) cache.set(key, good);
     }
@@ -151,6 +152,7 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
     push('; code the assembler would encode differently (the same instruction, other bytes).');
     push('');
     push(`        org ${hx(org)}`);
+    if (pragma) push(pragma + REGS_NOTE);
     push('');
     let a = org;
     while (a < end) {
@@ -203,6 +205,24 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
   for (const [a, d] of insns) if (!asDb.has(a)) code += d.len;
   return { text, ok, code, data: bytes.length - code, asDb: asDb.size };
 }
+
+/**
+ * The line that makes the assembler write register-to-register instructions the way most of the program's are encoded
+ * (`mov ax, bx`: 89 D8 like nasm, or 8B C3 like most C and Pascal compilers); '' if that's nasm's way already.
+ * `code`: [address, length] of the instructions.
+ */
+function regsPragma(code, at) {
+  let load = 0;
+  for (const [a, len] of code) {
+    let k = 0;
+    while (k < len && PREFIX.has(at(a + k))) k++;
+    const op = at(a + k);
+    if (len - k !== 2 || at(a + k + 1) < 0xc0) continue;
+    if ((op >= 0x88 && op <= 0x8b) || (op < 0x40 && (op & 7) < 4)) load += op & 2 ? 1 : -1;
+  }
+  return load > 0 ? '%pragma pocketasm regs r,rm' : '';
+}
+const REGS_NOTE = '  ; mov ax, bx is 8B C3 here, not 89 D8 (other assemblers ignore this line)';
 
 /** An instruction's source: jump targets and data references as labels, the encoding's size where it's ambiguous. */
 function sourceOf(a, d, labelOf, refs, at) {
@@ -475,6 +495,7 @@ function disassembleExe(bytes, name) {
 
   /* 3. each instruction on its own (at its address, the names as their values); then the whole file */
   const asDb = new Set();
+  const pragma = regsPragma([...insns].map(([p, ins]) => [p, ins.d.len]), at);
   const nameValue = (n) => {
     let mm;
     if ((mm = /^seg_([0-9a-f]{4})$/.exec(n))) return parseInt(mm[1], 16);
@@ -490,7 +511,7 @@ function disassembleExe(bytes, name) {
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
       const used = [...new Set(line.match(/\b(?:seg|s|loc|tab|dat)_[0-9a-f]{4}(?:_[0-9a-f]{4})?\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
-      const r = assemble(`${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
+      const r = assemble(`${pragma}\n${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === ins.d.len && r.bytes.every((x, k) => x === at(p + k));
       if (key !== null) cache.set(key, good);
     }
@@ -511,6 +532,7 @@ function disassembleExe(bytes, name) {
     push('; in the comment are code the assembler would encode differently.');
     push('');
     push('        org 0');
+    if (pragma) push(pragma + REGS_NOTE);
     push('');
     for (const v of imgSegs) push(`${segName(v)} equ (${segLabel(v)} - image) / 16`);
     for (const v of [...outSegs].sort((a, b) => a - b)) push(`${segName(v)} equ ${hx(v)}`.padEnd(44) + '; (beyond the program in the file)');
