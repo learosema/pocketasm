@@ -234,49 +234,68 @@ const exitsAfter = (x) => !!x.st || x.op === 'in' || x.op === 'out';
 /** Can it end before (the interpreter then runs it: a divide error)? */
 const exitsBefore = (x) => x.op === 'div';
 
+/** Where an instruction is, as one number: the segment and the offset (the same byte can be in several segments). */
+export const key = (cs, ip) => cs * 0x10000 + ip;
+const BIOS = 0xf000; // (its services run in the core)
+
 /**
- * The instructions reachable from `entry` through direct branches inside the code segment (at most `max`), as basic
- * blocks: { blocks: [{ addr, list, count }], index: Map(addr -> block number), returnSites, code: [[offset, length]] }.
+ * The instructions reachable from cs:entry through direct branches, as basic blocks: { blocks: [{ cs, addr, list, count }],
+ * index: Map(key(cs, addr) -> block number), returnSites (after near calls) and farSites (after direct far calls): [[cs, ip]],
+ * code: [[cs, offset, length]] }. mem(lin) reads a byte of the first megabyte.
+ * First the code in the entry's own segment (at most `max` instructions), then what direct far calls and jumps lead to,
+ * and what follows those calls (`maxFar` more). Small on purpose: the engine's optimising compiler takes much longer for
+ * large functions than they gain (docs/dev/jit.md, J6); chaining connects what doesn't fit.
  * A block's list ends with a branch, an 'exit' (not compiled: the interpreter goes on there) or a 'fall' into the next
  * block; a rep string instruction ends its block too (it runs a variable number of iterations). Instructions whose
  * flags are all overwritten before anything reads them (or the region could end) get `dead` (no flag work).
  */
-export function region(rd, entry, max = 400) {
-  const ins = new Map(), work = [entry];
+export function region(mem, cs0, entry, max = 50, maxFar = 50) {
+  const ins = new Map(), start = key(cs0, entry), work = [start], far = [];
   const endsBlock = (x) => BRANCH.has(x.op) || (x.op === 'str' && x.rep);
-  while (work.length && ins.size < max) {
+  const nextOf = (x) => key(x.cs, (x.addr + x.len) & 0xffff), targetOf = (x) => key(x.cs, x.target);
+  let limit = max;
+  for (;;) {
+    if (!work.length) { // (near code is complete: on to the far calls)
+      if (!far.length) break;
+      work.push(far.shift());
+      limit = max + maxFar;
+    }
+    if (ins.size >= limit) break;
     const a = work.pop();
     if (ins.has(a)) continue;
-    const x = decode(rd, a);
+    const cs = Math.floor(a / 0x10000), base = cs << 4, x = decode((o) => mem((base + o) & 0xfffff), a % 0x10000);
+    x.cs = cs;
     ins.set(a, x);
     if (x.op === 'exit') continue;
-    const next = (a + x.len) & 0xffff;
-    if (!NO_FALL.has(x.op)) work.push(next);
-    if (x.target !== undefined) work.push(x.target);
+    if (!NO_FALL.has(x.op)) work.push(nextOf(x));
+    if (x.target !== undefined) work.push(targetOf(x));
+    if (x.op === 'far' && x.s !== BIOS) { far.push(key(x.s, x.off & 0xffff)); if (x.call) far.push(nextOf(x)); }
   }
   // leaders: the entry, branch targets, what follows a block end, exits
-  const leaders = new Set([entry]);
+  const leaders = new Set([start]);
   for (const x of ins.values()) {
-    if (x.target !== undefined && ins.has(x.target)) leaders.add(x.target);
-    if (endsBlock(x)) { const n = (x.addr + x.len) & 0xffff; if (ins.has(n)) leaders.add(n); }
-    if (x.op === 'exit') leaders.add(x.addr);
+    if (x.target !== undefined && ins.has(targetOf(x))) leaders.add(targetOf(x));
+    if (x.op === 'far' && ins.has(key(x.s, x.off & 0xffff))) leaders.add(key(x.s, x.off & 0xffff));
+    if (endsBlock(x) && ins.has(nextOf(x))) leaders.add(nextOf(x));
+    if (x.op === 'exit') leaders.add(key(x.cs, x.addr));
   }
-  const order = [entry, ...[...leaders].filter((l) => l !== entry && ins.has(l)).sort((p, q) => p - q)];
+  const order = [start, ...[...leaders].filter((l) => l !== start && ins.has(l)).sort((p, q) => p - q)];
   const blocks = order.map((l) => {
     const list = [];
+    const cs = Math.floor(l / 0x10000);
     let a = l;
     for (;;) {
       const x = ins.get(a);
-      if (!x) { list.push({ addr: a, op: 'exit', why: 'not decoded', len: 0 }); break; }
+      if (!x) { list.push({ addr: a % 0x10000, op: 'exit', why: 'not decoded', len: 0 }); break; }
       list.push(x);
       if (x.op === 'exit' || BRANCH.has(x.op)) break;
-      a = (a + x.len) & 0xffff;
-      if (leaders.has(a) || endsBlock(x)) { list.push({ addr: a, op: ins.has(a) ? 'fall' : 'exit', len: 0 }); break; }
+      a = nextOf(x);
+      if (leaders.has(a) || endsBlock(x)) { list.push({ addr: a % 0x10000, op: ins.has(a) ? 'fall' : 'exit', len: 0 }); break; }
     }
     // how many real instructions follow each one in its block (an exit in the middle gives the unrun ones back)
     let left = 0;
     for (let j = list.length - 1; j >= 0; j--) { list[j].rem = left; if (list[j].op !== 'fall' && list[j].op !== 'exit') left++; }
-    return { addr: l, list, count: left };
+    return { cs, addr: l % 0x10000, list, count: left };
   });
   for (const bb of blocks) {
     let live = ARITH;
@@ -289,9 +308,11 @@ export function region(rd, entry, max = 400) {
     }
   }
   const decoded = [...ins.values()].filter((x) => x.op !== 'exit');
+  const sites = (is) => decoded.filter((x) => is(x) && ins.has(nextOf(x))).map((x) => [x.cs, (x.addr + x.len) & 0xffff]);
   return {
     blocks, index: new Map(order.map((a, k) => [a, k])),
-    returnSites: decoded.filter((x) => x.op === 'call' || x.op === 'calli').map((x) => (x.addr + x.len) & 0xffff),
-    code: decoded.map((x) => [x.addr, x.len]),
+    returnSites: sites((x) => x.op === 'call' || x.op === 'calli'),
+    farSites: sites((x) => x.op === 'far' && x.call),
+    code: decoded.map((x) => [x.cs, x.addr, x.len]),
   };
 }

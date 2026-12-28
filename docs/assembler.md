@@ -24,11 +24,13 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 | `dq` `dt` | `dq 3.14159`, `dt 0.1` | same | define quadwords (8 bytes; integers and expressions exactly up to 64 bits) and ten-byte values (FPU) |
 | `resb` `resw` `resd` `resq` `rest` `rb` `rw` `rd` `rq` `rt` | `resb 10` | `rb 10` | reserve space (zeros) |
 | `times` `dup` | `times 64 db 0`, `times 3 inc ax` | `times 64 db 0` or `db 64 dup (0)` | repeat a statement (any instruction or data; `$` advances with each repetition, e.g. `times 510-($-$$) db 0`) |
-| `equ` `restore` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back |
+| `equ` `restore` `define` | `N equ 10` (a number) | `N = 10` (a number); `X equ text` (text), `restore X` | constants. Text can be set again; `restore` brings its former value back. `define X text` (FASM) takes the text as it's written, without replacing the constants in it |
 | `%define` `%xdefine` `%assign` | `%define N 10`, `%assign i i+1` | — | NASM constants (`%define name` alone: a flag for `%ifdef`; `%xdefine` takes the constants in its value as they are now; both can be set again, `%undef name` removes one); also [with parameters](#macros): `%define arg(n) [bp+2+2*n]` |
 | `%if` `%ifdef` `%elif` `%else` `%endif` `if` | `%if N > 2` … `%else` … `%endif` | `if N > 2` … `else` … `end if` | assemble lines only under a condition, see [Conditions](#conditions) |
-| `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
+| `%rep` `%endrep` `%exitrep` `repeat` `while` `break` `rept` `irp` `irps` `match` | `%rep 4` … `%endrep` | `repeat 4` … `end repeat`, `rept 4 i { … }` | repeat lines, see [Repeating](#repeating) |
 | `align` `alignb` | `align 4` `alignb 4` `align 4, db 0` | `align 4` | pad to a multiple: `align` with `nop` = 90h, `alignb` with 0, or with the byte you name |
+| `%strlen` `%substr` `%strcat` `%defstr` `%deftok` | `%strlen n 'abc'` | — | constants from texts, see [Macros](#macros) |
+| `%push` `%pop` `%repl` `%ifctx` | `%push loop` | — | names for macros that belong together, see [Macros](#macros) |
 | `struc` `istruc` `virtual` | `struc point` … `endstruc` | `struc point x, y { … }`, `virtual at 0` | structures, see [Structures](#structures) |
 | `%macro` `macro` | `%macro name 2` … `%endmacro` | `macro name a, b { … }` | macros, see below |
 | `absolute` | `absolute 200h` | `virtual at 200h` | labels for memory outside of the program: `resb`, `resw`, … after it (up to the next `section`) take no room in it |
@@ -229,6 +231,29 @@ named like an instruction is only used with its own number, so `push ax` stays a
   one counts.
 - Joining names: `lab%1`, `%{1}_end`; `%+` joins what's on both sides, constants included (`lab %+ i`)
 - `{a, b}` is one parameter with a comma in it
+- `j%+1` puts a condition code in, `j%-1` the opposite one: with `nz` as the first parameter, they're `jnz` and `jz`
+
+Constants from texts: `%strlen n 'abc'` (3), `%substr c 'abc' 2` (`'b'`; a third number is how many characters, -1 up to the
+end), `%strcat s 'ab', 'c'` (`'abc'`), `%defstr s ax` (`'ax'`) and `%deftok r 'ax'` (`ax`).
+
+Macros that belong together share names with `%push`. `%$name` belongs to the last `%push`, `%$$name` to the one around it,
+`%pop` ends it. `%repl name` gives it another name, which `%ifctx name` asks for:
+
+```nasm
+%macro repeat_ 0
+%push repeat_
+%$start:
+%endmacro
+%macro until 1                  ; condition
+        j%-1    %$start
+%pop
+%endmacro
+
+        mov     cx, 3
+        repeat_
+        dec     cx
+        until   z
+```
 
 FASM:
 
@@ -270,7 +295,17 @@ macro pushall [reg] {
 - A name isn't replaced inside its own value, so `twice(twice(1))` is an error (nasm says so too).
 - `%xdefine` takes the constants in the value as they are at that line.
 
-FASM has neither: when NASM source is converted, macros of one name get a name each (`put_1`, `put_2`), and the value of
+**Names:**
+
+- Upper and lower case matter in the names of macros and constants. NASM has forms where they don't: `%imacro`,
+  `%idefine`, `%ixdefine`, `%iassign`.
+- A macro can be named like an instruction and use that instruction: in `%macro push 2` (or `macro push a, b {`), `push`
+  is the instruction. In FASM, a macro's name inside itself is the macro of that name before it, if there was one.
+- `%rmacro` (NASM) is a macro that can use itself.
+- `%unmacro name 2` (NASM) removes the macro with that number of parameters. `purge name` (FASM) removes the last one of
+  that name, so the one before it counts again; `restruc name` does it for a `struc`.
+
+FASM has no macros with different numbers of parameters and no `%define` with parameters: when NASM source is converted, macros of one name get a name each (`put_1`, `put_2`), and the value of
 a `%define` with parameters is written out where it's used.
 
 When NASM macros are converted to FASM, the parameters take their names from the
@@ -406,6 +441,17 @@ Before it assembles, with the text of the block (the count can use `equ` constan
 - `rept 4 i { … }`: `i` is replaced by 1, 2, 3, 4; `rept 4 i:0` starts at 0
 - `irp r, ax, bx, <1, 2> { … }`: once for each part of the list; `< >` keeps commas together
 - `irps r, ax bx cx { … }`: once for each symbol
+- `match pattern, text { … }`: once if the text looks like the pattern, otherwise not at all. Names in the pattern stand for
+  parts of the text; signs, and words after a `=`, must be there as they are:
+
+```fasm
+macro let line {                ; let ax = 5, let ax + 5
+        match a==b, line \{ mov a, b \}
+        match a+b, line \{ add a, b \}
+}
+        let     ax = 5
+        let     ax + 5
+```
 
 Such a block inside a macro or another block is written with `\{` and `\}`.
 
@@ -413,4 +459,4 @@ When NASM source is converted to FASM, `%rep` becomes `repeat`.
 
 ## Not supported
 
-Structures, `group`, `wrt`, and output formats other than a flat binary and MZ.
+`group`, `wrt`, `fix`, `load`, `store`, and output formats other than a flat binary and MZ.

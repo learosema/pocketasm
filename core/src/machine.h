@@ -202,7 +202,7 @@ public:
   }
   void jitCheck() {
     jitStop = cpu.irqWindow || !cpu.realFast || cpu.csD || cpu.ssB || cpu.halted || exited || !jitOn ? 1 : 0;
-    jitIrqReady = (!noIrq && (pic.pending() >= 0 || mouse.pending || scanLen)) ? 1 : 0; // (a port access can raise an IRQ: SB DMA)
+    jitIrqReady = (!noIrq && (pic.pending() >= 0 || mouseReady() || scanLen)) ? 1 : 0; // (a port access can raise an IRQ: SB DMA)
   }
   /** compiled code in a planar VGA mode: a byte in the VGA's window [vgaLo, vgaLo + vgaLen) */
   uint32_t jitVgaRead(uint32_t a) { return vga.read(a - cpu.vgaLo); }
@@ -315,6 +315,8 @@ private:
   void mouseClamp();
   void mouseEvent(uint32_t bits);
   void mouseFar(int n);
+  bool mouseReady() const;
+  double mouseHold = 0; // the tick (nextTick) a mouse event waits for, or 0
   bool mouseDeliver();
   bool int33();
   void clearText();

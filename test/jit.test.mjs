@@ -276,6 +276,93 @@ r2 dw 0`;
       assert.deepEqual([word(b, end - 4), word(b, end - 2)], [600, -600 & 0xffff]);
     });
 
+    it('a compiled rep movs / rep stos over several compiled routines throws all of them away (code loaded in parts)', () => {
+      for (const [name, copy] of Object.entries({
+        movsb: 'mov cx, len\n rep movsb', movsw: 'mov cx, len / 2\n rep movsw', movsd: 'mov cx, len / 4\n rep movsd',
+        backwards: 'add si, len - 2\n add di, len - 2\n std\n mov cx, len / 2\n rep movsw\n cld',
+        stosb: 'mov cx, len\n rep movsb\n mov di, place + 1\n mov al, 7\n mov cx, 2\n rep stosb',
+      })) {
+        const { b, stats } = twin(`org 100h
+        mov bp, 400
+again:  mov si, one
+        test bp, 40h            ; the other version, every 64 rounds
+        jz .copy
+        mov si, two
+.copy:  mov di, place
+        ${copy}
+        mov cx, 60
+.run:   call [f1]
+        call [f2]
+        call [f3]
+        loop .run
+        dec bp
+        jnz again
+        mov [sum], dx
+        ${exit}
+f1 dw place
+f2 dw place + 16
+f3 dw place + 32
+one:    add dx, 1111h
+        ret
+        times one + 16 - $ db 0
+        xor dx, 2222h
+        ret
+        times one + 32 - $ db 0
+        add dx, 3333h
+        ret
+        times one + 48 - $ db 0
+two:    sub dx, 0123h
+        ret
+        times two + 16 - $ db 0
+        add dx, 4567h
+        ret
+        times two + 32 - $ db 0
+        xor dx, 89ABh
+        ret
+        times two + 48 - $ db 0
+len equ 48
+sum dw 0
+place:  times 48 db 0C3h`, { budget: 3e6 });
+        assert.ok(b.x.pa_get_exited(), name);
+        assert.ok(stats.ran > b.cpu.icount * 0.5 && stats.dropped > 6, `${name} ${JSON.stringify(stats)}`);
+      }
+    });
+
+    it('pusha over two compiled routines throws both away', () => {
+      twin(`org 100h
+        cli
+        mov word [n], 500
+again:  mov dx, 05h             ; at place + 10: add ax, imm16 / ret
+        mov dh, [n + 1]
+        mov cx, 0C300h
+        mov di, 05h             ; at place: the same with another number
+        mov si, 0C300h
+        mov al, [n]
+        shr al, 4
+        mov dh, al
+        mov bx, dx
+        xchg bx, di
+        mov [old_sp], sp
+        mov sp, place + 16
+        pusha
+        mov sp, [old_sp]
+        mov cx, 60
+.run:   call [f1]
+        call [f2]
+        loop .run
+        add [sum], ax
+        dec word [n]
+        jnz again
+        ${exit}
+f1 dw place + 10
+f2 dw place
+n dw 0
+sum dw 0
+old_sp dw 0
+        align 16
+place:  times 16 db 0C3h`, { budget: 3e6 });
+    });
+
     it('stosb and push into compiled code end the region right after the write', () => {
       const src = `org 100h
         mov cx, 300
@@ -710,6 +797,85 @@ tbl times 64 dw 0`;
       const { b, stats } = twin(r, { budget: 2e6, slice: 1000 });
       assert.ok(word(b, (b.x.pa_get_load_seg() << 4) + r.symbols.get('steps').v) > 4 * 64, 'traced every instruction');
       assert.ok(stats.ran > 10000, JSON.stringify(stats));
+    });
+
+    // the program's code once more in another segment (fs), and direct far calls to it (patched before they get hot)
+    const twoSegments = `org 100h
+        mov ax, cs
+        add ax, 1000h
+        mov fs, ax
+        mov es, ax
+        mov si, 100h
+        mov di, si
+        mov cx, end_ - 100h
+        rep movsb
+`;
+    /** Without tail calls, so every exit from a region counts as a call from the run loop. */
+    const unchained = (src, budget = 2e6) => twin(src, { budget, setup: (m) => { m.jit = new Jit(m.x); m.jit.chain = false; } });
+
+    it('a direct far call and its retf stay in one region; the same offsets in two segments are different code', () => {
+      const { b, stats } = unchained(`${twoSegments}
+        mov [c1 + 3], fs
+        mov dword [fs:site], 0CB000705h ; there: add ax, 7 / retf
+        mov si, 5000
+again:  call near1
+site:   add ax, si              ; (both segments' near1 return to this offset)
+        xor [acc], ax
+c1:     call 0:again
+        dec si
+        jnz again
+        ${exit}
+near1:  rol ax, 1
+        ret
+acc dw 0
+end_:`);
+      assert.ok(stats.ran > b.cpu.icount * 0.6, JSON.stringify(stats));
+      assert.ok(stats.runs < 500, `${stats.runs} calls from the run loop for 5000 rounds`);
+    });
+
+    it('a write into the far subroutine throws the region away', () => {
+      const { stats } = unchained(`${twoSegments}
+        mov [c1 + 3], fs
+        mov si, 4000
+again:  call 0:sub_
+c1 equ $ - 5
+        test si, 1FFh
+        jnz .same
+        add word [fs:sub_ + 1], 3
+.same:  dec si
+        jnz again
+        mov [acc], dx
+        ${exit}
+sub_:   mov ax, 1
+        add dx, ax
+        retf
+acc dw 0
+end_:`);
+      assert.ok(stats.dropped >= 5, JSON.stringify(stats));
+    });
+
+    it('a far call whose return address lands in the subroutine it calls: the new bytes run', () => {
+      unchained(`${twoSegments}
+        cli
+        mov [c1 + 3], fs
+        mov [c2 + 3], fs
+        mov ax, fs
+        mov ss, ax
+        mov cx, 4000
+        mov sp, sub_ + 6        ; the 4 bytes pushed are the number in mov eax, ...
+again:
+c1:     call 0:sub_
+c2:     call 0:sub_
+        dec cx
+        jnz again
+        mov [acc], edx
+        ${exit}
+sub_:   mov eax, 11223344h
+        rol edx, 1
+        xor edx, eax
+        retf
+acc dd 0
+end_:`);
     });
 
     it('chains regions: ret, retf, iret and int go straight on in compiled code (and without tail calls, through the run loop)', () => {

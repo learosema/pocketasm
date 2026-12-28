@@ -106,7 +106,14 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   registers, the stack and calls, also for the `es:` and `cs:` prefixes. Where paths disagree or it can't follow one,
   the number stays, and also for data beyond the end of the file (uninitialized variables). A source like that
   assembles to a file that starts with an MZ header, and PocketASM runs it as an `.EXE` (as DOS does with any program
-  file that starts with "MZ"). Packed programs (EXEPACK, LZEXE, PKLITE) show only their unpacker as code.
+  file that starts with "MZ"). Packed programs show only their unpacker as code: unpack them first.
+- **Packed programs** (LZEXE, PKLITE, UPX, EXEPACK, DIET): the program's code isn't readable in the file. **Unpack to
+  HELLO_U.EXE** lets the program's own unpacker run, in a machine without screen and sound, and writes the unpacked
+  program as a new file next to it. **Create … from it** there gives readable source. That source builds the unpacked file,
+  not the packed one. The new file can have some bytes more at the end than the program had before it was packed. A program
+  that was packed twice is unpacked twice. Data after the program in an `.EXE` file is kept, at the end again: a program
+  that looks for it at a fixed place in its file won't find it there. Programs
+  that check their own file, or unpack parts of themselves later, may not work.
 - **Builds exactly this file:** the source and the executable match; **Open HELLO.ASM** opens it.
 - **Doesn't build it:** how many bytes differ and where the first one is. **Build HELLO.COM from the source** writes the
   assembled source over the executable; **Run HELLO.COM as it is** runs the file (it becomes the main file);

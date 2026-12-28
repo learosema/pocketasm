@@ -12,6 +12,7 @@ import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
+import { packerOf, unpackedName } from './packers.js';
 import { Display } from './display.js';
 import { decodeTable } from './descriptors.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
@@ -2187,17 +2188,26 @@ function renderPairBar() {
   else if (pane === 'editor' && activePath && SOURCE_RE.test(activePath)) { const e = exeFor(activePath); if (e && pairCheck(e).state === 'differs') exe = e; }
   if (exe !== pairExe) { pairExe = exe; pairShowDiffs = false; pairConfirm = null; }
   if (!exe) { bar.hidden = true; bar.textContent = ''; return; }
+  if (unpacking === exe) { bar.className = 'pairbar'; bar.innerHTML = `<span class="msg">Unpacking <b>${esc(baseOf(exe))}</b>…</span>`; bar.hidden = false; return; }
   if (disassembling === exe) { bar.className = 'pairbar'; bar.innerHTML = `<span class="msg">Disassembling <b>${esc(baseOf(exe))}</b>…</span>`; bar.hidden = false; return; }
   const c = pairCheck(exe), name = baseOf(exe), srcName = c.src && baseOf(c.src);
   const btn = (act, label, primary = false) => `<button type="button" data-pair="${act}"${primary ? ' class="primary"' : ''}>${esc(label)}</button>`;
   let msg = '', acts = '', cls = '', extra = '';
-  if (c.state === 'none') {
+  const packer = pane === 'disasm' ? packerOf(c.data) : null, unpacked = packer && joinPath(parentOf(exe), unpackedName(name));
+  const unpackBtn = (primary) => (packer ? btn('unpack', `Unpack to ${baseOf(unpacked)}`, primary) : '');
+  if (packer && pairConfirm === 'unpack') {
+    msg = `There is a <b>${esc(baseOf(unpacked))}</b> already. Replace it with <b>${esc(name)}</b> unpacked?`;
+    acts = btn('unpack-yes', 'Replace', true) + btn('replace-no', 'Cancel');
+  } else if (packer && c.state === 'none') {
+    msg = `<b>${esc(name)}</b> is packed with ${packer}: only its unpacker is readable.`;
+    acts = unpackBtn(true) + btn('create', `Create ${newSourceName(exe)} from it`);
+  } else if (c.state === 'none') {
     const want = newSourceName(exe);
     msg = `No source for <b>${esc(name)}</b> next to it.`;
     acts = btn('create', `Create ${want} from it`, true);
   } else if (c.state === 'match') {
     cls = ' ok';
-    msg = `<b>${esc(srcName)}</b> builds exactly this file.`; acts = btn('open', `Open ${srcName}`);
+    msg = `<b>${esc(srcName)}</b> builds exactly this file.`; acts = btn('open', `Open ${srcName}`) + unpackBtn(false);
   } else if (c.state === 'errors') {
     cls = ' warn';
     const e = c.r.errors[0];
@@ -2240,6 +2250,33 @@ function disassemble(bytes, options) {
   }).finally(() => worker.terminate());
 }
 let disassembling = null; // the executable that's being disassembled
+let unpacking = null; // the one that's being unpacked
+/** Runs the packed program's own unpacker (js/unpack.js, in a worker) and puts the result next to it. */
+async function unpackExe(exe) {
+  if (unpacking) { status(`Still unpacking ${baseOf(unpacking)}`); return; }
+  const p = project, path = joinPath(parentOf(exe), unpackedName(baseOf(exe))), before = p.read(path);
+  unpacking = exe;
+  status(`Unpacking ${baseOf(exe)}…`);
+  renderPairBar();
+  const worker = new Worker(new URL('./unpack-worker.js', import.meta.url), { type: 'module' });
+  let out, error;
+  try {
+    out = await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => { if (data.ready) worker.postMessage({ bytes: p.read(exe) }); else if (data.out) resolve(data.out); else reject(new Error(data.error)); };
+      worker.onerror = (e) => reject(new Error(e.message || 'the unpacker could not be loaded'));
+    });
+  } catch (e) { error = e.message; }
+  worker.terminate();
+  unpacking = null;
+  if (project !== p) return; // another project is open now
+  renderPairBar();
+  if (error) { status(`Couldn’t unpack ${baseOf(exe)}: ${error}`, 'err'); return; }
+  if (p.read(path) !== before) { status(`${baseOf(path)} changed while ${baseOf(exe)} was unpacked: kept as it is`, 'err'); return; }
+  p.write(path, out.bytes, 'ui');
+  explorer.render();
+  if ($('codemain').dataset.pane === 'disasm' && disasmKey === exe) showDisasmPane(path); // (not when the user went elsewhere meanwhile)
+  status(`${baseOf(path)}: ${baseOf(exe)} unpacked, ${out.bytes.length.toLocaleString('en')} bytes${out.extra ? `, the last ${out.extra.toLocaleString('en')} are data kept from the packed file` : ''}${out.still ? `. It’s still packed with ${out.still}: that part couldn’t be unpacked` : ''}`, out.still ? 'err' : 'ok');
+}
 async function writeDisassembly(exe, path) {
   if (disassembling) { status(`Still disassembling ${baseOf(disassembling)}`); return; }
   const c = pairCheck(exe), p = project;
@@ -2275,6 +2312,8 @@ $('pairbar').addEventListener('click', (e) => {
   const c = pairCheck(exe);
   switch (b.dataset.pair) {
     case 'create': writeDisassembly(exe, joinPath(parentOf(exe), newSourceName(exe))); return;
+    case 'unpack': if (!project.files.has(joinPath(parentOf(exe), unpackedName(baseOf(exe))))) { unpackExe(exe); return; } pairConfirm = 'unpack'; break;
+    case 'unpack-yes': pairConfirm = null; unpackExe(exe); return;
     case 'open': openFile(c.src); return;
     case 'openexe': showDisasmPane(exe); return;
     case 'build':

@@ -24,10 +24,18 @@ export const outsideText = (s, change) => s.split(/('(?:[^']|'')*'|"(?:[^"]|"")*
 
 const IGNORED = /^\s*(?:section|segment|global|extern|common|cpu|default|warning)\b/i;
 
+// %+1: a condition code (jumps: j%+1), %-1 the opposite one
+const CONDITION = /%(?:([-+])(\d+)|\{([-+])(\d+)\})/g, CODES = 'a ae b be c e g ge l le o p s z'.split(' ');
+const OPPOSITE = new Map([...CODES.flatMap((c) => [[c, 'n' + c], ['n' + c, c]]), ['pe', 'po'], ['po', 'pe']]);
 // in a macro: %1 or %{1}, %{2:4} (a list), %0 (how many), %%label
 const PARAMETER = /%(\d+)|%\{(-?\d+)(?::(-?\d+))?\}/g, LOCAL = /%%([A-Za-z_.@?$][\w.@$?#~]*)/g;
 /** A line of a macro with its parameters and new names for its local labels put in; frame: { args, locals, unique }. */
-export const fillNasm = (text, { args, locals, unique }) => outsideText(text, (code) => code
+export const fillNasm = (text, { args, locals, unique }, no) => outsideText(text, (code) => code
+  .replace(CONDITION, (all, sign, n, sign2, n2) => {
+    const c = (args[(n ?? n2) - 1] ?? '').trim().toLowerCase(), minus = (sign ?? sign2) === '-';
+    if (!OPPOSITE.has(c) && (minus || !/^e?cxz$/.test(c))) failAt(no, `${all}: '${c}' is no condition code (like z or nc)`);
+    return minus ? OPPOSITE.get(c) : c;
+  })
   .replace(LOCAL, (_, n) => { if (!locals.has(n)) locals.set(n, unique('L_' + n)); return locals.get(n); })
   .replace(PARAMETER, (_, n, from, to) => {
     if (n) return +n ? args[n - 1] ?? '' : args.length;
@@ -38,25 +46,29 @@ const failAt = (line, msg) => { throw Object.assign(new Error(msg), { macroLine:
 
 /**
  * `%macro name 1-3+ 5, 'x'` -> { name, min, max, rest (the last parameter takes the rest of the line), defaults (of the
- * optional ones), any (1-*: any number) }; null if the line is none.
+ * optional ones), any (1-*: any number), nocase (%imacro), recursive (%rmacro: it can use itself) }; null if the line is none.
  */
 export function macroHeader(line) {
-  const m = /^\s*%macro\s+(\S+)\s*(.*)$/i.exec(line);
+  const m = /^\s*%(i?)(r?)macro\s+(\S+)\s*(.*)$/i.exec(line)?.slice(1);
   if (!m) return null;
+  const nocase = !!m.shift(), recursive = !!m.shift();
+  m.unshift('');
   const n = /^(\d+)(?:-(\d+|\*))?(\+)?/.exec(m[2].trim()), any = n?.[2] === '*', min = n ? +n[1] : 0;
   const after = n ? m[2].trim().slice(n[0].length).replace(/^\.nolist\b/i, '').trim() : '';
   const defaults = after ? splitText(after).map((x) => x.trim()) : [];
-  return { name: m[1], min, max: any ? Infinity : n?.[2] ? +n[2] : min, rest: !!n?.[3], defaults, any };
+  return { name: m[1], min, max: any ? Infinity : n?.[2] ? +n[2] : min, rest: !!n?.[3], defaults, any, nocase, recursive };
 }
 
 /** `%elifnidn a, b` -> { word: '%elifnidn', start (an %if...), not, kind: 'idn', arg: 'a, b' }; null if the line is no condition. */
 function parseCondition(t) {
-  const m = /^%(?:(el)?if(n(?=def|macro|idn|num|id\b|str|empty|\b))?(def|macro|idni|idn|num|id|str|empty)?|else|endif)(?![\w.])\s*(.*)$/i.exec(t);
+  const m = /^%(?:(el)?if(n(?=def|macro|idn|num|id\b|str|empty|ctx|\b))?(def|macro|idni|idn|num|id|str|empty|ctx)?|else|endif)(?![\w.])\s*(.*)$/i.exec(t);
   return m && { word: /^%\w+/.exec(t)[0].toLowerCase(), start: /^%if/i.test(t), not: !!m[2], kind: (m[3] ?? '').toLowerCase(), arg: m[4].trim() };
 }
 /** Splits at commas outside quotes. */
 const splitText = (s) => s.split(/,(?=(?:[^'"]|'[^']*'|"[^"]*")*$)/);
 
+/** Whether `name` means the macro (%imacro: in upper or lower case). */
+export const sameName = (m, name) => m.name === name || (m.nocase && m.name.toLowerCase() === name.toLowerCase());
 /** Whether a macro (or a macroHeader) takes n parameters; whether there's a number that both take. */
 export const takes = ({ min, max, rest }, n) => n >= min && (n <= max || rest);
 const overlap = (a, b) => a.min <= (b.rest ? Infinity : b.max) && b.min <= (a.rest ? Infinity : a.max);
@@ -97,21 +109,84 @@ export class NasmLines {
     this.defines = new Map(); // %define / %assign name -> value text ('' for a flag)
     this.texts = new Map(); // the ones of %define only: they're replaced in the source (%assign makes a constant)
     this.functions = new Map(); // %define name(a, b): name -> [{ params, body }], the newest first
+    this.nocase = new Map(); // %idefine, %iassign: the name in lower case -> the name
+    this.contexts = []; // %push: { name, id }, the innermost last
+    this.pushed = 0; // how many there were
     this.no = 0; // the line it's at, for errors
     this.constants = new Map(); // name equ number (for %if)
-    this.lookup = { has: (n) => this.defines.has(n) || this.constants.has(n), get: (n) => this.defines.get(n) ?? this.constants.get(n) };
+    this.lookup = { has: (n) => this.defines.has(this.known(n)) || this.constants.has(n), get: (n) => this.defines.get(this.known(n)) ?? this.constants.get(n) };
     this.conds = []; // { on: this branch is assembled, done: a branch was taken, outer: the enclosing state }
   }
 
   get active() { return !this.conds.length || this.conds[this.conds.length - 1].on; }
 
+  /** A constant's name as it was defined, if upper and lower case don't matter for it. */
+  known(name) { return this.nocase.size ? this.nocase.get(name.toLowerCase()) ?? name : name; }
+
+  /** %idefine, %ixdefine, %iassign -> the one without the i, which knows then that case doesn't matter. */
+  plain(s) {
+    const m = new RegExp(`^(\\s*%)(i?)(x?define|assign|undef|defstr|deftok|strlen|substr|strcat)(\\s+)(${IDENT})(.*)$`, 'i').exec(s);
+    if (!m || !this.active) return s;
+    if (m[2]) this.nocase.set(m[5].toLowerCase(), this.known(m[5]));
+    return m[1] + m[3] + m[4] + this.known(m[5]) + m[6];
+  }
+
+  /** A line without its comment, with %$name (a name of the innermost %push), %$$name (of the one around it) as plain names. */
+  prepare(raw, no) {
+    const s = stripComment(raw);
+    return this.plain(outsideText(s, (code) => code.replace(/%(\$+)([A-Za-z_.@?][\w.@$?#~]*)/g, (all, levels, name) => {
+      const context = this.contexts.at(-levels.length);
+      if (!context && this.active) failAt(no, `'${all}' needs ${levels.length === 1 ? 'a' : levels.length + ' open'} '%push'`);
+      return context ? `..@${context.id}.${name}` : all;
+    })));
+  }
+
+  /** %push name, %pop name, %repl name: true if `t` is one. */
+  context(t, no) {
+    const m = /^%(push|pop|repl)\b\s*(.*)$/i.exec(t);
+    if (!m) return false;
+    const word = m[1].toLowerCase(), name = m[2].trim(), top = this.contexts.at(-1);
+    if (word === 'push') { this.contexts.push({ name, id: ++this.pushed }); return true; }
+    if (!top) failAt(no, `'%${word}' without '%push'`);
+    if (word === 'repl') top.name = name;
+    else {
+      if (name && name.toLowerCase() !== top.name.toLowerCase()) failAt(no, `'%pop ${name}', but the last one is '%push${top.name && ' ' + top.name}'`);
+      this.contexts.pop();
+    }
+    return true;
+  }
+
+  /** %strlen, %substr, %strcat, %defstr, %deftok -> the %assign or %define with the result; other lines stay. */
+  textFunction(s, no) {
+    const m = new RegExp(`^(\\s*)%(strlen|substr|strcat|defstr|deftok)\\s+(${IDENT})\\s*(.*)$`, 'i').exec(s);
+    if (!m) return s;
+    const [, space, w, name, rest] = m, word = w.toLowerCase(), text = this.expand(rest).trim();
+    const define = (value) => `${space}%define ${name} ${value}`, quote = (x) => `'${x.replaceAll("'", "''")}'`;
+    if (word === 'defstr') return define(quote(outsideText(text, (code) => code.replace(/\s+/g, ' '))));
+    const parts = word === 'strcat' ? splitTop(text) : [text];
+    const texts = parts.map((x) => {
+      const q = /^\s*('(?:[^']|'')*'|"(?:[^"]|"")*")/.exec(x);
+      if (!q) failAt(no, `'%${word}' needs a text in quotes`);
+      return { value: q[1].slice(1, -1).replaceAll(q[1][0].repeat(2), q[1][0]), after: x.slice(q[0].length) };
+    });
+    const [{ value, after }] = texts;
+    if (word === 'strcat') return define(quote(texts.map((x) => x.value).join('')));
+    if (word === 'deftok') return define(value);
+    if (word === 'strlen') return `${space}%assign ${name} ${[...value].length}`;
+    const number = (x) => this.number(x, (msg) => failAt(no, msg.replace(/^%if/, '%substr')));
+    const [from, count] = splitTop(after.replace(/^\s*,/, '')).map((x) => x.trim()), chars = [...value];
+    if (!from) failAt(no, "'%substr' needs a position: %substr name 'text' 2, 1");
+    const start = Math.max(0, number(from) - 1), n = count ? number(count) : 1; // (a negative count: up to that place from the end)
+    return define(quote(chars.slice(start, n < 0 ? Math.max(start, chars.length + n + 1) : start + n).join('')));
+  }
+
   /** The constants of `map` in `text` replaced by their values, and the ones in those; a name isn't replaced in its own value. */
   expand(text, map = this.defines, within = []) {
-    if (!map.size && !this.functions.size) return text;
+    if (!map.size && !this.functions.size && !this.nocase.size) return text;
     const words = new RegExp(WORDS);
     let out = '';
     for (let m; (m = words.exec(text));) {
-      const [w] = m, call = !within.includes(w) && !map.has(w) && this.functions.has(w) ? this.call(w, text, words.lastIndex, within) : null;
+      const w = this.known(m[0]), call = !within.includes(w) && !map.has(w) && this.functions.has(w) ? this.call(w, text, words.lastIndex, within) : null;
       if (call) { out += this.expand(call.text, map, [...within, call.key]); words.lastIndex = call.end; } else out += map.has(w) && !within.includes(w) ? this.expand(map.get(w), map, [...within, w]) : w;
     }
     return out;
@@ -138,7 +213,7 @@ export class NasmLines {
   /** For FASM, which has no %define with parameters: their values where they're used; other constants stay. */
   calls(s) {
     const [, head, rest] = /^(\s*%(?:(?:x?define|assign)\s+[^\s(]+(?=\s)|rep\b))?(.*)$/i.exec(s);
-    if (!this.functions.size || /^\s*%/.test(rest)) return s;
+    if ((!this.functions.size && !this.nocase.size) || /^\s*%/.test(rest)) return s;
     const text = this.expand(rest, new Map());
     return text === rest ? s : (head ?? '') + this.join(text);
   }
@@ -165,7 +240,7 @@ export class NasmLines {
     if (FUNCTION.test(text)) return text; // (where it's used)
     const [, head, rest] = /^(\s*%(?:x?define|assign)\s+\S+)?(.*)$/i.exec(stripComment(text));
     if (/^\s*%define/i.test(head ?? '')) return text; // (where it's used)
-    return (head ?? '') + outsideText(this.expand(rest, new Map([...this.defines].filter(([, v]) => v))), (code) => (/^\s*%\+\s*$/.test(code) ? ' ' : code.replace(/\s*%\+(?!\d)\s*/g, '')));
+    return (head ?? '') + outsideText(this.expand(outsideText(rest, (code) => code.replace(/%\+(?!\d)/g, '\x01')), new Map([...this.defines].filter(([, v]) => v))), (code) => (/^\s*\x01\s*$/.test(code) ? ' ' : code.replace(/%\+(?!\d)/g, '\x01').replace(/\s*\x01\s*/g, ''))); // (\x01: %+, whatever is replaced after it)
   }
 
   /** The number `text` gives. Constants go in as text, so with `%define N 1+1`, N*2 is 1+1*2; one without a value counts as 0. */
@@ -176,11 +251,12 @@ export class NasmLines {
     const fail = (msg) => failAt(no, msg);
     let on;
     if (kind === '') on = this.number(arg, fail) !== 0;
-    else if (kind === 'def') { if (!new RegExp(`^${IDENT}$`).test(arg)) fail(`${word} needs a name`); on = this.defines.has(arg) || this.functions.has(arg); }
+    else if (kind === 'def') { if (!new RegExp(`^${IDENT}$`).test(arg)) fail(`${word} needs a name`); on = this.defines.has(this.known(arg)) || this.functions.has(this.known(arg)); }
+    else if (kind === 'ctx') on = arg.split(/[\s,]+/).some((n) => n && n.toLowerCase() === this.contexts.at(-1)?.name.toLowerCase());
     else if (kind === 'macro') {
       const h = macroHeader(`%macro ${arg}`);
       if (!h) fail(`${word} needs a name`);
-      on = this.macros(h.name).some((m) => !/\s/.test(arg) || overlap(h, m));
+      on = this.macros(h.name).some((m) => sameName(m, h.name) && (!/\s/.test(arg) || overlap(h, m)));
     } else {
       const text = this.expand(arg).trim();
       if (kind === 'idn' || kind === 'idni') {
@@ -244,15 +320,17 @@ export class NasmLines {
 
   /** A line for the assembler ('' if there's nothing to do); null: a macro's definition or a %rep starts here. */
   line(raw, no) {
-    const s = stripComment(raw), t = s.trim();
+    const s = this.prepare(raw, no), t = s.trim();
     this.no = no;
     if (this.condition(t, no) || !this.active) return '';
-    if (/^%(?:macro\s+\S|rep\b)/i.test(t)) return null;
+    if (/^%(?:i?r?macro\s+\S|rep\b)/i.test(t)) return null;
     return /^%/.test(t) ? this.join(this.expand(this.translate(s, no), this.texts)) : this.translate(this.join(this.expand(s, this.texts)), no);
   }
 
   /** A line that isn't %if... or %macro. */
   translate(s, no) {
+    if (this.context(s.trim(), no)) return '';
+    s = this.textFunction(s, no);
     let t = s.trim(), m, assigned; // (the value of %assign, with the constants as they were before it)
     this.no = no;
     if (this.defineFunction(t, no)) return '';
@@ -354,6 +432,7 @@ function macroNames(lines, headers) {
   const use = new RegExp(`^(\\s*(?:${IDENT}\\s*:\\s*)?)(${IDENT})(?![\\w.@$?#~])(.*)$`);
   return {
     header: (i) => byLine.get(i),
+    of: (h, i) => all.get(h.name.toLowerCase())?.find((x) => x.i < i && range(x) === range(h))?.as ?? h.name, // (for %unmacro)
     use(code, i, nasm) {
       const m = all.size ? use.exec(code) : null, list = m && all.get(m[2].toLowerCase());
       if (!list) return code;
@@ -401,7 +480,7 @@ function toFasmLines(lines, known = null) {
   const groups = (s) => (/^\s*%|%\{/.test(s) ? s : outsideText(s, (code) => code.replace(/\{/g, '<').replace(/\}/g, '>'))); // {a, b}
   let params = null, loops = 0; // inside a macro: its parameters' names; inside %rep at the top: how deep
   lines.forEach((raw, idx) => {
-    let s = stripComment(raw), t = s.trim();
+    let s = params || loops ? nasm.plain(stripComment(raw)) : nasm.prepare(raw, idx + 1), t = s.trim(); // (contexts in a macro: when it's used)
     const asComment = () => out.push(t ? '; ' + t : ''); // (nasmToFasm adds the line's own comment)
     if (!params && !loops && (nasm.condition(t, idx + 1) || !nasm.active)) { asComment(); return; }
     if (!params && !loops && nasm.defineFunction(t, idx + 1)) { asComment(); return; }
@@ -432,6 +511,8 @@ function toFasmLines(lines, known = null) {
       out.push(structures.line(groups(out.pop()), params ? '#' : ''));
       return;
     }
+    const remove = /^%uni?macro\s+(\S+)/i.exec(t);
+    if (remove) { out.push(`purge ${names.of(macroHeader(`%macro ${t.replace(/^%\w+\s+/, '')}`), idx)}`); return; }
     const head = macroHeader(t);
     if (!head) { out.push(structures.line(groups(nasm.translate(s, idx + 1)), '')); return; }
     headers.push({ ...head, i: idx });
@@ -449,7 +530,7 @@ function toFasmLines(lines, known = null) {
     const n = head.any ? Math.max(head.min, used) : head.max;
     params = Array.from({ length: n }, (_, i) => '_p' + (i + 1));
     // names from the comment, if it lists exactly n plain names that don't occur in the body otherwise
-    const given = raw.slice(s.length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
+    const given = raw.slice(stripComment(raw).length).replace(/^;\s*/, '').split(',').map((x) => x.trim());
     if (given.length === n && given.every((x) => /^[A-Za-z_][\w]*$/.test(x) && !words.has(x.toLowerCase())) && new Set(given.map((x) => x.toLowerCase())).size === n) params = given;
     const declared = params.map((p, i) => p + (i >= head.min && head.defaults[i - head.min] ? '=' + head.defaults[i - head.min] : '') + (head.rest && !head.any && i === n - 1 ? '&' : ''));
     if (head.any || (head.rest && !n)) declared.push('_more&'); // (accepted, whatever it is)
