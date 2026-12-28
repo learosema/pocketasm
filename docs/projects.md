@@ -15,6 +15,8 @@ instead of reopening it). The
   app). Changes are written back to the folder, so you can keep the project in git or edit it with other tools.
   Folders starting with `.` (like `.git`) and `node_modules` are left out.
 - **Import…** creates a project from a `.zip` file or from single files; a `.COM`, `.EXE` or `.IMG` becomes its main file.
+  If one folder holds everything in the `.zip`, that folder is the project. Files that macOS adds (`__MACOSX`,
+  `.DS_Store`) are left out.
   On a phone, a downloaded `.zip` (for example a demo from scene.org) opens this way, or with *Share* → PocketASM from
   the downloads when the app is installed.
 - **Open URL…** (also in the **File** menu) creates a project from an address:
@@ -54,7 +56,8 @@ The explorer (the **Files** tab on phones, the sidebar next to the editor on wid
 - Everything is saved automatically: in the browser, or in the folder. **Ctrl+S** saves right away.
 
 Files and folders with DOS 8.3 names (up to 8 characters, a dot and up to 3 more, like `LEVEL1.DAT`) are visible to
-your programs; the others are dimmed in the explorer. When a program creates or changes a file, it appears in the
+your programs; the others are dimmed in the explorer. If the main file is a program that DOS can't see, because of its name or its
+folder's, it still runs, and the status line says so: it often can't find its files then. When a program creates or changes a file, it appears in the
 explorer (and in the folder).
 
 ## The main file
