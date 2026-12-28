@@ -97,6 +97,45 @@ ${OPL}`);
     assert.equal(byte(m, r, 'after') & 0xe0, 0xc0);
   });
 
+  // Dune II's credits: drivers switch a note off and on to start it again. On a fast CPU both writes come within one
+  // sample of the chip, which must still see the key go up.
+  for (const [what, off, on, op] of [['note', '0B012h', '0B032h', 3], ['drum', '0BD20h', '0BD30h', 13]]) {
+    it(`starts a ${what} again that is switched off and on at once`, () => {
+      const reg = (base) => `0${(base + (op === 3 ? 3 : 0x13)).toString(16)}`;
+      const ch = op === 3 ? 0 : 6;
+      const { audio } = play(`org 100h
+        mov     ax, ${reg(0x20)}01h     ; a note that fades out by itself
+        call    opl
+        mov     ax, ${reg(0x40)}00h
+        call    opl
+        mov     ax, ${reg(0x60)}F8h
+        call    opl
+        mov     ax, ${reg(0x80)}F8h
+        call    opl
+        mov     ax, 0A${ch}44h
+        call    opl
+        mov     ax, 0B${ch}12h
+        call    opl
+        mov     ax, ${on}
+        call    opl
+        mov     ah, 86h         ; half a second later it's silent
+        mov     cx, 7
+        mov     dx, 0A120h
+        int     15h
+        mov     ax, ${off}
+        call    opl
+        mov     ax, ${on}
+        call    opl
+@@:     hlt
+        jmp     @b
+${OPL}`);
+      const part = (from, to) => audio.slice(RATE * from, RATE * to);
+      assert.ok(loud(part(0, 0.1)), 'the first time');
+      assert.ok(!loud(part(0.4, 0.48)), 'faded out');
+      assert.ok(loud(part(0.5, 0.6)), 'started again');
+    });
+  }
+
   it('plays a 440 Hz sine on channel 0', () => {
     const { audio } = play(`org 100h
         mov     ax, 0120h       ; waveform select on
