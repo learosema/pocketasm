@@ -1465,6 +1465,24 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       assert.match(await app(page, (p) => p.project.readText('lib/print.inc')), /int 21h/);
     });
 
+    it('a program finds its files after a reload, also when the emulator loads later than the project', async () => {
+      const page = await openApp(browser, server.url);
+      // prints DATA.TXT
+      const com = assemble('org 100h\n  mov ax, 3D00h\n  mov dx, name\n  int 21h\n  jc none\n  mov bx, ax\n  mov ah, 3Fh\n  mov cx, 5\n  mov dx, buf\n  int 21h\n  mov dx, buf\nshow: mov ah, 9\n  int 21h\n  ret\nnone: mov dx, no\n  jmp show\nname db "DATA.TXT", 0\nno db "no file$"\nbuf db "-----$"\n').bytes;
+      const zip = makeZip([{ path: 'SHOW.COM', data: com }, { path: 'DATA.TXT', data: new TextEncoder().encode('hello') }]);
+      await page.setInputFiles('#ld-file', [{ name: 'Late.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) }]);
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'Late' && window.__pocketasm.settled);
+      await page.waitForTimeout(500); // (saved)
+      await page.context().route('**/pocketasm-core.wasm', async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
+      await page.reload();
+      await ready(page);
+      assert.equal(await app(page, (p) => p.project.name), 'Late');
+      await run(page); // (right away: the emulator isn't there yet)
+      await page.waitForFunction(() => window.__pocketasm.machine.exited, null, { timeout: 8000 });
+      assert.equal(await app(page, (p) => p.machine.output), 'hello');
+      await page.context().close();
+    });
+
     it('reopens the last project after a reload, with its open files', async () => {
       await app(page, (p) => p.openFile('lib/print.inc'));
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

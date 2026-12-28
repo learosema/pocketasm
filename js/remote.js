@@ -50,6 +50,7 @@ export class RemoteMachine {
     this._frameDiv = 1;
     this._id = 0;
     this._pending = new Map();
+    this._waiting = []; // messages for the worker until it has started, then null
     let bpQueued = false;
     this.breakpoints = new RemoteBreakpoints(() => {
       if (bpQueued) return;
@@ -61,7 +62,13 @@ export class RemoteMachine {
     this.worker.onerror = (e) => { console.error('emulator worker:', e.message); };
   }
 
-  _post(msg, transfer) { this.worker.postMessage(msg, transfer || []); }
+  /**
+   * The worker loads the core with `await` first, and messages that arrive meanwhile can be lost (the project's files,
+   * sent when it opens: programs then found an empty drive C:). So they wait for its first message.
+   */
+  _post(msg, transfer = []) {
+    if (this._waiting) this._waiting.push([msg, transfer]); else this.worker.postMessage(msg, transfer);
+  }
   _call(cmd, args = {}) {
     const id = ++this._id;
     return new Promise((resolve, reject) => {
@@ -71,6 +78,7 @@ export class RemoteMachine {
   }
 
   _message(msg) {
+    if (this._waiting) { const w = this._waiting; this._waiting = null; for (const [m, transfer] of w) this._post(m, transfer); }
     if (msg.type === 'snap') {
       const s = msg.snap, c = this.cpu;
       this._post({ cmd: 'buffer', buf: this.mem.buffer }, [this.mem.buffer]); // give the old buffer back
@@ -127,7 +135,7 @@ export class RemoteMachine {
   /** Restores a saveState() result (paused; its memory is transferred). Rejects if it comes from another version of the core. */
   async loadState(state) {
     this.output = '';
-    this.worker.postMessage({ cmd: 'loadState', id: ++this._id, state }, [state.mem.buffer]);
+    this._post({ cmd: 'loadState', id: ++this._id, state }, [state.mem.buffer]);
     await new Promise((resolve, reject) => this._pending.set(this._id, { resolve, reject }));
   }
 
