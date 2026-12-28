@@ -19,7 +19,7 @@
 //   region ends after the instruction.
 // - Divide errors and anything not compiled end the region before the instruction: the interpreter runs it.
 import { T, OP, module } from './wasm.js';
-import { CF, PF, AF, ZF, SF, IF, DF, OF, ARITH, ES, CS, SS } from './x86.js';
+import { CF, PF, AF, ZF, SF, IF, DF, OF, ARITH, ES, CS, SS, key } from './x86.js';
 const TF = 256;
 
 // lazy flag kinds: fk = kind << 2 | size code (1: 8-bit, 2: 16-bit, 3: 32-bit); 0: $fl holds the flags
@@ -89,7 +89,11 @@ export function generate(reg, lay, { chain = false } = {}) {
   const toL = () => N - 1 - blockNo + f.depth, toExit = () => N - blockNo + f.depth;
   const brL = () => f.br(toL()), brExit = () => f.br(toExit());
   const exitTo = (ip) => { f.k(ip).set(L.ipx); brExit(); };
-  const goTo = (target) => { if (reg.index.has(target)) { f.k(reg.index.get(target)).set(L.pc); brL(); } else exitTo(target); };
+  /** on to an offset in the code segment `cs` (the block's own, or after a far transfer: CS is set by then) */
+  const goTo = (target, cs = reg.blocks[blockNo].cs) => {
+    const k = reg.index.get(key(cs, target));
+    if (k !== undefined) { f.k(k).set(L.pc); brL(); } else exitTo(target);
+  };
   const giveBack = (n) => { if (n) f.get(L.budget).k(n).e(OP.i32_add).set(L.budget); };
   /** end the region before x (the interpreter runs it) */
   const exitBefore = (x) => { giveBack(x.rem + 1); exitTo(x.addr); };
@@ -242,8 +246,10 @@ export function generate(reg, lay, { chain = false } = {}) {
     at(SS, () => getR(4, 2)); load(sz, SS); f.set(L.tv);
     addSp(sz);
   };
-  const indirect = (sites) => { // the target IP in t: a known block, else exit there
-    for (const a of sites) { if (!reg.index.has(a)) continue; f.get(L.t).k(a).e(OP.i32_eq); f.If(() => { f.k(reg.index.get(a)).set(L.pc); brL(); }); }
+  /** the target IP in t: a known block of this code segment, else exit there; sites: [[cs, ip]] */
+  const indirect = (sites) => {
+    const { cs } = reg.blocks[blockNo];
+    for (const [s, a] of sites) { if (s !== cs) continue; f.get(L.t).k(a).e(OP.i32_eq); f.If(() => goTo(a)); }
     f.get(L.t).set(L.ipx); brExit();
   };
   /** a far transfer done (CS set, the new IP in ta): report a write into compiled code, leave */
@@ -600,9 +606,9 @@ export function generate(reg, lay, { chain = false } = {}) {
         f.k(next).set(L.t); push(x.osz, L.t);
         smcExit(x, () => f.get(L.ta));
         f.get(L.ta).set(L.t);
-        indirect([...reg.index.keys()]);
+        indirect(reg.blocks.map((bb) => [bb.cs, bb.addr]));
         return;
-      case 'jmpi': readE(m, x.osz); and(0xffff); f.set(L.t); indirect([...reg.index.keys()]); return;
+      case 'jmpi': readE(m, x.osz); and(0xffff); f.set(L.t); indirect(reg.blocks.map((bb) => [bb.cs, bb.addr])); return;
       case 'ret':
         pop(x.osz); f.get(L.tv); and(0xffff); f.set(L.t);
         if (x.n) addSp(x.n);
@@ -622,6 +628,15 @@ export function generate(reg, lay, { chain = false } = {}) {
         }
         if (x.call) { getSeg(CS); f.set(L.t); push(s, L.t); f.k(next).set(L.t); push(s, L.t); }
         setSeg(CS, L.tb);
+        if (x.op === 'far' && reg.index.has(key(x.s, x.off & 0xffff))) { // (a hit: the pushes wrote into compiled code)
+          if (x.call) { f.get(L.hit); f.If(farExit); }
+          goTo(x.off & 0xffff, x.s);
+          return;
+        }
+        if (x.op === 'retf' && reg.farSites.length) { // back to a far call of this region?
+          f.get(L.tb).k(16).e(OP.i32_shl).get(L.ta).e(OP.i32_or).set(L.t);
+          for (const [cs, ip] of reg.farSites) { f.get(L.t).k((cs << 16) | ip).e(OP.i32_eq); f.If(() => goTo(ip, cs)); }
+        }
         farExit();
         return;
       }

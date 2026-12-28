@@ -58,8 +58,7 @@ export class Jit {
   /** Compiles the code at cs:ip; returns its function table index, or 0 if there's nothing to compile there. */
   compile(cs, ip) {
     const t0 = performance.now();
-    const base = cs << 4, mem = this.mem;
-    const reg = region((o) => mem[(base + o) & 0xfffff], ip);
+    const mem = this.mem, reg = region((lin) => mem[lin], cs, ip);
     if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
     let fn;
     try {
@@ -72,10 +71,10 @@ export class Jit {
     const slot = this.free.length ? this.free.pop() : this.table.grow(1);
     this.table.set(slot, fn);
     const lins = [];
-    for (const [a, len] of reg.code) for (let i = 0; i < len; i++) lins.push((base + ((a + i) & 0xffff)) & 0xfffff);
+    for (const [s, a, len] of reg.code) for (let i = 0; i < len; i++) lins.push(((s << 4) + ((a + i) & 0xffff)) & 0xfffff);
     // the blocks inside the region are secondary entries (compiled code that stopped for an event goes on there)
     const entries = [];
-    reg.blocks.forEach((bb, k) => { if (k && bb.list[0].op !== 'exit') { entries.push(bb.addr); this.x.pa_jit_add(cs, bb.addr, slot, k); } });
+    reg.blocks.forEach((bb, k) => { if (k && bb.list[0].op !== 'exit') { entries.push([bb.cs, bb.addr]); this.x.pa_jit_add(bb.cs, bb.addr, slot, k); } });
     const r = { cs, ip, slot, lins, entries };
     this.regions.add(r);
     for (const lin of lins) {
@@ -103,7 +102,7 @@ export class Jit {
   drop(r) {
     this.regions.delete(r);
     this.x.pa_jit_drop(r.cs, r.ip, r.slot);
-    for (const a of r.entries) this.x.pa_jit_drop(r.cs, a, r.slot);
+    for (const [s, a] of r.entries) this.x.pa_jit_drop(s, a, r.slot);
     this.table.set(r.slot, null);
     this.free.push(r.slot);
     for (const lin of r.lins) {

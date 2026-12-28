@@ -712,6 +712,85 @@ tbl times 64 dw 0`;
       assert.ok(stats.ran > 10000, JSON.stringify(stats));
     });
 
+    // the program's code once more in another segment (fs), and direct far calls to it (patched before they get hot)
+    const twoSegments = `org 100h
+        mov ax, cs
+        add ax, 1000h
+        mov fs, ax
+        mov es, ax
+        mov si, 100h
+        mov di, si
+        mov cx, end_ - 100h
+        rep movsb
+`;
+    /** Without tail calls, so every exit from a region counts as a call from the run loop. */
+    const unchained = (src, budget = 2e6) => twin(src, { budget, setup: (m) => { m.jit = new Jit(m.x); m.jit.chain = false; } });
+
+    it('a direct far call and its retf stay in one region; the same offsets in two segments are different code', () => {
+      const { b, stats } = unchained(`${twoSegments}
+        mov [c1 + 3], fs
+        mov dword [fs:site], 0CB000705h ; there: add ax, 7 / retf
+        mov si, 5000
+again:  call near1
+site:   add ax, si              ; (both segments' near1 return to this offset)
+        xor [acc], ax
+c1:     call 0:again
+        dec si
+        jnz again
+        ${exit}
+near1:  rol ax, 1
+        ret
+acc dw 0
+end_:`);
+      assert.ok(stats.ran > b.cpu.icount * 0.6, JSON.stringify(stats));
+      assert.ok(stats.runs < 500, `${stats.runs} calls from the run loop for 5000 rounds`);
+    });
+
+    it('a write into the far subroutine throws the region away', () => {
+      const { stats } = unchained(`${twoSegments}
+        mov [c1 + 3], fs
+        mov si, 4000
+again:  call 0:sub_
+c1 equ $ - 5
+        test si, 1FFh
+        jnz .same
+        add word [fs:sub_ + 1], 3
+.same:  dec si
+        jnz again
+        mov [acc], dx
+        ${exit}
+sub_:   mov ax, 1
+        add dx, ax
+        retf
+acc dw 0
+end_:`);
+      assert.ok(stats.dropped >= 5, JSON.stringify(stats));
+    });
+
+    it('a far call whose return address lands in the subroutine it calls: the new bytes run', () => {
+      unchained(`${twoSegments}
+        cli
+        mov [c1 + 3], fs
+        mov [c2 + 3], fs
+        mov ax, fs
+        mov ss, ax
+        mov cx, 4000
+        mov sp, sub_ + 6        ; the 4 bytes pushed are the number in mov eax, ...
+again:
+c1:     call 0:sub_
+c2:     call 0:sub_
+        dec cx
+        jnz again
+        mov [acc], edx
+        ${exit}
+sub_:   mov eax, 11223344h
+        rol edx, 1
+        xor edx, eax
+        retf
+acc dd 0
+end_:`);
+    });
+
     it('chains regions: ret, retf, iret and int go straight on in compiled code (and without tail calls, through the run loop)', () => {
       const src = `org 100h
         mov ax, 25fdh
