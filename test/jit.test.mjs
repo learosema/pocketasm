@@ -276,6 +276,93 @@ r2 dw 0`;
       assert.deepEqual([word(b, end - 4), word(b, end - 2)], [600, -600 & 0xffff]);
     });
 
+    it('a compiled rep movs / rep stos over several compiled routines throws all of them away (code loaded in parts)', () => {
+      for (const [name, copy] of Object.entries({
+        movsb: 'mov cx, len\n rep movsb', movsw: 'mov cx, len / 2\n rep movsw', movsd: 'mov cx, len / 4\n rep movsd',
+        backwards: 'add si, len - 2\n add di, len - 2\n std\n mov cx, len / 2\n rep movsw\n cld',
+        stosb: 'mov cx, len\n rep movsb\n mov di, place + 1\n mov al, 7\n mov cx, 2\n rep stosb',
+      })) {
+        const { b, stats } = twin(`org 100h
+        mov bp, 400
+again:  mov si, one
+        test bp, 40h            ; the other version, every 64 rounds
+        jz .copy
+        mov si, two
+.copy:  mov di, place
+        ${copy}
+        mov cx, 60
+.run:   call [f1]
+        call [f2]
+        call [f3]
+        loop .run
+        dec bp
+        jnz again
+        mov [sum], dx
+        ${exit}
+f1 dw place
+f2 dw place + 16
+f3 dw place + 32
+one:    add dx, 1111h
+        ret
+        times one + 16 - $ db 0
+        xor dx, 2222h
+        ret
+        times one + 32 - $ db 0
+        add dx, 3333h
+        ret
+        times one + 48 - $ db 0
+two:    sub dx, 0123h
+        ret
+        times two + 16 - $ db 0
+        add dx, 4567h
+        ret
+        times two + 32 - $ db 0
+        xor dx, 89ABh
+        ret
+        times two + 48 - $ db 0
+len equ 48
+sum dw 0
+place:  times 48 db 0C3h`, { budget: 3e6 });
+        assert.ok(b.x.pa_get_exited(), name);
+        assert.ok(stats.ran > b.cpu.icount * 0.5 && stats.dropped > 6, `${name} ${JSON.stringify(stats)}`);
+      }
+    });
+
+    it('pusha over two compiled routines throws both away', () => {
+      twin(`org 100h
+        cli
+        mov word [n], 500
+again:  mov dx, 05h             ; at place + 10: add ax, imm16 / ret
+        mov dh, [n + 1]
+        mov cx, 0C300h
+        mov di, 05h             ; at place: the same with another number
+        mov si, 0C300h
+        mov al, [n]
+        shr al, 4
+        mov dh, al
+        mov bx, dx
+        xchg bx, di
+        mov [old_sp], sp
+        mov sp, place + 16
+        pusha
+        mov sp, [old_sp]
+        mov cx, 60
+.run:   call [f1]
+        call [f2]
+        loop .run
+        add [sum], ax
+        dec word [n]
+        jnz again
+        ${exit}
+f1 dw place + 10
+f2 dw place
+n dw 0
+sum dw 0
+old_sp dw 0
+        align 16
+place:  times 16 db 0C3h`, { budget: 3e6 });
+    });
+
     it('stosb and push into compiled code end the region right after the write', () => {
       const src = `org 100h
         mov cx, 300

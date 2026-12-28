@@ -284,7 +284,7 @@ bool Machine::events() {
 
 /** After sti/popf/iret: could events() deliver something now? (Everything else it does is scheduled by nextEvent.) */
 bool Machine::irqNow() const {
-  return (cpu.fl & IF) && !noIrq && !cpu.shadow && (pic.pending() >= 0 || mouse.pending || scanLen);
+  return (cpu.fl & IF) && !noIrq && !cpu.shadow && (pic.pending() >= 0 || mouseReady() || scanLen);
 }
 
 /** Can a halted (or waiting) CPU be woken by an interrupt? */
@@ -1033,7 +1033,7 @@ void Machine::jitLoop(double limit) {
         if (e.fn > 0) {
           const double room = (nextEvent < limit ? nextEvent : limit) - c.icount;
           jitIc0 = c.icount;
-          jitIrqReady = (!noIrq && (pic.pending() >= 0 || mouse.pending || scanLen)) ? 1 : 0;
+          jitIrqReady = (!noIrq && (pic.pending() >= 0 || mouseReady() || scanLen)) ? 1 : 0;
           const int32_t n = reinterpret_cast<int32_t (*)(int32_t, int32_t, int32_t)>(uintptr_t(e.fn))(room > 1e6 ? 1000000 : int32_t(room), int32_t(e.pc), 0);
           if (n > 0) {
             c.icount += n; jitRuns++; jitInstr += n; jitStop = 0;

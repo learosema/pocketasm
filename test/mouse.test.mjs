@@ -182,4 +182,125 @@ si_after dw 0`);
     assert.equal(word('bp_after'), 0x1234);
     assert.equal(word('si_after'), 0x5678);
   });
+
+  it('holds an event back while the timer interrupt is in service, also after its STI, until the EOI', () => {
+    const { m, word } = load(`org 100h
+  xor ax, ax
+  int 33h
+  push cs
+  pop es
+  mov ax, 0Ch
+  mov cx, 2
+  mov dx, handler
+  int 33h
+  mov ax, 2508h             ; our own timer interrupt
+  mov dx, timer
+  int 21h
+again:
+  cmp word [count], 0
+  je again
+  mov ax, 4C00h
+  int 21h
+timer:
+  push ax
+  push cx
+  mov word [cs:state], 1    ; in service
+  sti                       ; (a handler may do this: only more important interrupts come through)
+  mov cx, 20000
+.busy: loop .busy
+  mov word [cs:state], 2    ; the EOI is next
+  mov al, 20h
+  out 20h, al
+  mov cx, 100
+.after: loop .after
+  mov word [cs:state], 0
+  pop cx
+  pop ax
+  iret
+handler:
+  inc word [cs:count]
+  push ax
+  mov ax, [cs:state]
+  mov [cs:seen], ax
+  pop ax
+  retf
+state dw 0
+count dw 0
+seen dw 9`);
+    for (let i = 0; i < 2000 && word('state') !== 1; i++) m.run(500);
+    assert.equal(word('state'), 1);
+    m.mouseButtons(1);
+    m.run(2000);
+    assert.equal(word('state'), 1);
+    assert.equal(word('count'), 0, 'not in the middle of the timer interrupt');
+    assert.equal(m.run(200000), 'exit');
+    assert.equal(word('count'), 1);
+    assert.equal(word('seen'), 2, 'right after the EOI');
+  });
+
+  const TICKS = (divisor) => `org 100h
+  xor ax, ax
+  int 33h
+  push cs
+  pop es
+  mov ax, 0Ch
+  mov cx, 2
+  mov dx, handler
+  int 33h
+  mov ax, 2508h
+  mov dx, timer
+  int 21h
+  mov al, 36h
+  out 43h, al
+  mov ax, ${divisor}
+  out 40h, al
+  mov al, ah
+  out 40h, al
+again: jmp again
+timer:
+  push ax
+  inc word [cs:ticks]
+  mov al, 20h
+  out 20h, al
+  pop ax
+  iret
+handler:
+  inc word [cs:count]
+  push ax
+  mov ax, [cs:ticks]
+  mov [cs:seen], ax
+  pop ax
+  retf
+ticks dw 0
+count dw 0
+seen dw 0`;
+  it('lets a timer tick go first that is due during the handler\'s first instructions', () => {
+    const { m, word } = load(TICKS(20000));
+    const next = () => { const t = word('ticks'); while (word('ticks') === t) m.run(1); return m.cpu.icount; };
+    next();
+    const a = next(), period = next() - a, t = word('ticks');
+    m.run(period - 60);
+    assert.equal(word('ticks'), t);
+    m.mouseButtons(1);
+    m.run(40);
+    assert.equal(word('count'), 0, 'the tick is close: wait');
+    m.run(200);
+    assert.equal(word('count'), 1);
+    assert.equal(word('seen'), t + 1, 'after the tick');
+    m.mouseButtons(0);
+    next();
+    m.mouseButtons(1);
+    m.run(40);
+    assert.equal(word('count'), 2, 'no tick is close: at once');
+  });
+
+  it('a very fast timer doesn\'t hold the mouse up', () => {
+    const { m, word } = load(TICKS(150));
+    const t0 = (m.run(20000), word('ticks')), i0 = m.cpu.icount;
+    m.run(20000);
+    assert.ok((m.cpu.icount - i0) / (word('ticks') - t0) < 256, 'less than 256 instructions a tick');
+    m.mouseButtons(1);
+    m.run(600);
+    assert.equal(word('count'), 1);
+  });
 });
