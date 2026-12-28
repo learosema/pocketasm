@@ -17,7 +17,7 @@ const NASM = [
   ["%rep 2\n%rep 3\n db 1\n%exitrep\n%endrep\n db 2\n%endrep", "01020102"],
   ["%macro m 2\n%rep %1\n db %2\n%endrep\n%endmacro\n m 2,5\n m 0,1\n m 3,7", "0505070707"],
   ["%macro m 1\n%rep %1\n jmp %%x\n%endrep\n%%x:\n%endmacro\n m 2\n m 1", "eb02eb00eb00"],
-  ["%macro m 0\n%rep 2\n%%x: db 1\n%endrep\n%endmacro\n m", "6: symbol 'L_x__1' is already defined"],
+  ["%macro m 0\n%rep 2\n%%x: db 1\n%endrep\n%endmacro\n m", "6: symbol '..x__1' is already defined"],
   ["N equ 2\n%rep N\n db 1\n%endrep", "0101"],
   ["%define N 1+1\n%rep N*2\n db 1\n%endrep", "010101"],
   ["a: db 1\n%rep a+2\n db 3\n%endrep", "2: %rep: 'a' is not a number or a %define"],

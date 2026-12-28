@@ -29,14 +29,17 @@ const CONDITION = /%(?:([-+])(\d+)|\{([-+])(\d+)\})/g, CODES = 'a ae b be c e g 
 const OPPOSITE = new Map([...CODES.flatMap((c) => [[c, 'n' + c], ['n' + c, c]]), ['pe', 'po'], ['po', 'pe']]);
 // in a macro: %1 or %{1}, %{2:4} (a list), %0 (how many), %%label
 const PARAMETER = /%(\d+)|%\{(-?\d+)(?::(-?\d+))?\}/g, LOCAL = /%%([A-Za-z_.@?$][\w.@$?#~]*)/g;
-/** A line of a macro with its parameters and new names for its local labels put in; frame: { args, locals, unique }. */
+/**
+ * A line of a macro with its parameters and new names for its local labels put in; frame: { args, locals, unique }. The names
+ * start with .. so that they don't end the reach of the .labels around the macro (in FASM's syntax too).
+ */
 export const fillNasm = (text, { args, locals, unique }, no) => outsideText(text, (code) => code
   .replace(CONDITION, (all, sign, n, sign2, n2) => {
     const c = (args[(n ?? n2) - 1] ?? '').trim().toLowerCase(), minus = (sign ?? sign2) === '-';
     if (!OPPOSITE.has(c) && (minus || !/^e?cxz$/.test(c))) failAt(no, `${all}: '${c}' is no condition code (like z or nc)`);
     return minus ? OPPOSITE.get(c) : c;
   })
-  .replace(LOCAL, (_, n) => { if (!locals.has(n)) locals.set(n, unique('L_' + n)); return locals.get(n); })
+  .replace(LOCAL, (_, n) => { if (!locals.has(n)) locals.set(n, unique('..' + n)); return locals.get(n); })
   .replace(PARAMETER, (_, n, from, to) => {
     if (n) return +n ? args[n - 1] ?? '' : args.length;
     const at = (x) => (x < 0 ? args.length + +x : x - 1), a = at(from), b = to === undefined ? a : at(to);
@@ -496,7 +499,7 @@ function toFasmLines(lines, known = null) {
     if (params || loops || loop) {
       if (/^%endmacro\b/i.test(t)) { out.push('}'); params = null; return; }
       const brackets = /^\[\s*((?:bits|org|section|segment|absolute|global|extern|cpu|default)\b.*?)\s*\]$/i.exec(t);
-      const named = outsideText(brackets ? brackets[1] : params ? reserve(s) : s, (code) => code.replace(LOCAL, (_, n) => 'L_' + n)
+      const named = outsideText(brackets ? brackets[1] : params ? reserve(s) : s, (code) => code.replace(LOCAL, (_, n) => '..' + n)
         // (a parameter next to a word needs FASM's # between them; there's nothing for %0 and lists)
         .replace(PARAMETER, (all, n, from, to, at) => {
           const k = n ?? from, word = /[\w.@$?]/;
@@ -523,7 +526,7 @@ function toFasmLines(lines, known = null) {
       const l = stripComment(lines[j]);
       if (/^\s*%endmacro\b/i.test(l)) break;
       for (const [, d] of l.matchAll(/%([1-9])\b/g)) used = Math.max(used, +d);
-      for (const [, n] of l.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add('L_' + n);
+      for (const [, n] of l.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add('..' + n);
       for (const [w] of l.replace(/%%?[\w.@$?#~]+/g, ' ').matchAll(/[A-Za-z_.@?$][\w.@$?#~]*/g)) words.add(w.toLowerCase());
     }
     if (j >= lines.length) failAt(idx + 1, "'%macro' without '%endmacro'");

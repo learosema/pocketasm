@@ -126,7 +126,7 @@ describe('macro parameters', () => {
   it('NASM to FASM: names joined from parameters get a #, {a, b} becomes <a, b>', () => {
     const src = '%macro m 2 ; name, v\nlab%1: db %2\n%{1}_x: db 1\n j%1 $\n%%l%1: db "%1"\n%endmacro\n m nz,{1,2}\n db labnz', want = '01020175fe253100';
     const fasm = nasmToFasm(src);
-    assert.match(fasm, /^lab#name: db v\nname#_x: db 1\n j#name \$\nL_l#name: db "%1"\n\}\n m nz,<1,2>$/m);
+    assert.match(fasm, /^lab#name: db v\nname#_x: db 1\n j#name \$\n\.\.l#name: db "%1"\n\}\n m nz,<1,2>$/m);
     assert.equal(run(src, 'nasm'), want);
     assert.equal(run(fasm, 'fasm'), want);
     if (!skipUnless(FASM)) assert.equal(reference(FASM, [], fasm), want);
