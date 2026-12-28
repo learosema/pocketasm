@@ -3,7 +3,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { assemble } from '../js/asm.js';
-import { unpack, packerOf } from '../js/unpack.js';
+import { unpack } from '../js/unpack.js';
+import { packerOf, unpackedName } from '../js/packers.js';
 import { Machine } from '../js/core/machine.js';
 
 const asm = (src, format) => { const r = assemble(src, { syntax: 'nasm', format }); assert.deepEqual(r.errors, []); return r.bytes; };
@@ -37,11 +38,13 @@ const LOOP = `.next: lodsb
  jmp .next
 .done:`;
 
-function packExe(exe) {
+/** `lzexe`: with LZEXE's marker in the header, or without it and with LZEXE's first instructions (as after another tool). */
+function packExe(exe, lzexe = 'marker') {
   const header = word(exe, 8) * 16, image = exe.subarray(header), relocs = Array.from({ length: word(exe, 6) }, (_, i) => word(exe, word(exe, 0x18) + i * 4) + word(exe, word(exe, 0x18) + i * 4 + 2) * 16);
   const data = [...squeeze(image), ...words(relocs.length, ...relocs, word(exe, 0x0e), word(exe, 0x10), word(exe, 0x16), word(exe, 0x14))];
   while (data.length % 16) data.push(0);
   const up = Math.ceil(image.length / 16) + 64, stub = asm(`%define UP ${up}
+${lzexe === 'code' ? ' db 6, 0Eh, 1Fh, 8Bh, 0Eh, 0Ch, 0, 8Bh, 0F1h, 4Eh, 89h, 0F7h, 8Ch, 0DBh, 3, 1Eh, 0Ah, 0, 8Eh, 0C3h\n pop es' : ''}
  mov bp, es
  add bp, 10h
  mov ds, bp
@@ -90,7 +93,7 @@ ${LOOP} lodsw
  retf
 end_:`);
   const body = [...data, ...stub], size = 32 + body.length, top = up + Math.ceil(body.length / 16);
-  return Uint8Array.from([...words(0x5a4d, size % 512, Math.ceil(size / 512), 0, 2, top + 64, 0xffff, top + 16, 0x200, 0, 0, data.length / 16, 0x1c, 0), 0x4c, 0x5a, 0x39, 0x31, ...body]);
+  return Uint8Array.from([...words(0x5a4d, size % 512, Math.ceil(size / 512), 0, 2, top + 64, 0xffff, top + 16, 0x200, 0, 0, data.length / 16, 0x1c, 0), ...(lzexe === 'code' ? [0, 0, 0, 0] : [0x4c, 0x5a, 0x39, 0x31]), ...body]);
 }
 function packCom(com) {
   const data = squeeze(com), src = (n) => `org 100h
@@ -172,6 +175,37 @@ describe('unpacking', () => {
     assert.equal(output(bytes, true), 'one two');
     assert.equal(packerOf(bytes), null);
   });
+  it('data after the program is kept, at the end of the new file', () => {
+    const packed = packExe(EXE), data = Uint8Array.from({ length: 5000 }, (_, i) => i * 7);
+    const plain = unpack(packed), { bytes, extra } = unpack(Uint8Array.of(...packed, ...data));
+    assert.equal(plain.extra, 0);
+    assert.equal(extra, 5000);
+    assert.deepEqual(bytes, Uint8Array.of(...plain.bytes, ...data)); // (the header doesn't count it: DOS doesn't load it)
+  });
+  it('a program that was packed twice: both layers', () => {
+    const inner = packExe(EXE, 'code');
+    assert.equal(output(inner, true), 'one two');
+    assert.equal(packerOf(inner), 'LZEXE'); // (by its code)
+    const { bytes, relocs, still } = unpack(packExe(inner));
+    assert.equal(still, null);
+    assert.equal(relocs, word(EXE, 6));
+    const image = EXE.subarray(word(EXE, 8) * 16), at = word(bytes, 8) * 16;
+    assert.deepEqual(bytes.slice(at, at + image.length), image.slice());
+    assert.equal(output(bytes, true), 'one two');
+  });
+  it('a second layer that fails: the first one is off, and it says what is left', () => {
+    // starts like LZEXE's unpacker, but ends right away
+    const inner = asm(`segment code
+..start: db 6, 0Eh, 1Fh, 8Bh, 0Eh, 0Ch, 0, 8Bh, 0F1h, 4Eh, 89h, 0F7h, 8Ch, 0DBh, 3, 1Eh, 0Ah, 0, 8Eh, 0C3h
+ mov ax, 4C00h
+ int 21h
+ times 200 db 1
+segment stack stack
+ resb 256`, 'mz');
+    const { bytes, still } = unpack(packExe(inner));
+    assert.equal(still, 'LZEXE');
+    assert.equal(packerOf(bytes), 'LZEXE');
+  });
   it('a .com', () => {
     const packed = packCom(COM);
     assert.equal(output(packed, false), 'three');
@@ -185,6 +219,9 @@ describe('unpacking', () => {
     assert.throws(() => unpack(EXE), /ended before it was unpacked/);
     assert.throws(() => unpack(COM), /ended before it was unpacked/);
     assert.throws(() => unpack(asm('org 100h\n xor ah, ah\n int 16h\n int 20h')), /the unpacker stopped/);
+  });
+  it('names the new file, at most 8 characters', () => {
+    for (const [from, to] of [['GAME.EXE', 'GAME_U.EXE'], ['LONGNAME.EXE', 'LONGNA_U.EXE'], ['hi.com', 'hi_u.com'], ['A.B.COM', 'A.B_U.COM']]) assert.equal(unpackedName(from), to);
   });
   it('recognises only known packers', () => { for (const f of [EXE, COM, new Uint8Array(0), Uint8Array.of(0x4d, 0x5a)]) assert.equal(packerOf(f), null); });
 });

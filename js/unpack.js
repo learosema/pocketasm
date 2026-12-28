@@ -6,30 +6,16 @@
 //    unpacked when it's back at 100h, with other code there.
 // 2. It runs twice, at two segments: the words that differ by the distance are the ones DOS relocates.
 // 3. The new .exe is loaded at a third segment and compared with what the packed one makes there.
+// 4. A program can be packed twice (or packed, then protected): the same again, until it's no longer packed.
+// Data after the program in an .exe file (DOS doesn't load it, programs read it from their file) is kept, at the end again.
 
 import { Machine } from './core/machine.js';
 import { isExe } from './core/dosfs.js';
-
-const text = (bytes, at, n) => String.fromCharCode(...bytes.subarray(at, at + n));
-const word = (b, at) => b[at] | (b[at + 1] << 8);
-
-/** The packer that made the file ('LZEXE', ...), or null if it's none of the known ones. */
-export function packerOf(bytes) {
-  const exe = isExe(bytes), start = exe ? word(bytes, 8) * 16 : 0;
-  if (exe && /^LZ(09|91)$/.test(text(bytes, 0x1c, 4))) return 'LZEXE';
-  const head = text(bytes, 0, Math.min(bytes.length, start + 0x400));
-  if (/PKLITE/i.test(head)) return 'PKLITE';
-  if (/UPX!/.test(head)) return 'UPX';
-  if (exe) {
-    const entry = start + ((word(bytes, 0x16) * 16 + word(bytes, 0x14)) & 0xfffff);
-    if (text(bytes, entry - 2, 2) === 'RB' && /Packed file is corrupt/.test(text(bytes, entry, 0x200))) return 'EXEPACK';
-  }
-  if (/diet/.test(head.slice(0, 0x100)) || (exe && /diet/.test(text(bytes, start, 0x100)))) return 'DIET';
-  return null;
-}
+import { packerOf, word } from './packers.js';
 
 const CHANGES = 'its memory is different each time, not only where it is loaded';
 const STEPS = 60e6; // instructions an unpacker gets
+const LAYERS = 4; // after the first one
 /** A resident program of `paras` paragraphs: what's loaded after it is that much higher up. */
 const resident = (paras) => Uint8Array.of(0xba, paras & 0xff, paras >> 8, 0xb8, 0x00, 0x31, 0xcd, 0x21); // mov dx, paras / mov ax, 3100h / int 21h
 
@@ -80,10 +66,26 @@ function endOf(a, b, from, limit) {
 const unused = (a, b, i) => a.mem[i] === a.fill && b.mem[i] === b.fill;
 
 /**
- * Unpacks a packed .exe or .com. Returns { bytes: the new file, exe, relocs: how many }; throws an Error that says why it
- * can't. Takes a second or so.
+ * Unpacks a packed .exe or .com. Returns { bytes: the new file, exe, relocs: how many, extra: bytes of data kept after the
+ * program, still: the packer of a layer that couldn't be unpacked, or null }; throws an Error that says why it can't.
+ * Takes a second or so.
  */
 export function unpack(file) {
+  const size = isExe(file) ? word(file, 4) * 512 - (word(file, 2) ? 512 - word(file, 2) : 0) : file.length;
+  const data = file.subarray(size);
+  let out = unpackLayer(file.subarray(0, size)), still = packerOf(out.bytes);
+  for (let n = 0; still && n < LAYERS; n++) {
+    try { out = unpackLayer(out.bytes); } catch { break; }
+    still = packerOf(out.bytes);
+  }
+  const bytes = new Uint8Array(out.bytes.length + data.length);
+  bytes.set(out.bytes);
+  bytes.set(data, out.bytes.length);
+  return { ...out, bytes, extra: data.length, still };
+}
+
+/** Unpacks one layer of a file without data after the program. */
+function unpackLayer(file) {
   const a = runUnpacker(file, 0, 0xa5), b = runUnpacker(file, 0x111, 0x5a), delta = b.psp - a.psp;
   if (!isExe(file)) {
     const end = endOf(a, b, 0x100, a.sp < 0x100 ? 0x10000 : a.sp), bytes = a.mem.slice(0x100, end);
