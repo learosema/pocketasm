@@ -162,6 +162,31 @@ start:
   foo x`,
   'more than nine parameters': `%macro ten 10\n  db %10, %1\n%endmacro\n  ten 1, 2, 3, 4, 5, 6, 7, 8, 9, 0Ah\n`,
   'conditions on macros': `%macro q 1-2\n  db %1\n%endmacro\n%ifmacro q 2\n  q 1\n%endif\n%ifnmacro q 3\n  db 3\n%endif\n`,
+  'a parameter over nine in braces': `%macro m 1-*\n  db %{11}\n%endmacro\n  m 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11\n`,
+  'a group for the parameter with commas': `%macro m 1+\n  db %1\n%endmacro\n  m 1, 2, 3\n  m {1, 2}, 3\n`,
+  'defined in %rep': `%rep 2\n%macro m 0\n  db 4\n%endmacro\n  m\n%endrep\n  m\n`,
+  'proc, arg and endproc: %xdefine takes the value at that moment': `%macro proc 1
+%push proc
+%1:
+  push bp
+  mov bp, sp
+%assign %$arg 4
+%endmacro
+%macro arg 1
+%xdefine %1 [bp+%$arg]
+%assign %$arg %$arg+2
+%endmacro
+%macro endproc 0
+  pop bp
+  ret
+%pop
+%endmacro
+  proc f
+  arg x
+  arg y
+  mov ax, x
+  add ax, y
+  endproc`,
   'removed again': `%macro m 1-*\n  db %0\n%endmacro\n  m 1, 2\n%unmacro m 1-*\n%macro m 1-*\n  dw %0\n%endmacro\n  m 1, 2\n`,
   'labels in front, joined names, structures': `%macro var 2-*
 var_%1:

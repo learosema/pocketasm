@@ -369,7 +369,7 @@ export class NasmLines {
     if (/^bits\s+16\b/i.test(t)) return 'use16';
     if (/^bits\s+32\b/i.test(t)) return 'use32';
 
-    if ((m = new RegExp(`^%x?define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return this.fasm ? `${m[1]} equ ${m[2]}` : '';
+    if ((m = new RegExp(`^%x?define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return this.fasm ? `${m[1]} equ ${/^%x/i.test(t) ? this.defines.get(m[1]) : m[2]}` : ''; // (%xdefine: its value now)
     if ((m = new RegExp(`^%assign\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return `${m[1]} = ${assigned}`;
     if ((m = /^%(error|fatal|warning)\b\s*(.*)$/i.exec(t))) { if (/^w/i.test(m[1])) return ''; failAt(no, m[2].replace(/^(['"])(.*)\1$/, '$2') || `%${m[1]}`); }
     if (/^%/.test(t)) return t; // unsupported preprocessor directive: reported by the assembler
@@ -488,17 +488,19 @@ const USE = new RegExp(`^(\\s*)(?:(${IDENT})\\s*:\\s*)?(${IDENT})(?![\\w.@$?#~])
  */
 function hardBlocks(lines) {
   const hard = new Set(), names = new Set(), blocks = [], heads = lines.map((l) => macroHeader(stripComment(l))).filter(Boolean);
-  // names that a line uses with other parameters than the macro takes (then it's the instruction), or in other letters (%imacro)
+  // names that a line uses with other parameters than the macro takes (then it's the instruction), in other letters (%imacro), or
+  // with a {group} where the rest of the line goes
   const others = new Set();
   if (heads.length) for (const l of lines) {
     const u = USE.exec(stripComment(l)), all = u ? heads.filter((h) => h.name.toLowerCase() === u[3].toLowerCase()) : [];
-    if (all.length && !(all.some((h) => h.name === u[3]) && all.some((h) => takes(h, u[4].trim() ? splitTop(u[4]).length : 0)))) others.add(u[3].toLowerCase());
+    if (all.length && !(!(/\{/.test(u[4]) && all.some((h) => h.rest)) && all.some((h) => h.name === u[3]) && all.some((h) => takes(h, u[4].trim() ? splitTop(u[4]).length : 0)))) others.add(u[3].toLowerCase());
   }
   lines.forEach((raw, i) => {
     const head = macroHeader(stripComment(raw)), rep = !head && /^\s*%rep\b/i.test(raw);
     if (!head && !rep) return;
     const end = blockEnd(lines, i, head ? 'macro' : 'rep');
     if (end >= lines.length) return;
+    if (rep && lines.slice(i + 1, end).some((l) => macroHeader(stripComment(l)))) hard.add(i);
     const uses = new Set(lines.slice(i + 1, end).map((l) => USE.exec(stripComment(l))?.[3].toLowerCase()).filter(Boolean));
     let own = !!head?.recursive || (head && others.has(head.name.toLowerCase())) || (head && lines.slice(i + 1, end).some((l) => macroHeader(stripComment(l)) || /^\s*%(?:el)?ifn?idni\b/i.test(l)));
     if (head && !own) {
@@ -675,7 +677,7 @@ function toFasmLines(lines, known = null, hard = hardBlocks(lines)) {
     for (; j < lines.length; j++) {
       const l = stripComment(lines[j]);
       if (/^\s*%endmacro\b/i.test(l)) break;
-      for (const [, d] of l.matchAll(/%([1-9]\d*)\b/g)) used = Math.max(used, +d);
+      for (const [, d] of l.matchAll(/%\{?([1-9]\d*)\b/g)) used = Math.max(used, +d);
       for (const [, n] of l.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add('..' + n);
       for (const [w] of l.replace(/%%?[\w.@$?#~]+/g, ' ').matchAll(/[A-Za-z_.@?$][\w.@$?#~]*/g)) words.add(w.toLowerCase());
     }
