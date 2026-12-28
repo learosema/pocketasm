@@ -81,9 +81,9 @@ export function generate(reg, lay, { chain = false } = {}) {
   const N = reg.blocks.length;
   // params: 0 budget, 1 pc (the block to start at), 2 acc (instructions the regions before it in a chain ran);
   // locals (i32): 3..10 r0-r7; 11 fk 12 fr 13 fa 14 fb 15 fl; 16..21 segment bases; 22 t 23 ta 24 tb 25 addr 26 ipx 27 b0
-  // 28 t2 29 off 30 hit 31 ex 32 eo 33 dl 34 tv; (i64) 35 q 36 q2
+  // 28 t2 29 off 30 hit 31 ex 32 eo 33 dl 34 tv; (i64) 35 q 36 q2; (i32) 37 lo 38 hi
   const L = { budget: 0, pc: 1, acc: 2, r: (n) => 3 + n, fk: 11, fr: 12, fa: 13, fb: 14, fl: 15, sb: (s) => 16 + s, t: 22, ta: 23, tb: 24,
-    addr: 25, ipx: 26, b0: 27, t2: 28, off: 29, hit: 30, ex: 31, eo: 32, dl: 33, tv: 34, q: 35, q2: 36 };
+    addr: 25, ipx: 26, b0: 27, t2: 28, off: 29, hit: 30, ex: 31, eo: 32, dl: 33, tv: 34, q: 35, q2: 36, lo: 37, hi: 38 };
   const f = new Fn();
   let blockNo = 0;
   const toL = () => N - 1 - blockNo + f.depth, toExit = () => N - blockNo + f.depth;
@@ -159,12 +159,16 @@ export function generate(reg, lay, { chain = false } = {}) {
     f.If(() => { f.get(L.addr).get(local).mem(sz === 2 ? OP.i32_store16 : OP.i32_store, 0, M); bits(sz); },
       () => { f.get(L.sb(seg)).get(L.off).get(local).call(sz === 2 ? F_ST16 : F_ST32).tee(L.t2); f.If(() => f.get(L.t2).set(L.hit)); });
   };
+  /**
+   * tell the core which bytes were written: `len` (emits the number) from L.hit on, the last store that hit. An
+   * instruction that pushes several values writes downwards, at most 32 bytes (pusha), so 36 covers the others too.
+   */
+  const reportHit = (len = () => f.k(36)) => { f.k(lay.SMC).get(L.hit).mem(OP.i32_store, 2, 0); f.k(lay.SMCLEN); len(); f.mem(OP.i32_store, 2, 0); };
   /** after an instruction that stored: if it wrote into compiled code, end the region (at `after`: emits the IP) */
   const smcExit = (x, after) => {
     f.get(L.hit);
     f.If(() => {
-      f.k(lay.SMC).get(L.hit).mem(OP.i32_store, 2, 0);
-      f.k(lay.SMCLEN).k(4).mem(OP.i32_store, 2, 0);
+      reportHit(() => f.k(x.op === 'pusha' ? 36 : 4));
       giveBack(x.rem);
       if (after) after(); else f.k((x.addr + x.len) & 0xffff);
       f.set(L.ipx); brExit();
@@ -254,7 +258,7 @@ export function generate(reg, lay, { chain = false } = {}) {
   };
   /** a far transfer done (CS set, the new IP in ta): report a write into compiled code, leave */
   const farExit = () => {
-    f.get(L.hit); f.If(() => { f.k(lay.SMC).get(L.hit).mem(OP.i32_store, 2, 0); f.k(lay.SMCLEN).k(4).mem(OP.i32_store, 2, 0); });
+    f.get(L.hit); f.If(() => reportHit());
     f.get(L.ta).set(L.ipx); brExit();
   };
   /** instructions executed so far, this one included (for in/out) */
@@ -702,16 +706,32 @@ export function generate(reg, lay, { chain = false } = {}) {
     };
     if (!x.rep) { body(); if (x.st) smcExit(x); return; }
     f.k(0).set(L.ex);
+    if (x.st) f.k(-1).set(L.lo).k(0).set(L.hi);
     f.Loop((brk, cont) => {
       idx(1, a32); f.e(OP.i32_eqz); f.If(brk);
       body();
+      if (x.st) { // every store can hit other compiled code: from the lowest to the highest one
+        f.get(L.hit);
+        f.If(() => {
+          f.get(L.hit).get(L.lo).get(L.hit).get(L.lo).e(OP.i32_lt_u, OP.select).set(L.lo);
+          f.get(L.hit).get(L.hi).get(L.hi).get(L.hit).e(OP.i32_lt_u, OP.select).set(L.hi);
+          f.k(0).set(L.hit);
+        });
+      }
       if (a32) f.get(L.r(1)).k(1).e(OP.i32_sub).set(L.r(1)); else { f.get(L.r(1)).k(1).e(OP.i32_sub); setR(1, 2); }
       f.get(L.ex).k(1).e(OP.i32_add).set(L.ex);
       if (k === 'cmps' || k === 'scas') { f.get(L.fr); if (x.rep === 1) f.e(OP.i32_eqz); f.e(OP.i32_eqz); f.If(brk); } // repe: stop if not equal; repne: if equal
       cont();
     });
     f.get(L.budget).get(L.ex).e(OP.i32_sub).set(L.budget);
-    if (x.st) smcExit(x);
+    if (x.st) {
+      f.get(L.hi);
+      f.If(() => {
+        f.get(L.lo).set(L.hit);
+        reportHit(() => f.get(L.hi).get(L.lo).e(OP.i32_sub).k(4).e(OP.i32_add));
+        giveBack(x.rem); exitTo((x.addr + x.len) & 0xffff);
+      });
+    }
   }
 
   /**
@@ -792,7 +812,7 @@ export function generate(reg, lay, { chain = false } = {}) {
     table: chain,
     globals: [[i32, 0], [i32, NO_VGA], [i32, 0]],
     funcs: [
-      { type: 0, locals: [[32, i32], [2, T.i64]], body },
+      { type: 0, locals: [[32, i32], [2, T.i64], [2, i32]], body },
       { type: 1, locals: [[3, i32]], body: matBody() },
       { type: 2, locals: [], body: ld16Body() },
       { type: 3, locals: [[3, i32]], body: st16Body() },

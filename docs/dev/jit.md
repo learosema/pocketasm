@@ -42,6 +42,9 @@ core's memory, imported: byte addresses wrap at 1 MB, words at offset FFFFh wrap
 
 - The interpreter's write paths (`wb`, `ww`, the `rep movs`/`rep stos` fast path) test it; a hit calls `cpu.smc()`.
 - Compiled code tests it after each store; a hit ends the region right after that instruction (`jitSmcAddr`).
+  `rep movs`/`rep stos` report everything from the lowest to the highest hit, `pusha` and far calls all they push: every
+  region in that range has to go, not only the last one hit. (With J6's small regions a missed one crashed The Incredible
+  Machine 2, which loads parts of its code while it runs.)
 - Host writes report their range (`Machine::jitWritten`): program loading and EXEC, INT 21h reads (dosfs.js tracks the
   addresses it writes), XMS moves, EMS mapping, VESA bank switches, the debugger's memory edits.
 - Leaving plain real mode flushes everything (protected-mode writes aren't checked); so do reset and loading a saved
