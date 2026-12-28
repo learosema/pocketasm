@@ -1080,6 +1080,38 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('a packed executable: unpack it into a new file, ask before replacing one, say so when it fails', async () => {
+    const page = await openApp(browser, server.url);
+    // packed by hand: "PKLITE", the program with every byte + 1, and an unpacker that runs from 9000h
+    const inner = assemble("org 100h\n mov ah, 9\n mov dx, msg\n int 21h\n ret\n times 64 db 'x'\nmsg db 'Hi!$'\n", { syntax: 'nasm' }).bytes;
+    const packed = (body) => [...assemble(`org 100h\n jmp start\n db 'PKLITE'\nstart: mov si, 100h\n mov di, 9000h\n mov cx, 400h\n cld\n rep movsb\n mov ax, high_-100h+9000h\n jmp ax\nhigh_: ${body}\n mov si, data_-100h+9000h\n mov di, 100h\n mov cx, ${inner.length}\nl: lodsb\n dec al\n stosb\n loop l\n mov ax, 100h\n push ax\n ret\ndata_: db ${[...inner].map((b) => (b + 1) & 255).join(',')}\n`, { syntax: 'nasm' }).bytes];
+    await app(page, `(p) => { p.project.write('HELLO.COM', new Uint8Array(${JSON.stringify(packed(''))})); p.project.write('BROKEN.COM', new Uint8Array(${JSON.stringify(packed('int 20h'))})); p.explorer.render(); p.openFile('HELLO.COM'); }`);
+    await page.waitForSelector('#pairbar [data-pair=unpack]');
+    assert.match(await page.textContent('#pairbar'), /HELLO\.COM is packed with PKLITE: only its unpacker is readable\.Unpack to HELLO_U\.COMCreate HELLO\.ASM from it/);
+    await page.click('#pairbar [data-pair=unpack]');
+    await page.waitForFunction(() => /^HELLO_U\.COM: HELLO\.COM unpacked/.test(document.getElementById('status').textContent));
+    assert.deepEqual(await app(page, `(p) => [...p.project.read('HELLO_U.COM').slice(0, ${inner.length})]`), [...inner]);
+    // the new file is open, and isn't packed
+    await page.waitForFunction(() => /No source for HELLO_U\.COM/.test(document.getElementById('pairbar').textContent));
+    assert.equal(await page.locator('#pairbar [data-pair=unpack]').count(), 0);
+    // again: it asks first
+    await app(page, (p) => { p.project.write('HELLO_U.COM', new Uint8Array([0xc3])); p.openFile('HELLO.COM'); });
+    await page.click('#pairbar [data-pair=unpack]');
+    assert.match(await page.textContent('#pairbar'), /There is a HELLO_U\.COM already/);
+    await page.click('#pairbar [data-pair=replace-no]');
+    assert.equal(await app(page, (p) => p.project.read('HELLO_U.COM').length), 1);
+    await page.click('#pairbar [data-pair=unpack]');
+    await page.click('#pairbar [data-pair=unpack-yes]');
+    await page.waitForFunction(() => window.__pocketasm.project.read('HELLO_U.COM').length > 1);
+    // one that ends before it's unpacked
+    await app(page, (p) => p.openFile('BROKEN.COM'));
+    await page.click('#pairbar [data-pair=unpack]');
+    await page.waitForFunction(() => /Couldn’t unpack BROKEN\.COM: the program ended before it was unpacked/.test(document.getElementById('status').textContent));
+    assert.equal(await app(page, (p) => p.project.files.has('BROKEN_U.COM')), false);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('an executable and its source: create the source from it (same bytes), see that it matches; a changed source differs, with options', async () => {
     const page = await openApp(browser, server.url);
     const bytes = [...assemble("org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  ret\nmsg db 'Hi!$'\n", { syntax: 'nasm' }).bytes];
