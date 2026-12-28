@@ -27,7 +27,7 @@ import { Project, CONFIG_FILE, listProjects, createBrowserProject, addFolderProj
   readOldDriveC, isTextFile, isValidName, baseOf, parentOf, joinPath, normalize } from './project.js';
 import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
-import { makeZip, readZip } from './zip.js';
+import { makeZip, readZip, projectEntries } from './zip.js';
 import { takeWaitingUpdate } from './sw-update.js';
 import { VERSION } from './version.js';
 import { aboutVersion, REPO } from './about.js';
@@ -757,10 +757,7 @@ async function newProjectFrom(list, name = null) {
   for (const f of list) {
     if (/\.zip$/i.test(f.name) || (f.data[0] === 0x50 && f.data[1] === 0x4b && f.data[2] === 3 && f.data[3] === 4)) {
       name ??= f.name.replace(/\.zip$/i, '');
-      let entries = await readZip(f.data);
-      const tops = new Set(entries.map((x) => x.path.split('/')[0]));
-      if (tops.size === 1 && entries.every((x) => x.path.includes('/'))) entries = entries.map((x) => ({ ...x, path: x.path.slice(x.path.indexOf('/') + 1) }));
-      for (const x of entries) { const p = normalize(x.path); if (p) files[p] = x.data; }
+      for (const x of projectEntries(await readZip(f.data))) { const p = normalize(x.path); if (p) files[p] = x.data; }
     } else { const p = normalize(f.name); if (p) files[p] = f.data; }
   }
   if (!Object.keys(files).length) throw new Error('no files');
@@ -1147,6 +1144,7 @@ async function start() {
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
   if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
   loaded = true;
+  runHint = hiddenFromDos(r);
   loadedBytes = r.bytes; loadedOrg = r.org; loadedMain = r.main; loadedFormat = r.format || null;
   knownStarts.clear();
   knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip)); // the entry point
@@ -1171,7 +1169,7 @@ function programLocation(r) {
       file = joinPath(parentOf(r.main), stem + (r.format === 'mz' ? '.EXE' : r.org === 0x100 ? '.COM' : '.BIN'));
     }
   }
-  const path = project.dosPathOf(file) ?? '';
+  const path = project.dosPathOf(file) ?? '', folder = parentOf(file) || '';
   const want = String(project.config.run?.cwd ?? '').trim();
   if (want) {
     const dir = project.findPath(normalize(want.replace(/\\/g, '/')));
@@ -1179,7 +1177,16 @@ function programLocation(r) {
     if (!cwd) return { error: `Current directory: folder “${want}” not found, or not an 8.3 name (pasm.json run.cwd)` };
     return { path, cwd };
   }
-  return { path, cwd: path.slice(0, path.lastIndexOf('\\') + 1) };
+  return { path, cwd: project.dosPathOf(folder) ?? '' }; // (the folder can be visible when the file's own name isn't)
+}
+
+/** A program without source that DOS can't see (its name or a folder isn't 8.3) runs, but often fails: says why, or ''. */
+function hiddenFromDos(r) {
+  if (!r.binary || project.dosPathOf(r.main) !== null) return '';
+  const folder = parentOf(r.main) || '';
+  if (project.dosPathOf(folder) !== null) return `DOS can't see “${baseOf(r.main)}” (not an 8.3 name). Rename it if the program fails`;
+  const name = folder.split('/').find((x) => !isDosName(x)) ?? folder;
+  return `DOS can't see the folder “${name}” (not an 8.3 name). Rename it if the program doesn't find its files`;
 }
 
 /**
@@ -1219,6 +1226,9 @@ function extMemory() {
   if (m && typeof m === 'object') for (const k of ['xms', 'ems']) if (Number.isFinite(+m[k]) && m[k] !== '') out[k] = +m[k];
   return out;
 }
+
+let runHint = ''; // why the loaded program may fail (hiddenFromDos), shown while it runs and when it ends
+const withHint = (msg) => (runHint ? `${msg} · ${runHint}` : msg);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
 function stopRun() {
@@ -1262,7 +1272,7 @@ function renderLoop() {
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
   if (machine.cpu.waiting !== waitShown) {
     waitShown = machine.cpu.waiting;
-    status(waitShown ? 'Waiting for a key… (click the screen first)' : 'Running…');
+    status(waitShown ? 'Waiting for a key… (click the screen first)' : withHint('Running…'));
   }
   rafId = raf(renderLoop);
 }
@@ -1277,9 +1287,9 @@ function handleStop(res) {
   switch (res) {
     case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}`); break;
     case 'until': status('Stepped over'); break;
-    case 'exit': status(machine.stopReason || 'Program ended', 'ok'); break;
-    case 'halt': status('CPU halted (HLT)', 'ok'); break;
-    case 'error': status(cpu.error || 'CPU error', 'err'); break;
+    case 'exit': status(withHint(machine.stopReason || 'Program ended'), 'ok'); break;
+    case 'halt': status(withHint('CPU halted (HLT)'), 'ok'); break;
+    case 'error': status(withHint(cpu.error || 'CPU error'), 'err'); break;
     default: status(res);
   }
 }
@@ -1289,7 +1299,7 @@ async function go() {
   if (!loaded && !(await start())) return;
   if (machine.exited || machine.cpu.error) { if (!(await start())) return; }
   setRunning(true);
-  status('Running…');
+  status(withHint('Running…'));
   canvas.focus({ preventScroll: true });
   machine.go();
   startRenderLoop();
