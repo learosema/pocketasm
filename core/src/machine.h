@@ -222,6 +222,7 @@ public:
   void poke(uint32_t a, uint8_t v); // the debugger edits a byte (a physical address)
   JitEntry &jitSlot(uint32_t key) { return jitE[(key ^ (key >> 14) ^ (key >> 20)) & (JIT_SLOTS - 1)]; }
 
+  uint8_t idleSkip = 1;
   uint32_t portIn(uint32_t p, int sz);
   void portOut(uint32_t p, int sz, uint32_t v);
   bool hle(int n);
@@ -349,6 +350,17 @@ private:
   void jitLoop(double limit);
   bool canWake() const;
   void idleUntil(double limit);
+  // idle skipping (skipIdle)
+  double idleNext = 0, idleGap = 0;   // instruction count of the next try, and how far the one after it is if it fails
+  double watchUntil = 0;              // what the watched round read stays the same until this instruction count
+  bool watchPhase = false;            // it read the display enable bit, which changes every 16 instructions
+  static constexpr uint32_t WATCH_MAX = 64;
+  uint32_t watchAddr[WATCH_MAX], watchN = 0; // the bytes it wrote
+  uint8_t watchVal[WATCH_MAX];
+  void watchPort(uint32_t p);
+  bool watchCall(int n) const;
+  void watchWrite(uint32_t a, uint32_t n);
+  void skipIdle(double limit);
   bool int10(uint32_t ah, uint32_t al);
   void int10Palette(uint32_t al);
   bool int1a(uint32_t ah);

@@ -213,3 +213,22 @@ the core that often, and before each event the interpreter runs the part of the 
 - **Later:** flag liveness across blocks, compiling
   in the background (a compile takes ~1–3 ms), code that patches itself in a loop (compile such bytes as data reads
   instead of recompiling).
+
+## Idle skipping
+
+Programs that wait (for the retrace, the timer, a key) repeat a short loop. `Machine::skipIdle` watches a few rounds in the
+interpreter; when a round ends in exactly the state it started with, the rounds that would do the same are skipped. The
+result is the same as without it, instruction count included (`test/idle_skip.test.mjs` compares both).
+
+- **The state** is the registers, flags, segments and every byte the round wrote. A round that writes (`int`, `call`) is
+  watched twice: both have to leave the same bytes. While watching, `codeMap` is all ones, so the interpreter's writes
+  report to `smc()` without a new test in the write paths.
+- **What the round read** has to stay the same until the end of the skip: the next timer or sound event, the next retrace
+  edge (3DAh), the end of the time slice. Memory only changes in interrupts, so tick counters and flags need nothing extra.
+- **3DAh bit 0** changes every 16 instructions, so a loop that reads it repeats after a multiple of 32.
+- **Everything not known to be harmless stops the watching** (`CPU::spoil`): port writes, the timer chip, sound ports,
+  VGA memory, the FPU, MMX and SSE, system instructions, most BIOS and DOS calls, writes in protected mode. The trap flag
+  stops it too: Second Reality's unpacker turns it on in a loop.
+- **The cost:** a failed try doubles the distance to the next, up to 65,536 instructions. CPU-bound programs: ±1%.
+- Not while debugging (breakpoints, step over) and not with paging. `machine.idleSkip = false` turns it off for tests.
+- Skipped time counts as `idled`, like `hlt`, so Max doesn't take it for the device's speed.

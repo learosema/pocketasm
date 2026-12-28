@@ -133,8 +133,8 @@ void CPU::fault(const char *msg) {
 
 /* ------------------------------------------------------------ memory */
 
-uint8_t CPU::vgaRead(uint32_t a) const { return vga->read(a - vgaLo); }
-void CPU::vgaWrite(uint32_t a, uint8_t v) { vga->write(a - vgaLo, v); }
+uint8_t CPU::vgaRead(uint32_t a) const { spoil(); return vga->read(a - vgaLo); } // (the latches change)
+void CPU::vgaWrite(uint32_t a, uint8_t v) { spoil(); vga->write(a - vgaLo, v); }
 
 uint32_t CPU::rw(int seg, uint32_t off) const {
   if (__builtin_expect(realFast && !vgaPlanar, 1)) {
@@ -164,6 +164,7 @@ void CPU::ww(int seg, uint32_t off, uint32_t v) {
     }
   }
   if (__builtin_expect(pmCheck, 0) && !limitOk(seg, off, 2, true)) return;
+  if (!realFast) spoil();
   const uint32_t om = offMask[seg], o = off & om;
   if (__builtin_expect(vgaPlanar | pgOn, 0)) {
     // byte by byte (each through paging); a fault on the second byte mustn't leave the first one written
@@ -212,6 +213,7 @@ void CPU::loadSeg(int seg, uint32_t sel) {
     updateModes();
     return;
   }
+  spoil(); // (loading a descriptor marks it as accessed)
   if ((sel & ~3u) == 0) {
     if (seg == CS || seg == SS) { raise(13, 0, "General protection: a null selector in CS or SS"); return; }
     s[seg] = uint16_t(sel); base[seg] = 0; limit[seg] = 0; offMask[seg] = 0xffffffffu; cached |= uint8_t(1 << seg);
@@ -941,6 +943,7 @@ void CPU::stringOp(int op, int sz, int rep) {
   if (rep && !w32 && !vgaPlanar && (kind == STOS || kind == MOVS)) {
     const uint32_t cx = r[1] & 0xffff;
     if (!cx) return;
+    spoil();
     uint32_t di = r[7] & 0xffff, si = r[6] & 0xffff;
     const uint32_t db = segBase(ES), sb = segBase(srcSeg), d = delta & 0xffff, v = getReg(0, sz), am = addrMask;
     uint8_t *const m = mem;
@@ -1020,6 +1023,8 @@ void CPU::cpuid() {
 
 void CPU::exec0f(int osz) {
   uint32_t op = fetch8();
+  // (watched: only integer instructions; no system registers, time stamps, MMX or SSE)
+  if (__builtin_expect(watch, 0) && !((op >= 0x40 && op <= 0x4f) || (op >= 0x80 && op <= 0xc1) || (op >= 0xc8 && op <= 0xcf))) watch = 2;
   if (op >= 0x80 && op <= 0x8f) { const uint32_t d = osz == 4 ? fetch32() : uint32_t(int32_t(int16_t(fetch16()))); if (cond(op & 15)) ip = (ip + d) & ipMask; return; }
   if (op >= 0x90 && op <= 0x9f) { modrm(); writeRM(1, cond(op & 15) ? 1 : 0); return; }
   if (op >= 0x40 && op <= 0x4f) { modrm(); uint32_t v = readRM(osz); if (cond(op & 15)) setReg(regf, osz, v); return; }

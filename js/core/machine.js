@@ -152,6 +152,8 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /** Skips the rounds of loops that only wait (for the retrace, the timer, a key): the same result with less work. On by default. */
+  set idleSkip(on) { this.x.pa_idle_skip(on ? 1 : 0); }
   /**
    * Deferred compiling (jitDeferred = true): hot code waits in a queue until jitDrain(ms) compiles it, between time
    * slices; else it's compiled the moment it gets hot. Returns the milliseconds it took.

@@ -212,6 +212,8 @@ EXPORT(pa_audio_render) int pa_audio_render() { return M.renderAudio(audioSilent
 EXPORT(pa_audio_silent) int pa_audio_silent() { return audioSilent; }
 EXPORT(pa_audio_sync) void pa_audio_sync() { M.syncAudio(); }
 EXPORT(pa_pit_now) double pa_pit_now() { return M.pitNow(); }
+/** Skipping rounds of loops that only wait (on by default; the result is the same either way). */
+EXPORT(pa_idle_skip) void pa_idle_skip(int on) { M.idleSkip = on != 0; }
 EXPORT(pa_idled) double pa_idled() { return M.idled; }
 
 // MIDI
