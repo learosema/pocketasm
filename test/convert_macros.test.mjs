@@ -33,8 +33,12 @@ const CASES = {
 %%skip:
 %endmacro
   unless e, mov al, 1
-  when nc, 5
-  when z, 6`,
+start:
+.loop: when nc, 5
+  when z, 6
+  unless e, mov al, 1
+  loop .loop
+  jmp start.loop`,
   'a macro that uses one of these, also one that comes later': `%macro outer 1
   mov dx, %1
   inner ax, dx
