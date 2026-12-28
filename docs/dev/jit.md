@@ -139,6 +139,35 @@ benchmarks unchanged; 6 → ~30 instructions per call from the run loop. Identic
 instructions of Second Reality. Also found: the BIOS stubs' `iret` doesn't set `irqWindow`, so a pending IRQ waits
 until the program's next `sti`/`iret` (both paths alike).
 
+## Far calls, and smaller regions (J6)
+
+Counted where regions end in real programs. Near `call`/`ret` pairs already stay inside a region (since J2). Most of the
+frequent exits were **direct far calls and their `retf`** (up to all of them in a game compiled for the large memory
+model); in Second Reality's wait loop `int`, `iret`, `sti` and indirect calls as well.
+
+- **Regions span segments:** blocks are keyed by segment and offset (`key(cs, ip)` in `x86.js`). A region first collects
+  the code in its entry's segment, then what direct far calls and jumps lead to and what follows the calls. A far call
+  to a known block sets CS and goes on there; `retf` compares CS:IP with the region's far return sites. Not into the
+  BIOS segment. If the call's pushes wrote into compiled code, the region ends at the target.
+- **Small regions are faster:** at most 50 instructions in the entry's segment and 50 more through far calls (was 400).
+  The engine first compiles a wasm function quickly, then again with its optimising compiler in the background, and that
+  one's time grows much faster than the function's size. With 400 + 400 instructions one program ran several times
+  slower. Chaining connects the pieces.
+- `int`, `iret`, `sti` and indirect calls still end a region.
+
+Results (Node, median of three alternating runs, two for the last row; CPU time includes the engine's background compiling):
+
+| ms per million instructions | elapsed, before | after | CPU time, before | after |
+|---|---|---|---|---|
+| game A (graphics adventure) | 6.9 | 3.2 | 13.2 | 4.8 |
+| game B (strategy) | 15.3 | 9.6 | 49.6 | 13.4 |
+| game C (puzzle) | 10.0 | 8.4 | 29.7 | 15.7 |
+| a BASIC environment | 10.7 | 10.4 | 22.8 | 12.4 |
+| Second Reality, start | 12.1 | 11.9 | 13.1 | 12.4 |
+| Second Reality, after 1000M instructions | 3.55 | 3.7 | 6.6 | 4.6 |
+
+Identical to the interpreter over 630 to 980 million instructions of each program.
+
 ## Testing
 
 `test/jit.test.mjs` runs every program twice, JIT off and on, for the same number of instructions, and compares
@@ -178,6 +207,6 @@ the core that often, and before each event the interpreter runs the part of the 
 
 ## Next
 
-- **Later:** bigger regions (follow `call`/`ret` pairs inside a region), flag liveness across blocks, compiling
+- **Later:** flag liveness across blocks, compiling
   in the background (a compile takes ~1–3 ms), code that patches itself in a loop (compile such bytes as data reads
   instead of recompiling).
