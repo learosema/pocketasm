@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Project, CONFIG_FILE, isTextFile, normalize, decodeText } from '../js/project.js';
-import { makeZip, readZip, crc32 } from '../js/zip.js';
+import { makeZip, readZip, projectEntries, crc32 } from '../js/zip.js';
 import { assemble } from '../js/asm.js';
 import { hasCommand } from './helpers.mjs';
 
@@ -178,6 +178,15 @@ describe('.zip', () => {
   });
 
   it('computes the standard CRC-32', () => assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926));
+
+  it('takes the one folder of a .zip as the project, without the files macOS adds', () => {
+    const paths = (...list) => projectEntries(list.map((path) => ({ path, data: new Uint8Array() }))).map((x) => x.path);
+    assert.deepEqual(paths('My Long Folder/GAME.EXE', 'My Long Folder/DATA/A.DAT'), ['GAME.EXE', 'DATA/A.DAT']);
+    assert.deepEqual(paths('My Long Folder/GAME.EXE', 'My Long Folder/.DS_Store', '__MACOSX/My Long Folder/._GAME.EXE', '.DS_Store'), ['GAME.EXE']);
+    assert.deepEqual(paths('GAME.EXE', '._GAME.EXE', 'DATA/A.DAT'), ['GAME.EXE', 'DATA/A.DAT']);
+    assert.deepEqual(paths('A/GAME.EXE', 'AB/B.DAT'), ['A/GAME.EXE', 'AB/B.DAT'], 'two folders stay');
+    assert.deepEqual(paths('__MACOSX/._x'), []);
+  });
 
   it('writes files that unzip accepts', { skip: hasCommand('unzip', ['-v']) ? false : 'unzip is not installed' }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'pocketasm-zip-'));

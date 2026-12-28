@@ -173,6 +173,7 @@ void Machine::reset() {
   irq0Next = pit.ch[0].nextRise(0);
   nextTick = icountAt(irq0Next);
   nextEvent = 0;
+  idleNext = idleGap = 0;
   speaker.reset(0, port61, pit.ch[2]);
   dma.reset();
   sb.reset(0);
@@ -303,6 +304,7 @@ void Machine::idleUntil(double limit) {
 uint32_t Machine::portIn(uint32_t p, int sz) {
   if (sz == 2) return portIn(p, 1) | (portIn(p + 1, 1) << 8);
   if (sz == 4) return portIn(p, 2) | (portIn(p + 2, 2) << 16);
+  if (__builtin_expect(cpu.watch, 0)) watchPort(p);
   switch (p) {
     case 0x20: case 0x21: return pic.read(p);
     case 0xa0: return 0;
@@ -357,6 +359,7 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
   if (sz == 2) { portOut(p, 1, v & 0xff); portOut(p + 1, 1, (v >> 8) & 0xff); return; }
   if (sz == 4) { portOut(p, 2, v & 0xffff); portOut(p + 2, 2, v >> 16); return; }
   v &= 0xff;
+  cpu.spoil();
   switch (p) {
     case 0x20: case 0x21: pic.write(p, v); cpu.irqWindow = 2; break;
     case 0xa1: slaveImr = uint8_t(v); break;
@@ -440,6 +443,7 @@ void Machine::stop(const char *reason) {
 
 /** Handles a software interrupt whose vector still points to the default stub. Returns false to block. */
 bool Machine::hle(int n) {
+  if (__builtin_expect(cpu.watch, 0) && !watchCall(n)) cpu.watch = 2;
   uint32_t *r = cpu.r;
   uint32_t ah = (r[0] >> 8) & 0xff, al = r[0] & 0xff;
   // default handlers of the hardware interrupts (keyboard, unexpected IRQs): acknowledge at the PIC
@@ -950,7 +954,15 @@ int Machine::run(double budget) {
       if (skipBreakpointOnce && a == skipBpAt) skipBreakpointOnce = 0;
       else if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
-    if (__builtin_expect(c.fl & TF, 0)) c.traceStep(); // the trap flag: one instruction at a time, INT 1 after each
+    bool ran = false;
+    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF)) {
+      c.waiting = 0; // (from the last round of this loop)
+      skipIdle(limit);
+      if (!(c.exc | c.breakHit | c.waiting | exited)) continue;
+      ran = true; // (an instruction it ran ended with something for the lines below)
+    }
+    if (ran) {}
+    else if (__builtin_expect(c.fl & TF, 0)) c.traceStep(); // the trap flag: one instruction at a time, INT 1 after each
     else if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
       c.stepPaged();
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
@@ -976,6 +988,128 @@ int Machine::run(double budget) {
   }
   if (c.hasError) return R_ERROR;
   return c.waiting ? R_WAIT : R_OK;
+}
+
+/* ------------------------------------------------------------ idle skipping */
+
+/** A loop reads a port: how long does the value stay the same? */
+void Machine::watchPort(uint32_t p) {
+  switch (p) {
+    case 0x3da: {
+      if (vga.attrFlip) { cpu.watch = 2; return; } // (this read resets it: the next round is the same as this one)
+      const double f = frameNow(), whole = __builtin_floor(f);
+      const bool retrace = f - whole > 0.9;
+      const double edge = icountAt((retrace ? whole + 1 : whole + 0.9) * PIT_HZ / 70) - 2; // (2: rounding)
+      if (edge < watchUntil) watchUntil = edge;
+      if (!retrace) watchPhase = true;
+      return;
+    }
+    // these only change with a write or in events()
+    case 0x20: case 0x21: case 0xa0: case 0xa1: case 0x60: case 0x64: case 0x92: case 0x331:
+    case 0x3c0: case 0x3c1: case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7: case 0x3c8: case 0x3cc: case 0x3ce: case 0x3cf: case 0x3d4: case 0x3d5:
+      return;
+    default: cpu.watch = 2;
+  }
+}
+
+/** Is the BIOS or DOS function called now one that only looks (for a key, the mouse, the time)? */
+bool Machine::watchCall(int n) const {
+  const uint32_t ax = cpu.r[0] & 0xffff, ah = ax >> 8;
+  if (n >= pic.base && n < pic.base + 8) return false;
+  switch (n) {
+    case 0x16: return ah == 1 || ah == 0x11 || ah == 2;
+    case 0x1a: return ah == 0 && !mem[0x470];
+    case 0x21: return ah == 0x0b;
+    case 0x33: return ax == 3 && mouse.installed;
+    default: return false;
+  }
+}
+
+void Machine::watchWrite(uint32_t a, uint32_t n) {
+  for (; n; a++, n--) {
+    uint32_t i = 0;
+    while (i < watchN && watchAddr[i] != a) i++;
+    if (i < watchN) continue;
+    if (watchN == WATCH_MAX) { cpu.watch = 2; return; }
+    watchAddr[watchN++] = a;
+  }
+}
+
+/**
+ * Programs that wait (for the retrace, the timer, a key) repeat a short loop. When a round ends with exactly the state it
+ * started with (registers, flags, memory) and all it read stays the same for a while, the rounds until then do the same:
+ * they're skipped, and the machine ends up in the state it would have had, at the same instruction count. This runs a
+ * few rounds in the interpreter to find out. A failed try costs time, so each one doubles the distance to the next.
+ */
+void Machine::skipIdle(double limit) {
+  static uint8_t ones[0x100000 / 8 + 4];
+  if (!ones[0]) std::memset(ones, 0xff, sizeof ones);
+  CPU &c = cpu;
+  struct Regs {
+    uint32_t r[8], base[6], limit[6], ip, fl; uint16_t s[6]; uint8_t cached, shadow, pad[2];
+  } from, now;
+  const auto save = [&](Regs &x) {
+    std::memcpy(x.r, c.r, sizeof x.r); std::memcpy(x.base, c.base, sizeof x.base); std::memcpy(x.limit, c.limit, sizeof x.limit);
+    std::memcpy(x.s, c.s, sizeof x.s); x.ip = c.ip; x.fl = c.fl; x.cached = c.cached; x.shadow = c.shadow; x.pad[0] = x.pad[1] = 0;
+  };
+  const double room = nextEvent < limit ? nextEvent : limit;
+  double at = c.icount, lastTop = at;
+  uint32_t tops = 0;    // rounds in all
+  bool polls = false;   // one of them read the display enable bit: finding its phase takes up to 32 rounds and more
+  uint32_t rounds = 0, keep = 1; // rounds since `from`; after `keep` of them the state to compare with is a newer one
+  bool second = false;           // a round that writes is watched twice: both have to leave the same bytes
+  uint32_t firstN = 0;
+  const auto restart = [&] { save(from); at = c.icount; rounds = 0; second = false; watchN = 0; watchPhase = false; watchUntil = 1e300; };
+  double skipped = 0;
+  bool found = false;
+  uint8_t *const map = c.codeMap;
+  c.codeMap = ones;
+  c.watch = 1;
+  restart();
+  while (c.icount < room) {
+    c.step();
+    if (c.watch != 1 || c.halted | c.waiting | c.breakHit | c.exc | exited || (c.fl & TF)) break; // (the trap flag: run() steps)
+    if (c.irqWindow) {
+      if (c.irqWindow != 1 || irqNow()) break;
+      c.irqWindow = 0;
+    }
+    if (c.ip != from.ip || c.s[CS] != from.s[CS]) { if (c.icount - lastTop > 128) break; continue; } // (too long, or no loop)
+    lastTop = c.icount;
+    rounds++; tops++; polls |= watchPhase;
+    save(now);
+    const double len = c.icount - at;
+    if (!std::memcmp(&from, &now, sizeof now) && (!watchPhase || !(uint64_t(len) & 31))) {
+      bool same = !watchN || second;
+      if (second) { same = watchN == firstN; for (uint32_t i = 0; same && i < watchN; i++) same = watchVal[i] == c.mem[watchAddr[i]]; }
+      if (same) {
+        // up to the next event; the ones that only come round regularly (events(), EVENT_SLICE) don't count when they'd find nothing
+        double end = nextEvent;
+        if (!scanLen && !mouse.pending && !waitActive && pic.pending() < 0) {
+          const double sbAt = sb.nextEvent();
+          end = nextTick;
+          if (sbAt < 1e299) { const double i = __builtin_ceil(icountAt(sbAt) + 1e-6); if (i < end) end = i; }
+        }
+        if (limit < end) end = limit;
+        if (watchUntil < end) end = watchUntil;
+        const double n = __builtin_floor((end - c.icount) / len);
+        if (n > 0) skipped = n * len;
+        found = true;
+        break;
+      }
+      if (second) break;
+      second = true; firstN = watchN; rounds = 0; keep = 0xffffffffu; at = c.icount;
+      for (uint32_t i = 0; i < watchN; i++) watchVal[i] = c.mem[watchAddr[i]];
+      continue;
+    }
+    if (tops > 4 && !polls) break; // (it counts or copies something)
+    if (rounds >= keep) { restart(); keep *= 2; }
+  }
+  c.watch = 0;
+  c.codeMap = map;
+  c.icount += skipped;
+  idled += skipped;
+  idleGap = found ? 0 : idleGap ? (idleGap < 65536 ? idleGap * 2 : idleGap) : EVENT_SLICE;
+  idleNext = c.icount + idleGap;
 }
 
 /* ------------------------------------------------------------ the JIT */
@@ -1005,6 +1139,7 @@ void Machine::poke(uint32_t a, uint8_t v) {
 }
 
 void Machine::jitWritten(uint32_t a, uint32_t n) {
+  if (__builtin_expect(cpu.watch, 0)) watchWrite(a, n);
   if (!cpu.codeLive || a >= 0x100000) return;
   if (n > 0x100000 - a) n = 0x100000 - a;
   uint32_t b = a;

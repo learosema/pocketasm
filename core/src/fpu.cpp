@@ -170,6 +170,7 @@ uint32_t CPU::floadEnv(int osz) {
 void CPU::fpu(uint32_t op, int osz) {
   if (__builtin_expect(cr[0] & 0xc, 0)) { nm(); return; } // CR0.TS or EM: #NM (an OS switches the FPU's state lazily)
   fpuUsed = 1;
+  spoil();
   modrm();
   const int n = regf;
   // the last instruction's address, opcode and operand (for fstenv/fsave); not the control instructions'

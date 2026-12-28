@@ -2261,6 +2261,32 @@ msg     db 'exe without source$'`, { syntax: 'fasm' });
       assert.equal(await app(page, (p) => p.project.config.main), 'RUN.EXE');
     });
 
+    it('a .zip made on a Mac: its one folder is the project, so the program finds its files', async () => {
+      // prints DATA.TXT
+      const com = assemble('org 100h\n  mov ax, 3D00h\n  mov dx, name\n  int 21h\n  jc none\n  mov bx, ax\n  mov ah, 3Fh\n  mov cx, 5\n  mov dx, buf\n  int 21h\n  mov dx, buf\nshow: mov ah, 9\n  int 21h\n  ret\nnone: mov dx, no\n  jmp show\nname db "DATA.TXT", 0\nno db "no file$"\nbuf db "-----$"\n').bytes;
+      const hello = new TextEncoder().encode('hello'), junk = new Uint8Array([1]);
+      const open = async (name, files) => {
+        await page.setInputFiles('#ld-file', [{ name: name + '.zip', mimeType: 'application/zip', buffer: Buffer.from(makeZip(files)) }]);
+        await page.waitForFunction((n) => window.__pocketasm.project?.name === n && window.__pocketasm.settled, name);
+        await run(page);
+        await page.waitForFunction(() => window.__pocketasm.machine.exited);
+        await page.waitForFunction(() => /terminated/.test(document.getElementById('sb-status').textContent));
+        return { output: await app(page, (p) => p.machine.output), status: await page.textContent('#sb-status') };
+      };
+      const mac = await open('mac', [{ path: 'My Long Folder/SHOW.COM', data: com }, { path: 'My Long Folder/DATA.TXT', data: hello }, { path: '__MACOSX/My Long Folder/._SHOW.COM', data: junk }, { path: '.DS_Store', data: junk }]);
+      assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['DATA.TXT', 'SHOW.COM', 'pasm.json']);
+      assert.equal(mac.output, 'hello');
+      assert.doesNotMatch(mac.status, /DOS can't see/);
+      // a folder that DOS can't see: it runs, and the status line says why it fails
+      const long = await open('long', [{ path: 'My Long Folder/SHOW.COM', data: com }, { path: 'My Long Folder/DATA.TXT', data: hello }, { path: 'README.TXT', data: hello }]);
+      assert.equal(long.output, 'no file');
+      assert.match(long.status, /DOS can't see the folder “My Long Folder”/);
+      // only the program's own name is long: it starts in its folder and finds its files
+      const name = await open('name', [{ path: 'GAMES/showthefile.com', data: com }, { path: 'GAMES/DATA.TXT', data: hello }, { path: 'README.TXT', data: hello }]);
+      assert.equal(name.output, 'hello');
+      assert.match(name.status, /DOS can't see “showthefile\.com”/);
+    });
+
     it('share target: files shared to the app (kept by the service worker) become a project', async () => {
       await page.evaluate(async (bytes) => {
         const c = await caches.open('pocketasm-shared');
