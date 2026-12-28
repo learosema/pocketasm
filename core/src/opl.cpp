@@ -24,6 +24,23 @@ void Opl::reset() {
   phase = 0; prev = cur = 0;
   t1 = t2 = mask = flags = 0;
   run1 = run2 = false;
+  for (uint8_t &b : bx) b = 0;
+  bd = 0; keyed = 0;
+}
+
+/** The keys that a register write switches on or off (bits as in `keyed`). */
+uint32_t Opl::keyChanges(const Ev &e) const {
+  if (e.reg >= 0xb0 && e.reg <= 0xb8) return ((bx[e.reg - 0xb0] ^ e.val) & 0x20) ? 1u << (e.reg - 0xb0) : 0;
+  if (e.reg != 0xbd) return 0;
+  const uint32_t a = bd & 0x20 ? bd & 0x1f : 0, b = e.val & 0x20 ? e.val & 0x1f : 0; // (the drums' keys count in rhythm mode)
+  return (a ^ b) << 9;
+}
+
+void Opl::apply(const Ev &e) {
+  keyed |= keyChanges(e);
+  if (e.reg >= 0xb0 && e.reg <= 0xb8) bx[e.reg - 0xb0] = e.val;
+  else if (e.reg == 0xbd) bd = e.val;
+  chip.write(0, e.reg); chip.write(1, e.val);
 }
 
 void Opl::setLive(bool on) {
@@ -63,19 +80,28 @@ uint8_t Opl::status(double t) {
   return uint8_t((flags ? 0x80 : 0) | flags | 0x06); // bits 1-2 read as 1 on an OPL2
 }
 
+/**
+ * A write that switches a key which already changed since the chip's last sample waits for the next sample. Drivers
+ * switch a note off and on to start it again, with a delay made of port reads: on a real bus these take 30 µs and more,
+ * here less than a sample (20 µs) when the CPU is fast, and the note would go on instead (Dune II's credits: a "boop"
+ * instead of a "tick").
+ */
 void Opl::render(float *out, int n, double t0, double step, float gain) {
   // writes from before this window (skipped audio) take effect without sound
-  while (len && ring[head].t < t0) { apply(ring[head]); head = (head + 1) % RING; len--; active = true; silentRun = 0; }
+  ymfm::ym3812::output_data o;
+  while (len && ring[head].t < t0) {
+    if (held(ring[head])) { if (n) break; clock(o); } // (with sound: the loop below goes on with it)
+    apply(ring[head]); head = (head + 1) % RING; len--; active = true; silentRun = 0;
+  }
   if (!active && !len) return;
   const double ratio = nativeRate * step / PIT_HZ; // chip samples per output sample
   const float scale = gain / 32768.0f;
-  ymfm::ym3812::output_data o;
   for (int i = 0; i < n; i++) {
     const double ts = t0 + i * step;
-    while (len && ring[head].t <= ts) { apply(ring[head]); head = (head + 1) % RING; len--; active = true; silentRun = 0; }
+    while (len && ring[head].t <= ts && !held(ring[head])) { apply(ring[head]); head = (head + 1) % RING; len--; active = true; silentRun = 0; }
     phase += ratio;
     while (phase >= 1) {
-      chip.generate(&o);
+      clock(o);
       prev = cur; cur = o.data[0];
       phase -= 1;
     }

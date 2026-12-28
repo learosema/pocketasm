@@ -224,7 +224,8 @@ audio only after you click: it starts with the first run or step.
   (`D0h`/`D4h`/`DAh`), MIDI write (`38h`) and UART mode (`34h`/`35h`). An IRQ follows each block; acknowledge it by
   reading `22Eh`. See the example *Sound Blaster DMA playback*.
 - **OPL2 / AdLib** at `388h`: the YM3812 FM chip (9 channels, 2 operators each) via [ymfm](https://github.com/aaronsgiles/ymfm),
-  including the timers used for AdLib detection. See the example *AdLib FM melody*.
+  including the timers used for AdLib detection. A note that is switched off and on again starts again, also when the CPU is so fast
+  that both writes come within one sample of the chip. See the example *AdLib FM melody*.
 - **MIDI:** bytes written to the MPU-401 (`330h`, after `3Fh` to `331h`) go to the **MIDI out** chosen in **⚙ Settings**:
   *the built-in synth* (a built-in General MIDI synth on its own OPL2, with instruments from Freedoom's GENMIDI), a **MIDI device**
   (Web MIDI, in Chromium-based browsers), or *off*. **MIDI in** passes a device's input to `330h`. See the examples

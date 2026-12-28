@@ -44,7 +44,15 @@ private:
   bool run1 = false, run2 = false;
   double start1 = 0, start2 = 0;
 
-  void apply(const Ev &e) { chip.write(0, e.reg); chip.write(1, e.val); }
+  // Notes switched on or off since the chip's last sample: bit 0-8 the channels (B0h-B8h), 9-13 the drums (BDh). The chip
+  // sees a key only once per sample, so off and on again within one sample would be lost (see held()).
+  uint8_t bx[9] = {}, bd = 0;
+  uint32_t keyed = 0;
+
+  uint32_t keyChanges(const Ev &e) const;
+  bool held(const Ev &e) const { return (keyChanges(e) & keyed) != 0; }
+  void apply(const Ev &e);
+  void clock(ymfm::ym3812::output_data &o) { chip.generate(&o); keyed = 0; }
   void updateFlags(double t);
 };
 
