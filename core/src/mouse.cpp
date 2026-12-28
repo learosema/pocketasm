@@ -10,6 +10,7 @@ namespace pa {
 
 namespace {
 constexpr uint32_t STUB_OFF = 0xe200, HANDLER_PTR = 0xe2f0; // F000:E200 the stub, F000:E2F0 the handler (far pointer)
+constexpr double MOUSE_TICK_GAP = 256; // instructions
 const uint8_t STUB[] = {
   0x60, 0x1e, 0x06,                         // pusha, push ds, push es
   0x9a, 0xf1, 0xfe, 0x00, 0xf0,             // call far F000:FEF1 (the event into AX, BX, CX, DX, SI, DI)
@@ -132,9 +133,21 @@ void Machine::mouseFar(int n) {
   } else mouse.busy = 0;
 }
 
+/**
+ * Can an event go to the handler now? Not while the handler runs, and not while the timer's or the keyboard's interrupt
+ * is in service (before its EOI): the mouse's IRQ has a lower priority, so the PIC holds it back, also after an STI.
+ */
+bool Machine::mouseReady() const { return mouse.pending && !mouse.busy && !(pic.isr & 7); }
+
 /** Called from events(): runs the handler (through the stub) when an event waits and the CPU accepts interrupts. */
 bool Machine::mouseDeliver() {
-  if (!mouse.pending || mouse.busy || !(cpu.fl & IF)) return false;
+  if (!mouseReady() || !(cpu.fl & IF)) return false;
+  // A timer tick that is due during the handler's first instructions goes first (one tick, so a fast timer can't hold
+  // the mouse up). Handlers that switch to a stack of their own often have a gap before they mark themselves busy, and
+  // timer interrupts that call the same handler (animated pointers: The Incredible Machine 2) crash in it.
+  const double tick = nextTick - cpu.icount;
+  if (tick > 0 && tick < MOUSE_TICK_GAP && (!mouseHold || mouseHold == nextTick)) { mouseHold = nextTick; return false; }
+  mouseHold = 0;
   const uint32_t h = (uint32_t(BIOS_SEG) << 4) + HANDLER_PTR;
   wr16(h, mouse.handlerOff); wr16(h + 2, mouse.handlerSeg);
   mouse.busy = 1;
