@@ -114,7 +114,8 @@
   <section id="panel-run" class="panel" data-panel="run">
     <div id="run-top" class="run-top">
       <button id="run-back" class="icon" title="Back (pauses the program)"><span data-icon="arrowLeft" data-size="20"></span><span class="visually-hidden">Back</span></button>
-      <div class="run-title"><b id="run-file"></b><span id="run-status"></span></div>
+      <div class="run-title"><b id="run-file"></b><span id="run-held" hidden></span><span id="run-status"></span></div>
+      <button id="run-keys" class="icon" title="Keyboard" aria-pressed="false"><span data-icon="keyboard" data-size="20"></span><span class="visually-hidden">Keyboard</span></button>
       <button id="run-states" class="icon" title="Saved states"><span data-icon="states"></span><span class="visually-hidden">Saved states</span></button>
       <button id="run-sound" class="icon" title="Sound on/off" aria-pressed="true"><span data-icon="sound"></span><span class="visually-hidden">Sound</span></button>
       <button id="run-full" class="icon" title="Full screen"><span data-icon="fullscreen"></span><span class="visually-hidden">Full screen</span></button>
@@ -137,6 +138,7 @@
     </div>
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas><div id="capturehint" class="capturehint" role="status" hidden></div></div>
     <div id="pad" aria-label="On-screen keys"></div>
+    <textarea id="typing" aria-label="Type into the program" tabindex="-1" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
     <pre id="console" hidden></pre>
     <div id="srcpane" class="srcpane" role="region" aria-label="Source around the current line" hidden></div>
     <div id="debugview" class="debugview">
