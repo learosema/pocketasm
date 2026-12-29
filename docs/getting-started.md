@@ -118,7 +118,8 @@ Your work is a [project](projects.md): kept in the browser, or a folder of your 
 automatically; **Ctrl+S** saves right away. The project's name in the header opens the project menu (all projects, rename, download, close).
 
 PocketASM can be installed as an app (*Add to Home Screen*, or the install button in the address bar). It then works
-offline and can open `.asm` files.
+offline and can open `.asm` files. Updates come by themselves: when you open the app, or come back to it after a few minutes, it looks
+for a new version. It switches to it only while no program is running or paused, or else the next time you open it.
 
 ## The desktop layout
 
