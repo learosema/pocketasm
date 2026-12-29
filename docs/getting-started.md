@@ -68,6 +68,9 @@ connected keyboard hides the keys here too, and the keyboard button brings them 
 the program. The on-screen keys hide until you close it, with the same button or your device's own way. For a combination such as Ctrl+C,
 tap **Ctrl** (it stays down until the next key; a second tap releases it), then open the keyboard and type C.
 
+**Editing on phones and tablets:** while your device's keyboard is open, the editor uses the height above it, so the line you type in stays in view.
+A phone held sideways hides the header and the tabs meanwhile.
+
 **The mouse:** programs that use the mouse driver (INT 33h) get the pointer's position over the screen and its
 buttons; their mouse cursor replaces the pointer there. The pointer is also hidden while the mouse is captured. On phones, the screen works like a laptop's touchpad: move a
 finger anywhere on it to move the cursor (faster moves go further), tap to click, tap with two fingers for a right

@@ -112,7 +112,7 @@ export class Editor {
     } else if (e.key === 'Enter' && !mod) {
       // keep the indentation of the current line
       const ind = /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', start - 1) + 1, start))[0];
-      if (ind) { e.preventDefault(); this.insert('\n' + ind); }
+      if (ind) { e.preventDefault(); this.insert('\n' + ind); this.follow(); }
     }
   }
 
@@ -273,6 +273,13 @@ export class Editor {
     const sc = this.scroll;
     if (top < sc.scrollTop + lh) sc.scrollTop = Math.max(0, top - lh * 2);
     else if (top + lh * 2 > sc.scrollTop + sc.clientHeight) sc.scrollTop = top - sc.clientHeight / 2;
+  }
+
+  /** Keeps the cursor's line in view, with a line below it: scrolls no further than needed. */
+  follow() {
+    const lh = this.lineHeight(), top = this.doc.rowOf(this.cursorLine() - 1) * lh, sc = this.scroll;
+    if (top < sc.scrollTop) sc.scrollTop = top;
+    else if (top + lh * 2 > sc.scrollTop + sc.clientHeight) sc.scrollTop = Math.min(top, top + lh * 2 - sc.clientHeight);
   }
 
   goto(line, col = 0) {

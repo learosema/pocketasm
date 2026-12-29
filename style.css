@@ -621,3 +621,9 @@ dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100
   .large-main [data-code=F7] { grid-area: 3 / 5; }  .large-main [data-code=F8] { grid-area: 3 / 6; }  .large-main [data-code=F9] { grid-area: 3 / 7; }
   .large-main [data-code=F10] { grid-area: 4 / 5; }  .large-main [data-code=F11] { grid-area: 4 / 6; }  .large-main [data-code=F12] { grid-area: 4 / 7; }
 }
+
+/* phones and tablets: typing in the editor with the device's keyboard. The page is as high as the space above it (placeEditing()) */
+body.editing { position: fixed; left: 0; right: 0; box-sizing: border-box; padding-bottom: 0; overflow: hidden; }
+body.editing #editor { min-height: 0; }
+body.editing #errors { max-height: 60px; }
+body.editing-low :is(header, #tabs, #errors, .statusbar) { display: none !important; }

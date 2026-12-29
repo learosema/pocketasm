@@ -2137,6 +2137,25 @@ typingField.addEventListener('keydown', (e) => {
   typist.press(e.code || e.key, e.key);
 });
 
+/*
+ * Phones and tablets: while the device's keyboard is open for the editor, the page is as high as the space above it (#169), so
+ * the cursor's line stays in view. The browsers cover the page with the keyboard and only shrink the visual viewport.
+ */
+function placeEditing() {
+  const vv = visualViewport, body = document.body, h = vv.height;
+  const on = document.activeElement === editor.ta && touchDevice() && document.documentElement.clientHeight - h * vv.scale > 120;
+  body.classList.toggle('editing', on);
+  body.classList.toggle('editing-low', on && h < 300); // (a phone sideways)
+  body.style.height = on ? h + 'px' : '';
+  body.style.top = on ? vv.offsetTop + 'px' : '';
+  if (on && placeEditing.height !== h) editor.follow();
+  placeEditing.height = on ? h : 0;
+}
+visualViewport.addEventListener('resize', placeEditing);
+visualViewport.addEventListener('scroll', placeEditing);
+editor.ta.addEventListener('focus', placeEditing);
+editor.ta.addEventListener('blur', placeEditing);
+
 // The on-screen keys, shown or hidden on this device. No browser says whether a keyboard is connected, but the device's own
 // one only opens for text fields: a key for the emulated screen comes from a real keyboard, and the on-screen keys hide.
 // The button brings them back (a detached keyboard can't be noticed, and some tablet keyboards have no Esc).
