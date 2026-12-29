@@ -18,6 +18,82 @@ const TSR = ok('org 100h\n jmp go\nisr: mov ax, 1234h\n iret\ngo: mov ax, 2560h\
 /** Prints Y if INT 60h answers. */
 const ASK = ok("org 100h\n xor ax, ax\n int 60h\n mov dl, 'N'\n cmp ax, 1234h\n jne .p\n mov dl, 'Y'\n.p: mov ah, 2\n int 21h\n ret").bytes;
 
+/** The programs that PAUSE and CHOICE wait in (js/core/batch.js has their bytes). */
+const PAUSE_SRC = `org 100h
+        mov ax, 0C08h           ; empty the keyboard buffer, wait for a key
+        int 21h
+        or al, al
+        jnz done
+        mov ah, 8               ; an extended key: its second half
+        int 21h
+done:   mov dl, 13
+        mov ah, 2
+        int 21h
+        mov dl, 10
+        mov ah, 2
+        int 21h
+        ret`;
+const CHOICE_SRC = `org 100h
+        mov si, [ticks]
+        xor ah, ah
+        int 1Ah
+        mov bp, dx              ; when it started
+poll:   cmp si, -1
+        je read
+        mov ah, 0Bh             ; a key there?
+        int 21h
+        or al, al
+        jnz read
+        xor ah, ah
+        int 1Ah
+        sub dx, bp
+        cmp dx, si
+        jb poll
+        mov bl, [ticks + 2]
+        jmp found
+read:   mov ah, 8
+        int 21h
+        or al, al
+        jnz key
+        mov ah, 8               ; an extended key is never a choice
+        int 21h
+bad:    mov dl, 7
+        mov ah, 2
+        int 21h
+        jmp poll
+key:    cmp al, 1Ah             ; the end of a redirected input
+        je eof
+        cmp byte [ticks + 3], 0
+        je look
+        cmp al, 'a'
+        jb look
+        cmp al, 'z'
+        ja look
+        sub al, 32
+look:   xor bx, bx
+next:   cmp bl, [ticks + 4]
+        je bad
+        cmp al, [bx + ticks + 5]
+        je found
+        inc bx
+        jmp next
+eof:    mov ax, 4CFFh
+        int 21h
+found:  xor bh, bh
+        mov dl, [bx + ticks + 5]
+        mov ah, 2
+        int 21h
+        mov dl, 13
+        mov ah, 2
+        int 21h
+        mov dl, 10
+        mov ah, 2
+        int 21h
+        lea ax, [bx + 1]
+        mov ah, 4Ch
+        int 21h
+ticks:                          ; then: the key for the time-out, any case, how many keys, the keys`;
+
 function machine(bat, { files = {}, dirs = [], drives = {}, name = 'START.BAT', args = '', ...opts } = {}) {
   const m = new Machine(), c = m.dos.drives.C;
   for (const d of dirs) c.dirs.add(d);
@@ -192,5 +268,140 @@ describe('batch files and the machine', () => {
     m.load(say('plain'), 0x100);
     assert.equal(m.run(1e6), 'exit');
     assert.match(m.stopReason, /exit code 0/);
+  });
+});
+
+/** Runs until the batch file waits or ends (one run() ends with each program). */
+const go = (m) => { let r = 'ok'; for (let i = 0; i < 300 && r === 'ok'; i++) r = m.run(1e5); return r; };
+
+describe('batch files: keys', () => {
+  const press = (m, code, key) => { m.key(code, key, true); m.run(1e4); m.key(code, key, false); };
+  const text = (m) => m.output.replace(/\r/g, '');
+  it('the helper programs are what their source says', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../js/core/batch.js', import.meta.url), 'utf8');
+    const has = (name) => new RegExp(`const ${name} = hexBytes\\('([0-9a-f]+)'\\)`).exec(src)[1];
+    assert.equal(has('PAUSE'), Buffer.from(ok(PAUSE_SRC).bytes).toString('hex'));
+    assert.equal(has('CHOICE'), Buffer.from(ok(CHOICE_SRC).bytes).toString('hex'));
+  });
+  it('PAUSE waits for a key, also an arrow key, and keeps the ERRORLEVEL', () => {
+    const m = machine('@echo off\ne\npause\npause\nif errorlevel 3 echo 3\n', { files: { 'E.COM': say('e', 3) } });
+    assert.equal(go(m), 'wait');
+    assert.equal(text(m), 'e\nPress any key to continue . . .');
+    press(m, 'KeyX', 'x');
+    assert.equal(go(m), 'wait');
+    press(m, 'ArrowUp', 'ArrowUp');
+    assert.equal(go(m), 'exit');
+    assert.equal(text(m), 'e\nPress any key to continue . . .\nPress any key to continue . . .\n3\n');
+  });
+  it('PAUSE > NUL is silent, PAUSE < NUL does not wait', () => {
+    const m = machine('@echo off\npause > nul\necho a\npause < nul\necho b\n');
+    assert.equal(go(m), 'wait');
+    assert.equal(text(m), '');
+    press(m, 'Space', ' ');
+    assert.equal(go(m), 'exit');
+    assert.equal(text(m), 'a\nPress any key to continue . . .\nb\n');
+  });
+  it('CHOICE: Y or N, its own keys, any case, a beep for others; ERRORLEVEL is the number of the key', () => {
+    const m = machine('@echo off\nchoice\nif errorlevel 2 echo no\nchoice /c:abc Which one\nif errorlevel 3 echo c\nchoice /n /s /cXx "Go? "\nif errorlevel 2 echo small\n');
+    assert.equal(go(m), 'wait');
+    press(m, 'KeyN', 'n');
+    assert.equal(go(m), 'wait');
+    press(m, 'KeyQ', 'q'); assert.equal(go(m), 'wait'); press(m, 'KeyC', 'c');
+    assert.equal(go(m), 'wait');
+    press(m, 'KeyX', 'x');
+    assert.equal(go(m), 'exit');
+    assert.equal(text(m), '[Y,N]?N\nno\nWhich one [A,B,C]?\x07C\nc\nGo? x\nsmall\n');
+  });
+  it('CHOICE /T takes a key by itself after some seconds; wrong switches give 255', () => {
+    const m = machine('@echo off\nchoice /c:12 /t:2,3 Sound\nif errorlevel 2 echo two\nchoice /t:x,3\nif errorlevel 255 echo wrong\n');
+    m.ipf = 1000;
+    let n = 0, r = 'ok';
+    while (r === 'ok' && n++ < 1000) { r = m.run(1000); if (!/two/.test(m.output)) var at = n; }
+    assert.equal(r, 'exit');
+    assert.ok(at / 70 > 2.7 && at / 70 < 3.3, `after ${at / 70} s`);
+    assert.match(text(m), /^Sound \[1,2\]\?2\ntwo\nCHOICE: .*\nwrong\n$/);
+  });
+  it('a saved state waits for the same key', () => {
+    const a = machine('@echo off\nchoice /c:ab > nul\nif errorlevel 2 echo b\n');
+    assert.equal(go(a), 'wait');
+    const b = new Machine();
+    b.loadState(structuredClone(a.saveState()));
+    press(b, 'KeyB', 'b');
+    assert.equal(go(b), 'exit');
+    assert.equal(text(b), 'b\n');
+  });
+});
+
+describe('batch files: programs with > and <', () => {
+  /** Prints with 02h, 06h, 09h and 40h; 40h on handle 2 stays on the screen. */
+  const ALL = ok("org 100h\n mov ah, 2\n mov dl, 'a'\n int 21h\n mov ah, 6\n mov dl, 'b'\n int 21h\n mov ah, 9\n mov dx, t\n int 21h\n mov ah, 40h\n mov bx, 1\n mov cx, 1\n mov dx, t+2\n int 21h\n mov ah, 40h\n mov bx, 2\n mov cx, 1\n mov dx, t+3\n int 21h\n ret\nt db 'c$de'").bytes;
+  /** Copies standard input to standard output, with 3Fh. */
+  const CAT = ok('org 100h\nn: mov ah, 3Fh\n xor bx, bx\n mov cx, 1\n mov dx, 300h\n int 21h\n or ax, ax\n jz e\n mov ah, 40h\n mov bx, 1\n mov cx, 1\n mov dx, 300h\n int 21h\n jmp n\ne: ret').bytes;
+  const str = (m, n) => { const d = m.dos.readFile('C', n); return d && String.fromCharCode(...d); };
+  it('all the ways to print go to the file in order; the next program prints on the screen', () => {
+    const m = machine('@echo off\nall > out.txt\nall >> OUT.TXT\nall > nul\necho.\nall\n', { files: { 'ALL.COM': ALL } });
+    assert.equal(go(m), 'exit');
+    assert.equal(str(m, 'OUT.TXT'), 'abcdabcd');
+    assert.equal(m.output, 'eee\r\nabcde');
+  });
+  it('< file: the program reads it; the input of the project goes on after it', () => {
+    const files = { 'CAT.COM': CAT, 'IN.TXT': 'from file', 'ONE.COM': ok('org 100h\n mov ah, 1\n int 21h\n ret').bytes };
+    const m = machine('@echo off\none\ncat < in.txt > copy.txt\ncat < none.txt\none\n', { files });
+    m.setStdin('xyz');
+    assert.equal(go(m), 'exit');
+    assert.equal(str(m, 'COPY.TXT'), 'from file');
+    assert.equal(m.output, 'xFile not found\r\ny');
+  });
+  it('inside IF, FOR and CALL', () => {
+    const m = machine('@echo off\nif a==b echo x > no.txt\nif a==a echo yes>yes.txt\nfor %%i in (1 2) do echo %%i>> for.txt\ncall all > call.txt\nbad > bad.txt\n', { files: { 'ALL.COM': ALL } });
+    assert.equal(go(m), 'exit');
+    assert.deepEqual(['NO.TXT', 'YES.TXT', 'FOR.TXT', 'CALL.TXT'].map((n) => str(m, n)), [null, 'yes\r\n', '1\r\n2\r\n', 'abcd']);
+    assert.equal(m.output, 'eBad command or file name\r\n');
+  });
+});
+
+describe('batch files: file commands', () => {
+  /** Runs lines; what they printed, and the files then. */
+  const files = (bat, opts) => {
+    const m = machine('@echo off\n' + bat, opts);
+    assert.equal(go(m), 'exit', m.output);
+    const all = Object.fromEntries([...m.dos.drives.C.files].filter(([n]) => n !== 'START.BAT').map(([n, f]) => [n, String.fromCharCode(...f.data.slice(0, f.size))]));
+    return { out: m.output.replace(/\r/g, ''), all, dirs: [...m.dos.drives.C.dirs].filter(Boolean).sort() };
+  };
+  it('COPY: one file, into a folder, with * and ?, onto itself, to NUL', () => {
+    const o = { files: { 'A.TXT': 'a', 'B.TXT': 'b' }, dirs: ['D'] };
+    const r = files('copy a.txt c.doc\ncopy *.txt d\ncopy a.txt d\\x.txt > nul\ncopy *.txt *.bak >nul\ncopy a.txt\ncopy none.txt d\ncopy a.txt nul\n', o);
+    assert.deepEqual(r.all, { 'A.TXT': 'a', 'B.TXT': 'b', 'C.DOC': 'a', 'D\\A.TXT': 'a', 'D\\B.TXT': 'b', 'D\\X.TXT': 'a', 'A.BAK': 'a', 'B.BAK': 'b' });
+    const n = (k) => `        ${k} file(s) copied\n`;
+    assert.equal(r.out, `${n(1)}A.TXT\nB.TXT\n${n(2)}File cannot be copied onto itself\n${n(0)}File not found - NONE.TXT\n${n(0)}${n(1)}`);
+  });
+  it('a drive letter alone means its current folder', () => {
+    const o = { files: { 'ROOT.TXT': 'r', 'D\\A.TXT': 'a' }, dirs: ['D', 'E'] };
+    assert.deepEqual(files('cd d\ncopy c: \\e > nul\n', o).all, { 'ROOT.TXT': 'r', 'D\\A.TXT': 'a', 'E\\A.TXT': 'a' });
+  });
+  it('COPY a+b joins files: text up to ^Z, or /B', () => {
+    const o = { files: { A: 'a\x1ax', B: 'b' } };
+    assert.deepEqual(files('copy a+b c > nul\ncopy /b a + b d > nul\n', o).all, { A: 'a\x1ax', B: 'b', C: 'ab\x1a', D: 'a\x1axb' });
+  });
+  it('DEL and REN, with * and ?', () => {
+    const o = { files: { 'A.TXT': 'a', 'B.TXT': 'b', 'C.DOC': 'c' } };
+    const r = files('ren *.txt *.old\nren c.doc a.old\ndel ?.old\ndel x\nrename c.doc new\n', o);
+    assert.deepEqual(r.all, { NEW: 'c' });
+    assert.equal(r.out, 'Duplicate file name or file not found\nFile not found\n');
+  });
+  it('DEL *.* asks first', () => {
+    for (const [key, left] of [['y', 0], ['n', 2]]) {
+      const m = machine('@echo off\ncd d\ndel *.*\n', { files: { 'D\\A': '1', 'D\\B': '2' }, dirs: ['D'] });
+      assert.equal(go(m), 'wait');
+      assert.match(m.output, /Are you sure \(Y\/N\)\?$/);
+      m.key('Key' + key.toUpperCase(), key, true);
+      assert.equal(go(m), 'exit');
+      assert.equal(m.dos.drives.C.children('D').length, left);
+    }
+  });
+  it('MD and RD', () => {
+    const r = files('md new\nmd new\\sub\nmd new\nrd new\nrd new\\sub\nmkdir x\ncd x\nrd \\x\n');
+    assert.deepEqual(r.dirs, ['NEW', 'X']);
+    assert.equal(r.out, 'Unable to create directory\nInvalid path, not directory,\nor directory not empty\nAttempt to remove current directory - \\X\n');
   });
 });

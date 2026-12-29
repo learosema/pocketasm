@@ -167,6 +167,9 @@ public:
   uint8_t stdinBuf[STDIN_CAP];
   uint32_t stdinLen = 0, stdinPos = 0;
   bool stdinRedirected = false;
+  bool stdoutRedirected = false; // batch files: "program > file"
+  static constexpr int32_t EV_STDOUT = 0x2000; // host_dos(): a character for standard output (returns 0: to the screen)
+  void stdoutChar(uint32_t c);
 
   /*
    * The JIT (the x86 -> wasm generator is in JS: js/core/jit/). In plain real mode, without breakpoints or stepping,
