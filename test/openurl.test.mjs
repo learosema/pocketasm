@@ -105,4 +105,17 @@ describe('Open URL', () => {
     assert.equal(pickMain(['boot.img', 'x.asm']), 'boot.img');
     assert.equal(pickMain(['a.asm', 'README']), null);
   });
+
+  it('RUNME.BAT, else START.BAT, goes before the program it comes with (#98)', () => {
+    assert.equal(pickMain(['GAME.EXE', 'START.BAT', 'RUNME.BAT']), 'RUNME.BAT');
+    assert.equal(pickMain(['GAME.EXE', 'start.bat', 'INSTALL.BAT']), 'start.bat');
+    assert.equal(pickMain(['bin/GAME.COM', 'Start.bat']), 'Start.bat');
+    assert.equal(pickMain(['g/GAME.EXE', 'g/RUNME.BAT']), 'g/RUNME.BAT');
+    assert.equal(pickMain(['GAME.EXE', 'tools/RUNME.BAT', 'START.BAT']), 'START.BAT');
+    // not: other names, a deeper folder, no program
+    assert.equal(pickMain(['GAME.EXE', 'GO.BAT', 'RESTART.BAT', 'START.BAT.TXT']), 'GAME.EXE');
+    assert.equal(pickMain(['GAME.EXE', 'tools/START.BAT']), 'GAME.EXE');
+    assert.equal(pickMain(['main.asm', 'start.bat']), null);
+    assert.equal(pickMain(['boot.img', 'start.bat']), 'boot.img');
+  });
 });

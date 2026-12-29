@@ -96,13 +96,18 @@ export const isZip = (d) => d.length >= 4 && d[0] === 0x50 && d[1] === 0x4b && d
 
 /**
  * The file Run should start in a new project: a program (.exe, then .com, then .img; the shallowest, then by name) when
- * there is one, else null (Run then picks the first .asm file as usual).
+ * there is one, else null (Run then picks the first .asm file as usual). RUNME.BAT, else START.BAT, goes before the program,
+ * unless it's in a deeper folder. Without an .exe or .com it doesn't count: next to sources it's rather a script for Windows.
  */
 export function pickMain(paths) {
   const depth = (p) => p.split('/').length;
-  for (const ext of ['exe', 'com', 'img']) {
-    const c = paths.filter((p) => new RegExp(`\\.${ext}$`, 'i').test(p)).sort((a, b) => depth(a) - depth(b) || a.localeCompare(b));
-    if (c.length) return c[0];
+  const first = (re) => paths.filter((p) => re.test(p)).sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))[0] ?? null;
+  const program = first(/\.(exe|com)$/i);
+  if (program) {
+    for (const re of [/(^|\/)runme\.bat$/i, /(^|\/)start\.bat$/i]) {
+      const bat = first(re);
+      if (bat && depth(bat) <= depth(program)) return bat;
+    }
   }
-  return null;
+  return first(/\.exe$/i) ?? first(/\.com$/i) ?? first(/\.img$/i);
 }
