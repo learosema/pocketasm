@@ -85,6 +85,7 @@
     <div class="codewrap">
       <nav id="activity" class="activity" aria-label="Views">
         <button data-view="files" title="Files"><span data-icon="files" data-size="20"></span><span class="visually-hidden">Files</span></button>
+        <button data-view="sections" title="Sections"><span data-icon="sections" data-size="20"></span><span class="visually-hidden">Sections</span></button>
         <button data-view="snippets" title="Snippets"><span data-icon="snippets" data-size="20"></span><span class="visually-hidden">Snippets</span></button>
         <button data-view="debug" title="Debug"><span data-icon="debug" data-size="20"></span><span class="visually-hidden">Debug</span></button>
         <button data-view="export" title="Export"><span data-icon="export" data-size="20"></span><span class="visually-hidden">Export</span></button>
@@ -93,6 +94,11 @@
       <div id="codemain" class="codemain" data-pane="editor">
         <div class="bar">
           <div id="edtabs" class="edtabs" role="tablist" aria-label="Open files"></div>
+          <button id="btn-sections" title="The routines, data and segments of this file" aria-expanded="false" aria-controls="sections">Sections</button>
+        </div>
+        <div id="sections" class="sections" role="region" aria-label="Sections">
+          <h2>Sections</h2>
+          <ul id="seclist"></ul>
         </div>
         <div id="pairbar" class="pairbar" role="status" hidden></div>
         <div id="editor"></div>

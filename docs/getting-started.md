@@ -123,12 +123,24 @@ offline and can open `.asm` files.
 On a desktop the window is laid out like a code editor:
 
 - the **menu bar** (File, Edit, View, Run, Help) and the run buttons;
-- the **activity bar** on the left: **Files**, **Snippets** and **Debug** open in the sidebar (a click on the open one
+- the **activity bar** on the left: **Files**, **Sections**, **Snippets** and **Debug** open in the sidebar (a click on the open one
   closes the sidebar), **Export** opens as a tab next to your files;
 - the **status bar** at the bottom: messages, the number of problems (click it to go to the first one), the syntax and
   the cursor position. Errors are also marked in the editor.
 
 On a phone, the tabs at the top (Code, Files, Snippets, Export) switch between these.
+
+### Sections
+
+**Sections** (desktop: in the sidebar; phone: the button beside the file tabs) lists what the open file consists of, and a
+click jumps there. The section with the cursor is marked. The list has
+
+- the **routines**: a label that is called, or that starts after the code above has ended, with a comment or an empty line
+  between. Local labels (`.loop`) and other labels to jump to aren't listed;
+- **data** from 16 lines on;
+- the **segments**, for example in a source made from an `.EXE`, with their routines and data below them.
+
+The comment above a label is its description.
 
 ## Saved states
 

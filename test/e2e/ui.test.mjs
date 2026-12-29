@@ -696,6 +696,47 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('Sections: the list of routines and data; a click jumps there; the cursor\'s section is marked; phones: a button (#119)', async () => {
+    const src = ['  org 100h', 'start:', '  call print', '  ret', '', ...Array(60).fill('; filler'), '', '; Prints <SI>', 'print:', '  lodsb', '  ret', 'map:', ...Array(20).fill('  db 1')].join('\n') + '\n';
+    const rows = (page) => page.$$eval('#seclist li', (l) => l.map((x) => [...x.querySelectorAll('b, i, small')].map((e) => e.textContent).join('|')));
+    const marked = (page, name) => page.waitForFunction((n) => (document.querySelector('#seclist [aria-current] b')?.textContent ?? null) === n, name);
+    const inView = (page, line) => page.evaluate((n) => { const e = window.__pocketasm.editor, y = (n - 1) * e.lineHeight() - e.scroll.scrollTop; return y >= 0 && y < e.scroll.clientHeight; }, line);
+    const page = await openApp(browser, server.url);
+    await setSource(page, src);
+    await page.click('#activity [data-view=sections]');
+    assert.deepEqual(await rows(page), ['start|2', 'print|68|Prints <SI>', 'map|71|data, 21 lines']);
+    await page.click('#seclist li:nth-child(2) button');
+    assert.equal(await app(page, (p) => p.editor.cursorLine()), 68);
+    assert.ok(await inView(page, 68));
+    assert.equal(await page.evaluate(() => document.activeElement.className), 'ed-ta', 'type on there');
+    await marked(page, 'print');
+    await app(page, (p) => p.editor.goto(3));
+    await marked(page, 'start');
+    // the list follows what is typed
+    await app(page, (p) => p.editor.insert('  call extra\nextra:\n  nop\n'));
+    await page.waitForFunction(() => document.querySelectorAll('#seclist li').length === 4);
+    // another file
+    await app(page, (p) => p.openFile('pasm.json'));
+    await page.waitForFunction(() => /No routines/.test(document.querySelector('#seclist').textContent));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+
+    const phone = await openApp(browser, server.url, { width: 390, height: 844 });
+    await setSource(phone, src);
+    assert.ok(await phone.locator('#sections').isHidden());
+    await phone.click('#btn-sections');
+    assert.equal((await rows(phone)).length, 3);
+    await phone.click('#seclist li:nth-child(2) button');
+    assert.ok(await phone.locator('#sections').isHidden());
+    assert.ok(await inView(phone, 68));
+    assert.notEqual(await phone.evaluate(() => document.activeElement.className), 'ed-ta', 'the keyboard stays closed');
+    await phone.click('#btn-sections');
+    await phone.mouse.click(60, 700);
+    assert.ok(await phone.locator('#sections').isHidden(), 'a tap elsewhere closes it');
+    assert.deepEqual(phone.errors, []);
+    await phone.context().close();
+  });
+
   it('captures the keyboard with a click on the screen: Alt, Esc and F7 go to the program; Ctrl+Alt or a click elsewhere releases it', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
