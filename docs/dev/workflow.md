@@ -21,7 +21,7 @@ Notes for anyone working on the code, people and coding agents alike. The help f
    Measure before fixing (speed, audio underruns, frames): numbers go in the PR.
 4. **No version bumps in PRs.** The deploy writes the version (a TrunkVer) into `sw.js`'s cache name, so every
    deployed build is an update for installed browsers. `sw.js`'s `VERSION` in the repository stays as it is.
-5. **CI green, then ask before merging.** Merge commits (`gh pr merge --merge`).
+5. **CI green, then merge into `develop`**, without asking. Merge commits (`gh pr merge --merge`). Releases (`develop` to `main`) need Lea's yes.
 6. **Bug fixes stay apart from design changes.** Fixes found in merged work get their own small PR from `develop`.
 
 ## Releases
