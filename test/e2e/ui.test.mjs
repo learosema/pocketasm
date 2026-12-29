@@ -442,7 +442,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.keyboard.press('Escape');
       assert.ok(await page.locator('#about').isHidden());
       await page.click('#btn-settings');
-      assert.ok(await page.locator('#set-about').isHidden(), 'the menu bar has it');
+      await page.locator('#set-about').scrollIntoViewIfNeeded();
+      assert.match(await page.locator('#set-about').innerText(), /About PocketASM\s+Local copy$/, 'the settings show the version too');
       assert.deepEqual(page.errors, []);
       await page.context().close();
     });

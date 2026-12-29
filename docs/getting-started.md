@@ -182,5 +182,5 @@ line, standard input, output file, drives, folder trust) and this device's (them
 setting of your device, or pick **Dark**, **Light** or **Blue** (in the style of the blue DOS IDEs). The emulated screen
 stays black in every theme, like a monitor. The choice is kept in this browser.
 
-**Help → About PocketASM** (on phones: the last line of the settings) shows the version. **Copy** puts it on the clipboard
+**Help → About PocketASM** (also the last line of the settings) shows the version. **Copy** puts it on the clipboard
 together with the browser's name and version, for a bug report.
