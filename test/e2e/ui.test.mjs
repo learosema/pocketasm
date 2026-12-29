@@ -615,6 +615,57 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('phone and tablet: the editor uses the height above the device\'s keyboard, the cursor line stays in view (#169)', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true, init: () => {
+      let h = 0;
+      const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+      Object.defineProperty(visualViewport, 'height', { get() { return real.call(this) - h; } });
+      window.keyboardHeight = (n) => { h = n; visualViewport.dispatchEvent(new Event('resize')); };
+    } });
+    await setSource(page, 'org 100h\n' + '        nop\n'.repeat(120));
+    /** The cursor's line on the page: top and bottom. */
+    const cursor = () => page.evaluate(() => {
+      const ed = window.__pocketasm.editor, r = ed.ta.getBoundingClientRect(), lh = ed.lineHeight(), box = ed.scroll.getBoundingClientRect();
+      const top = r.top + (ed.cursorLine() - 1) * lh;
+      return { line: ed.cursorLine(), top, bottom: top + lh, from: box.top, to: box.bottom };
+    });
+    const inView = async (limit, what) => {
+      const c = await cursor();
+      assert.ok(c.top >= c.from - 1 && c.bottom <= c.to + 1 && c.to <= limit, `${what}: ${JSON.stringify(c)}`);
+      return c;
+    };
+    const full = (await cursor()).to;
+    // a tap near the lower end, where the keyboard opens
+    const box = await page.locator('#editor').boundingBox();
+    await page.touchscreen.tap(200, box.y + box.height - 30);
+    const line = (await cursor()).line;
+    assert.ok(line > 15, `line ${line}`);
+    await page.evaluate(() => window.keyboardHeight(336));
+    assert.equal((await inView(508, 'keyboard open')).line, line);
+    // new lines, indented like the one before
+    for (let i = 0; i < 8; i++) await page.keyboard.press('Enter');
+    assert.equal((await inView(508, 'after Enter')).line, line + 8);
+    // sideways there is little room: the header and the tabs give way
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(() => window.keyboardHeight(200));
+    const low = await inView(190, 'sideways');
+    assert.ok(low.to - low.from >= 60, `${low.to - low.from}px for the code`);
+    assert.ok(await page.locator('header').isHidden());
+    // closed: the page as before, also when the field keeps the focus (Android's back button)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.keyboardHeight(0));
+    assert.equal((await cursor()).to, full);
+    assert.ok(await page.locator('header').isVisible());
+    // a tablet held sideways
+    await page.setViewportSize({ width: 1180, height: 740 });
+    await page.evaluate(() => { window.__pocketasm.editor.ta.focus(); window.keyboardHeight(400); });
+    await inView(340, 'tablet');
+    await page.evaluate(() => document.activeElement.blur());
+    assert.ok((await cursor()).to > 600, 'without the focus, the page has its height back');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('phone: the device\'s keyboard types into the program; tapped Ctrl holds for one key; F1… has F-keys and Tab (#162)', async () => {
     // (headless Chromium has no on-screen keyboard: the test sets the height it would leave)
     const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true, init: () => {
