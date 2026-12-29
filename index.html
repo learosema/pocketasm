@@ -97,6 +97,7 @@
         <div id="pairbar" class="pairbar" role="status" hidden></div>
         <div id="editor"></div>
         <div id="disasmview" class="disasmview" role="region" aria-label="Disassembly"></div>
+        <div id="screenpane" class="screenpane" role="region" aria-label="Screen"></div>
         <div id="quick" aria-label="Quick keys"></div>
         <ul id="errors" aria-live="polite"></ul>
       </div>
@@ -125,6 +126,7 @@
         <option value="500000">Turbo</option>
         <option value="max">Max</option>
       </select>
+      <button id="btn-keys" class="icon" title="On-screen keys" aria-pressed="true"><span data-icon="keyboard"></span><span class="visually-hidden">On-screen keys</span></button>
     </div>
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas><div id="capturehint" class="capturehint" role="status" hidden></div></div>
     <div id="pad" aria-label="On-screen keys"></div>

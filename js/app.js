@@ -35,7 +35,7 @@ import { aboutVersion, REPO } from './about.js';
 const $ = (id) => document.getElementById(id);
 fillIcons(); // the SVG icons of the static markup (index.html)
 // these move into the screen window (desktop), out of this document: keep references, don't look them up by id
-const SCREENWRAP = $('screenwrap'), CONSOLE = $('console');
+const SCREENWRAP = $('screenwrap'), CONSOLE = $('console'), SRCPANE = $('srcpane'), PAD_KEYS = $('pad');
 const store = {
   get(k, d = '') { try { return localStorage.getItem('pocketasm.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('pocketasm.' + k, v); } catch { /* storage unavailable */ } },
@@ -70,6 +70,7 @@ function iconLabel(el, name, label, showLabel = false, size = 16) {
 }
 const setRunning = (on) => {
   running = on;
+  $('screenpane').classList.toggle('running', on);
   if (!on) setCapture(false);
   updateCaptureHint();
   updateRunButton();
@@ -96,6 +97,9 @@ const status = (msg, cls = '') => {
 /* ------------------------------------------------------------------ tabs */
 
 const wide = () => matchMedia('(min-width: 900px)').matches;
+const touchDevice = () => matchMedia('(pointer: coarse)').matches; // (the main pointer: a laptop with a touch screen isn't one)
+/** Tablets with the desktop layout: the screen is a tab next to the files, with the on-screen keys, not a window (#163). */
+const screenInPage = () => wide() && touchDevice();
 let backTab = 'code'; // phones: where the run screen's back arrow goes
 function showTab(name) {
   if (wide()) {
@@ -134,7 +138,18 @@ $('run-back').addEventListener('click', () => { if (history.state?.pocketasmRun)
 addEventListener('popstate', () => leaveRunScreen());
 if (document.fullscreenEnabled) $('run-full').addEventListener('click', () => SCREENWRAP.requestFullscreen().catch(() => {}));
 else $('run-full').hidden = true;
-matchMedia('(min-width: 900px)').addEventListener('change', () => { placeLayout(); updateRunButton(); showTab(document.querySelector('#tabs .active')?.dataset.tab || 'code'); });
+matchMedia('(min-width: 900px)').addEventListener('change', () => {
+  // (a tablet that is turned changes the layout: the screen stays in view, or a program that runs would be out of sight)
+  const onScreen = screenOpen && (running || $('codemain').dataset.pane === 'screen');
+  placeLayout(); updateRunButton();
+  const tab = document.querySelector('#tabs .active')?.dataset.tab || 'code';
+  showTab(onScreen ? 'run' : tab === 'run' && !wide() ? 'code' : tab);
+});
+matchMedia('(pointer: coarse)').addEventListener('change', () => {
+  const onScreen = $('codemain').dataset.pane === 'screen';
+  placeLayout();
+  if (onScreen && wide()) showScreen();
+});
 
 /* ------------------------------------------------------------------ desktop: sidebar views, export tab, screen panel */
 
@@ -148,12 +163,26 @@ function moveTo(el, target) {
 const moveHome = (el) => anchors.get(el)?.after(el);
 function placeLayout() {
   const places = [['explorer', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'],
-    ['runbar', 'runslot'], [SCREENWRAP, 'screenpark'], [CONSOLE, 'screenpark']];
-  if (!wide()) closeScreen(); // phones: the screen is in the run screen again
+    ['runbar', 'runslot']];
   for (const [id, target] of places) {
-    const el = typeof id === 'string' ? $(id) : id;
-    if (!wide()) moveHome(el);
-    else if (!(screenWin && !screenWin.closed && target === 'screenpark')) moveTo(el, $(target));
+    if (wide()) moveTo($(id), $(target)); else moveHome($(id));
+  }
+  placeScreen();
+}
+/** The screen's place: the run screen (phones), its tab (tablets), or parked until its window opens (desktop). */
+function placeScreen() {
+  const inPage = screenInPage();
+  if (!wide() || inPage) closeScreen();
+  if (!inPage) {
+    screenOpen = false;
+    if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
+    renderTabs();
+  }
+  const inWindow = screenWin && !screenWin.closed;
+  for (const el of [SCREENWRAP, PAD_KEYS, SRCPANE, CONSOLE]) {
+    if (inPage) moveTo(el, $('screenpane'));
+    else if (!wide() || !screenParts().includes(el)) moveHome(el);
+    else if (!inWindow) moveTo(el, $('screenpark'));
   }
 }
 
@@ -183,6 +212,19 @@ $('activity').addEventListener('click', (e) => {
   setView(b.dataset.view);
 });
 
+let screenOpen = false; // tablets: the Screen tab is open
+function showScreenPane() {
+  screenOpen = true;
+  $('codemain').dataset.pane = 'screen';
+  renderTabs(); updateActivity();
+}
+/** Closing the Screen tab pauses the program, like closing the screen window on a desktop. */
+async function closeScreenPane() {
+  screenOpen = false;
+  if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
+  renderTabs(); updateActivity();
+  if (running) { await stopRun(); render(); status('Paused (the screen was closed)'); updateDebug(true, true); }
+}
 let exportOpen = false;
 function showExportPane() {
   exportOpen = true;
@@ -242,6 +284,7 @@ function applyScale() {
 
 function showScreen() {
   if (!wide()) { showTab('run'); return; }
+  if (screenInPage()) { showScreenPane(); return; }
   if (screenWin && !screenWin.closed) { screenWin.focus(); return; }
   if (!openScreenWindow()) status('The screen opens in a window of its own: allow pop-ups for this site, then click Run or Screen again.', 'err');
 }
@@ -317,7 +360,7 @@ function openScreenWindow() {
     if (screenWin !== w) return;
     screenWin = null;
     clearInterval(watch);
-    for (const el of screenParts()) $('screenpark').append(el);
+    placeScreen();
     display.observe(window);
     canvas.style.width = ''; canvas.style.maxWidth = ''; canvas.style.flex = '';
     if (running) { stopRun().then(() => { render(); status('Paused (the screen window was closed)'); updateDebug(true, true); }); }
@@ -501,6 +544,19 @@ function renderTabs() {
     tab.append(b, x);
     box.append(tab);
   }
+  if (screenOpen && screenInPage()) {
+    const tab = document.createElement('div');
+    tab.className = 'edtab' + ($('codemain').dataset.pane === 'screen' ? ' active' : '');
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.append(iconEl('screen', 12), ' Screen');
+    b.addEventListener('click', showScreenPane);
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'x'; x.title = 'Close (pauses the program)'; x.append(iconEl('close', 12));
+    x.setAttribute('aria-label', 'Close Screen');
+    x.addEventListener('click', closeScreenPane);
+    tab.append(b, x);
+    box.append(tab);
+  }
   // disassembly tabs: the executables', named in italics, and the assembled program's (desktop)
   for (const key of [...exeTabs, ...(disasmOpen && wide() ? [RUN_TAB] : [])]) {
     const name = key === RUN_TAB ? runTabName() : baseOf(key);
@@ -670,6 +726,8 @@ async function closeProject({ toLanding = true } = {}) {
     project.onChange = null;
   }
   project = null; activePath = null; openTabs = []; loaded = false; exeTabs = []; disasmOpen = false; disasmKey = null;
+  screenOpen = false;
+  if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
   $('trustbar').hidden = true;
   $('proj-menu').hidden = true;
   $('win-title').textContent = '';
@@ -1621,6 +1679,7 @@ function guestKey(e, down) {
   if (!(running || (loaded && !machine.exited))) return;
   if (document.querySelector('.panel.active')?.dataset.panel !== 'run' && !wide()) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (down) hardwareKey(e);
   machine.key(e.code, e.key, down);
   if (CAPTURE.has(e.code) || e.key.length === 1) e.preventDefault();
 }
@@ -1702,6 +1761,7 @@ function capturedKey(e, down) {
   // Ctrl+Alt: release (AltGr reports itself as AltGraph, so it doesn't count)
   if (down && ((e.key === 'Control' && e.altKey) || (e.key === 'Alt' && e.ctrlKey))) { setCapture(false); return; }
   if (down && e.key === 'Escape' && isFullscreen()) updateCaptureHint('esc');
+  if (down) hardwareKey(e);
   machine.key(e.code, e.key, down);
 }
 /** Capture also works in the screen window: its keys, clicks and focus. */
@@ -1858,6 +1918,21 @@ for (const [label, code, key] of PAD) {
   $('pad').append(b);
 }
 
+// The on-screen keys, shown or hidden on this device. No browser says whether a keyboard is connected, but the device's own
+// one only opens for text fields: a key for the emulated screen comes from a real keyboard, and the on-screen keys hide.
+// The button brings them back (a detached keyboard can't be noticed, and some tablet keyboards have no Esc).
+function showPad(on) {
+  document.body.classList.toggle('nopad', !on);
+  $('btn-keys').setAttribute('aria-pressed', on ? 'true' : 'false');
+  store.set('screenkeys', on ? '1' : '0');
+}
+/** A key press for the program (not the volume keys and the like). */
+function hardwareKey(e) {
+  if (touchDevice() && !document.body.classList.contains('nopad') && (CAPTURE.has(e.code) || e.key.length === 1)) showPad(false);
+}
+showPad(store.get('screenkeys', '1') !== '0');
+$('btn-keys').addEventListener('click', () => { showPad(document.body.classList.contains('nopad')); canvas.focus({ preventScroll: true }); });
+
 // game controllers (Gamepad API): polled once per frame while one is connected; the mapping is the project's
 const gamepad = new GamepadInput((code, key, down) => machine.key(code, key, down));
 let padCfg = null, padLoop = 0;
@@ -1887,17 +1962,18 @@ function updateDebug(force = false, reveal = false) {
   const stmt = stmtAt(cpu.s[CS], cpu.ip);
   const file = stmt ? fileOf(stmt) : null, line = stmt ? stmt.line : 0;
   // stopped in another file (an include): show that one
-  if (file && file !== activePath && reveal && project?.files.has(file)) openFile(file);
+  const onScreen = $('codemain').dataset.pane === 'screen'; // (the Screen tab stays: it shows the source below the picture)
+  if (file && file !== activePath && reveal && project?.files.has(file)) { openFile(file); if (onScreen) showScreenPane(); }
   editor.setCurrent(file === activePath ? line : 0, reveal);
   // a program without source (.COM/.EXE/.IMG): the disassembly opens by itself (desktop: a tab of its own). A source
   // program paused elsewhere (the BIOS waiting for a key, …) keeps the editor: View → Disassembly shows it.
   const noSource = !stmt && loaded && !running && !machine.exited;
   if (reveal) showCpu = false; // a new stop: back to the program's code
-  if (reveal && noSource && result?.binary) showDisasmPane(result.main);
+  if (reveal && noSource && result?.binary && !onScreen) showDisasmPane(result.main);
   else if (reveal && wide() && stmt && $('codemain').dataset.pane === 'disasm' && disasmKey === RUN_TAB) showEditorPane();
   if (!running) renderDisasm();
 
-  const visible = wide() ? !$('side').hidden && $('side').dataset.view === 'debug' : document.querySelector('.panel.active')?.dataset.panel === 'run';
+  const visible = wide() ? onScreen || (!$('side').hidden && $('side').dataset.view === 'debug') : document.querySelector('.panel.active')?.dataset.panel === 'run';
   if (!force && !visible) return;
   const cur = [...cpu.r, ...cpu.s, cpu.ip, cpu.fl];
   const parts = [];

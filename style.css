@@ -129,7 +129,8 @@ code { font-family: var(--mono); }
 #screen:not(.fallback2d) { image-rendering: auto; }
 #pad { display: none; gap: 4px; flex-wrap: wrap; justify-content: center; }
 #pad button { min-width: 44px; min-height: 40px; touch-action: none; user-select: none; }
-@media (pointer: coarse) { #pad { display: flex; } }
+#btn-keys { display: none; }
+@media (pointer: coarse) { #pad { display: flex; } .nopad #pad { display: none; } #btn-keys { display: inline-flex; } #btn-keys[aria-pressed=false] { opacity: .55; } }
 .srcpane { background: var(--bg2); color: var(--ed-fg); border-radius: var(--radius); padding: 4px 0; font: 13px/var(--lh) var(--mono); white-space: pre; overflow-x: auto; flex: none; }
 .srcpane .sl { padding: 0 8px; }
 .srcpane .sl.cur { background: var(--hl); }
@@ -265,6 +266,16 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 /* a disassembly tab (round 6): every screen size; the note line on top says what is shown */
 #codemain[data-pane=disasm] > :not(#disasmview):not(.bar):not(#pairbar) { display: none !important; }
 #codemain[data-pane=disasm] > #disasmview { display: flex; }
+/* the Screen tab (tablets): the picture as large as the space above the on-screen keys, 4:3 */
+.screenpane { display: none; }
+#codemain[data-pane=screen] > :not(#screenpane):not(.bar) { display: none !important; }
+#codemain[data-pane=screen] > #screenpane { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: auto; padding: 8px; background: var(--bg2);
+  border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+.screenpane #screenwrap { flex: 1 0 240px; container-type: size; align-items: center; }
+.screenpane #screen { width: min(100cqw, 133.33cqh); max-width: none; }
+.screenpane #pad, .screenpane .srcpane, .screenpane #console { flex: none; }
+.screenpane .srcpane { display: block; max-height: 30vh; overflow: auto; }
+.screenpane .srcpane[hidden], .screenpane.running .srcpane { display: none; } /* (while it runs, the picture gets the space) */
 #disasmview .dnote { position: sticky; top: -4px; z-index: 1; flex: none; display: flex; align-items: center; gap: 8px; margin: -4px 0 4px;
   padding: 6px 12px; background: var(--bg3); border-bottom: 1px solid var(--line); color: var(--dim); font: 12.5px/1.4 system-ui, sans-serif; white-space: normal; }
 #disasmview .dnote b { color: var(--fg); }
