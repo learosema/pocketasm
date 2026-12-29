@@ -863,7 +863,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await waitForStop(page, 10);
     assert.ok(await page.locator('.gl.cur[data-line="10"]').isVisible());
     await arrow(8).click();
-    const pill = await page.locator('.pill').boundingBox();
+    // (measured in the page in one go: the editor may draw the line anew between finding the element and measuring it)
+    const pill = await (await page.waitForFunction(() => { const r = document.querySelector('.pill')?.getBoundingClientRect(); return r?.width ? { x: r.x, y: r.y, width: r.width, height: r.height } : null; })).jsonValue();
     await page.mouse.click(pill.x + pill.width / 2, pill.y + pill.height / 2);
     assert.equal(await field(), src);
     // keys, the menu, and Ctrl+F, which opens everything for the browser's search
