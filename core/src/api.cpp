@@ -193,6 +193,8 @@ EXPORT(pa_get_out_len) uint32_t pa_get_out_len() { return M.outLen; }
 EXPORT(pa_clear_out) void pa_clear_out() { M.outLen = 0; }
 EXPORT(pa_get_skip_bp) int pa_get_skip_bp() { return M.skipBreakpointOnce; }
 EXPORT(pa_set_skip_bp) void pa_set_skip_bp(int v) { M.skipBreakpointOnce = uint8_t(v != 0); }
+/** Whether run() stops (R_START) where a program starts that the running one loaded itself. */
+EXPORT(pa_collect) void pa_collect(int on) { M.collecting = uint8_t(on != 0); if (!on) M.startPsp = 0; }
 EXPORT(pa_set_stop_on_int3) void pa_set_stop_on_int3(int v) { M.stopOnInt3 = uint8_t(v != 0); }
 
 // CPU

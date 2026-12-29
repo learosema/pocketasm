@@ -255,6 +255,7 @@ void CPU::loadSeg(int seg, uint32_t sel) {
 
 /** A far jump: CS:IP = sel:off (the IP masked by the new code segment's size). */
 void CPU::farJump(uint32_t sel, uint32_t off) {
+  if (__builtin_expect(bus->startPsp != 0, 0) && s[CS] != BIOS_SEG && bus->startsAt(sel)) { bus->startPsp = 0; breakHit = 2; }
   loadSeg(CS, sel);
   ip = off & ipMask;
 }
