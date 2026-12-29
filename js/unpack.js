@@ -7,6 +7,8 @@
 // 2. It runs twice, at two segments: the words that differ by the distance are the ones DOS relocates.
 // 3. The new .exe is loaded at a third segment and compared with what the packed one makes there.
 // 4. A program can be packed twice (or packed, then protected): the same again, until it's no longer packed.
+//    A layer that no packer's name gives away (Second Reality decrypts itself, 8 bytes at a time) shows in the same run:
+//    it goes on after the first jump, and a later jump of the same kind to code written since then is the program's start.
 // Data after the program in an .exe file (DOS doesn't load it, programs read it from their file) is kept, at the end again.
 
 import { Machine } from './core/machine.js';
@@ -16,6 +18,7 @@ import { packerOf, word } from './packers.js';
 const CHANGES = 'its memory is different each time, not only where it is loaded';
 const STEPS = 60e6; // instructions an unpacker gets
 const LAYERS = 4; // after the first one
+const LATER = 4e6; // instructions a layer without a name gets to jump to the program
 /** A resident program of `paras` paragraphs: what's loaded after it is that much higher up. */
 const resident = (paras) => Uint8Array.of(0xba, paras & 0xff, paras >> 8, 0xb8, 0x00, 0x31, 0xcd, 0x21); // mov dx, paras / mov ax, 3100h / int 21h
 
@@ -30,18 +33,24 @@ function inFile(file, mem, at) {
   return false;
 }
 
-/** Runs the packed program up to its own first instruction: { mem (from the PSP on), psp, fill, cs, ip, ss, sp }. */
-function runUnpacker(bytes, shift, fill) {
+/**
+ * Runs the packed program up to its own first instruction: { mem (from the PSP on), psp, fill, cs, ip, ss, sp, jumps }.
+ * `jumps`: stop at this jump to new code (1: the first); without it, at the last one before the program calls DOS.
+ */
+function runUnpacker(bytes, shift, fill, jumps = 0) {
   const exe = isExe(bytes), m = new Machine();
   m.load(bytes, exe ? 0 : 0x100, { exe, autoexec: shift ? [{ bytes: resident(shift) }] : [] });
   const psp = m.loadSeg, { cpu } = m;
   // the memory after the program gets `fill`, up to its end or a .com's stack
   const loaded = (psp << 4) + 0x100 + (exe ? word(bytes, 4) * 512 - (word(bytes, 2) ? 512 - word(bytes, 2) : 0) - word(bytes, 8) * 16 : bytes.length);
   m.mem.fill(fill, loaded, exe ? Math.min(word(m.mem, (psp << 4) + 2) << 4, 0xa0000) : (cpu.s[2] << 4) + cpu.sp);
-  const before = m.mem.slice(0, 0xa0000);
+  let before = m.mem.slice(0, 0xa0000), found = null, until = STEPS;
   let cs = cpu.s[1];
-  for (let n = 0; n < STEPS; n++) {
+  for (let n = 0; n < until; n++) {
+    const pc = (cpu.s[1] << 4) + cpu.ip;
+    if (found && m.mem[pc] === 0xcd && m.mem[pc + 1] === 0x21) break; // (the program itself runs)
     const r = m.stepOne();
+    if (found && r !== 'ok' && r !== 'running') break;
     if (r !== 'ok' && r !== 'running') throw new Error(r === 'exit' ? 'the program ended before it was unpacked' : `the unpacker stopped (${cpu.error ?? r})`);
     const far = cpu.s[1] !== cs;
     if (!far && (exe || cpu.ip !== 0x100)) continue;
@@ -51,8 +60,11 @@ function runUnpacker(bytes, shift, fill) {
     let changed = false;
     for (let k = 0; k < 16; k++) if (m.mem[at + k] !== before[at + k]) changed = true;
     if (!changed || (exe && inFile(bytes, m.mem, at))) continue;
-    return { mem: m.mem.slice(psp << 4, 0xa0000), psp, fill, cs, ip: cpu.ip, ss: cpu.s[2], sp: cpu.sp };
+    found = { mem: m.mem.slice(psp << 4, 0xa0000), psp, fill, cs, ip: cpu.ip, ss: cpu.s[2], sp: cpu.sp, jumps: (found?.jumps ?? 0) + 1 };
+    if (!exe || found.jumps === jumps) return found;
+    before = m.mem.slice(0, 0xa0000); until = n + LATER;
   }
+  if (found && !jumps) return found;
   throw new Error('the program was not unpacked in time');
 }
 
@@ -86,7 +98,13 @@ export function unpack(file) {
 
 /** Unpacks one layer of a file without data after the program. */
 function unpackLayer(file) {
-  const a = runUnpacker(file, 0, 0xa5), b = runUnpacker(file, 0x111, 0x5a), delta = b.psp - a.psp;
+  const a = runUnpacker(file, 0, 0xa5);
+  if (a.jumps > 1) try { return imageOf(file, a); } catch { /* (the later jump wasn't the program's start) */ }
+  return imageOf(file, a.jumps > 1 ? runUnpacker(file, 0, 0xa5, 1) : a);
+}
+/** The new file from the unpacker's run `a`, checked with two more runs elsewhere in memory. */
+function imageOf(file, a) {
+  const b = runUnpacker(file, 0x111, 0x5a, a.jumps), delta = b.psp - a.psp;
   if (!isExe(file)) {
     const end = endOf(a, b, 0x100, a.sp < 0x100 ? 0x10000 : a.sp), bytes = a.mem.slice(0x100, end);
     if (bytes.some((v, i) => v !== b.mem[0x100 + i] && !unused(a, b, 0x100 + i))) throw new Error(CHANGES);
@@ -113,7 +131,7 @@ function unpackLayer(file) {
   relocs.forEach((at, i) => { put(0x1c + i * 4, at & 0xf); put(0x1e + i * 4, at >> 4); });
   out.set(image, size);
   // the new file at a third place must give the same as the packed one there
-  const c = runUnpacker(file, 0x57, 0), m = new Machine();
+  const c = runUnpacker(file, 0x57, 0, a.jumps), m = new Machine();
   m.load(out, 0, { exe: true, autoexec: [{ bytes: resident(0x57) }] });
   const same = m.loadSeg === c.psp && m.cpu.s[1] === c.cs && m.cpu.ip === c.ip && m.cpu.s[2] === c.ss && m.cpu.sp === c.sp;
   for (let i = 0, at = (c.psp << 4) + body; same && i < image.length; i++) {
