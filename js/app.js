@@ -439,14 +439,14 @@ function openFile(path, { line = 0 } = {}) {
   showEditorPane();
   if (path !== activePath) {
     commitEditor();
-    if (activePath) editorState.set(activePath, { sel: editor.ta.selectionStart, top: editor.scroll.scrollTop });
+    if (activePath) editorState.set(activePath, { sel: editor.selection.start, top: editor.top });
     activePath = path;
     if (!openTabs.includes(path)) openTabs.push(path);
     editor.breakpoints = bpsOf(path);
     editor.value = project.readText(path) ?? '';
     editor.setCurrent(0);
     const st = editorState.get(path);
-    if (st) { editor.ta.setSelectionRange(st.sel, st.sel); editor.scroll.scrollTop = st.top; }
+    if (st) { editor.select(st.sel); editor.top = st.top; }
     syncSyntax();
     renderTabs();
     saveSession();
@@ -592,7 +592,7 @@ machine.onFsChanges = (changes) => {
     else project.write(path, c.data, 'program');
     for (const v of dosPathsOf(path)) if (v.letter !== c.letter) echo.push(c.deleted ? { ...v, deleted: true } : c.dir ? { ...v, dir: true } : { ...v, data: c.data });
     // the open file changed on disk: show the new text
-    if (path === activePath && !c.deleted && !c.dir) { const sel = editor.ta.selectionStart; editor.value = project.readText(path); editor.ta.setSelectionRange(sel, sel); }
+    if (path === activePath && !c.deleted && !c.dir) { const sel = editor.selection.start; editor.value = project.readText(path); editor.select(Math.min(sel, editor.value.length)); sectionsSoon(0); }
   }
   machine.fsApply(echo);
   if (project.untrusted) updateTrustBar();
@@ -958,8 +958,8 @@ function doAssemble(toast = true, refresh = true) {
 
 /** Status bar: line and column; on a line with an error, its message. */
 function caretMoved() {
-  const ta = editor.ta, pos = ta.selectionStart, line = editor.cursorLine();
-  $('sb-pos').textContent = `Ln ${line}, Col ${pos - ta.value.lastIndexOf('\n', pos - 1)}`;
+  const line = editor.cursorLine();
+  $('sb-pos').textContent = `Ln ${line}, Col ${editor.cursorColumn()}`;
   if (editor.errors.has(line)) status(`Line ${line}: ${editor.errors.get(line)}`, 'err');
 }
 for (const ev of ['keyup', 'click', 'select', 'focus']) editor.ta.addEventListener(ev, caretMoved);
@@ -1702,6 +1702,7 @@ function onKeyDown(e) {
   if (e.key === 'F2' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); resetProgram(); return; }
   const action = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && DEBUG_KEYS.get(e.key);
   if (action) { e.preventDefault(); action(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyF') editor.foldAll(false); // (the browser's search finds only what is in the text field)
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runFresh(); return; }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); saveNow(); return; }
   guestKey(e, true);
@@ -2522,10 +2523,13 @@ $('memaddr').addEventListener('input', () => { memAddrEdited = $('memaddr').valu
 let sectionList = [], sectionsDrawn = '', sectionsTimer = 0, cursorTimer = 0, sectionShown = -1;
 const HAS_SECTIONS = /\.(asm|inc|s|nasm|fasm|mac)$/i;
 const sectionsVisible = () => (wide() ? !$('side').hidden && $('side').dataset.view === 'sections' : $('sections').classList.contains('open'));
-/** Draws the list again a moment after a change, if it's in view. */
-function sectionsSoon(ms = 300) { clearTimeout(sectionsTimer); sectionsTimer = setTimeout(() => { if (sectionsVisible()) renderSections(); }, ms); }
+/** Finds the sections again a moment after a change: for folding, and for the list if it's in view. */
+function sectionsSoon(ms = 300) { clearTimeout(sectionsTimer); sectionsTimer = setTimeout(renderSections, ms); }
 function renderSections() {
+  clearTimeout(sectionsTimer);
   sectionList = activePath && HAS_SECTIONS.test(activePath) ? sections(editor.value) : [];
+  editor.setSections(sectionList);
+  if (!sectionsVisible()) return;
   const now = JSON.stringify([activePath, sectionList]);
   if (now !== sectionsDrawn) {
     sectionsDrawn = now; sectionShown = -1;
@@ -2563,6 +2567,7 @@ function openSections(on) {
 }
 $('btn-sections').addEventListener('click', () => openSections(!sectionsVisible()));
 document.addEventListener('pointerdown', (e) => { if (!wide() && !e.target.closest('#sections, #btn-sections')) openSections(false); });
+for (const [id, on] of [['btn-foldall', true], ['btn-unfoldall', false]]) $(id).addEventListener('click', () => { editor.foldAll(on); openSections(false); });
 $('sections').addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wide()) { openSections(false); $('btn-sections').focus(); } });
 $('seclist').addEventListener('click', (e) => {
   const s = sectionList[e.target.closest('button')?.dataset.i];
@@ -2616,8 +2621,7 @@ function snippetCode(s) {
   return s.syntax === 'nasm' && syntax === 'fasm' ? nasmToFasm(s.code) : s.code;
 }
 $('btn-snip-save').addEventListener('click', () => {
-  const ta = editor.ta;
-  const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+  const { start, end } = editor.selection, sel = editor.value.slice(start, end);
   const code = sel.trim() ? sel : editor.value;
   if (!code.trim()) return;
   const name = prompt(sel.trim() ? 'Name for the selected code:' : 'No selection — save the whole program as a snippet. Name:');
@@ -3026,8 +3030,12 @@ menuBar($('menubar'), [
     { label: 'Close project', action: () => closeProject(), disabled: noProject() },
   ] },
   { label: 'Edit', items: () => [
-    { label: 'Undo', kbd: 'Ctrl+Z', action: () => { editor.ta.focus(); document.execCommand('undo'); } },
-    { label: 'Redo', kbd: 'Ctrl+Y', action: () => { editor.ta.focus(); document.execCommand('redo'); } },
+    { label: 'Undo', kbd: 'Ctrl+Z', action: () => { editor.ta.focus(); editor.undo(); } },
+    { label: 'Redo', kbd: 'Ctrl+Y', action: () => { editor.ta.focus(); editor.redo(); } },
+    '-',
+    { label: 'Fold here', kbd: 'Ctrl+Shift+[', action: () => { editor.foldHere(true); editor.ta.focus({ preventScroll: true }); }, disabled: !activePath },
+    { label: 'Fold all', action: () => editor.foldAll(true), disabled: !activePath },
+    { label: 'Unfold all', action: () => editor.foldAll(false), disabled: !editor.folded },
     '-',
     { label: 'Insert a snippet…', action: () => setView('snippets') },
     { label: 'Toggle breakpoint', kbd: 'F2', action: toggleBreakpointAtCursor, disabled: !activePath },

@@ -138,6 +138,16 @@ click jumps there. The section with the cursor is marked. The list has
 
 The comment above a label is its description.
 
+**Folding:** the arrow beside a line number folds a section into one line, with the number of its lines and its description; click
+the arrow or the number of lines to open it. **Edit → Fold all** gives an overview of the file, **Unfold all** opens everything (phone: both
+are below the list of sections). **Ctrl+Shift+[** folds the section around the cursor, **Ctrl+Shift+]** opens it.
+
+- A breakpoint or an error inside a folded section marks its line. When the debugger stops inside, it opens by itself, and so it
+  does when you type in its line.
+- Copying across a folded section copies its lines too.
+- **Ctrl+F** (your browser's search) opens everything first, as it finds only visible text.
+- Folds aren't remembered when you open another file.
+
 ## Saved states
 
 A saved state is the whole emulated PC at one moment: the program, its registers and memory, the screen, the sound

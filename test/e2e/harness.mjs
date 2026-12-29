@@ -42,10 +42,10 @@ export const launch = () => playwright.chromium.launch({ executablePath: chromiu
 /**
  * Open the app in a fresh context (own localStorage, no service worker). `errors` collects page errors.
  * Options: viewport size, noFSA (remove the File System Access API to test the upload/download fallback),
- * init (a function run in the page before the app loads, e.g. to mock an API).
+ * touch (a phone or tablet: the main pointer is a finger), init (a function run in the page before the app loads, e.g. to mock an API).
  */
-export async function openApp(browser, url, { width = 1280, height = 900, noFSA = false, init = null } = {}) {
-  const ctx = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block', acceptDownloads: true });
+export async function openApp(browser, url, { width = 1280, height = 900, noFSA = false, init = null, touch = false } = {}) {
+  const ctx = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block', acceptDownloads: true, hasTouch: touch, isMobile: touch });
   if (noFSA) await ctx.addInitScript(() => { delete window.showOpenFilePicker; delete window.showSaveFilePicker; });
   if (init) await ctx.addInitScript(init);
   const page = await ctx.newPage();
