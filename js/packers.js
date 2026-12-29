@@ -29,3 +29,18 @@ export function unpackedName(name) {
   const [, stem, ext] = /^(.*?)(\.[^.]*)?$/.exec(name);
   return stem.slice(0, 6) + (/[a-z]/.test(stem) ? '_u' : '_U') + (ext ?? '');
 }
+
+const OTHER_FORMATS = /^(NE|LE|LX|PE|W3|W4|P2|P3|BW)/; // (the program's other part: Windows, OS/2, DOS extenders)
+/** The bytes behind the program in an .exe file (DOS doesn't load them), or 0 when they belong to the program in another format. */
+export function dataBehind(bytes) {
+  if (!isExe(bytes) || bytes.length < 0x40) return 0;
+  const last = word(bytes, 2), size = word(bytes, 4) * 512 - (last ? 512 - last : 0), next = word(bytes, 0x3c) + word(bytes, 0x3e) * 0x10000;
+  if (OTHER_FORMATS.test(text(bytes, size, 2)) || (word(bytes, 0x18) >= 0x40 && OTHER_FORMATS.test(text(bytes, next, 2)))) return 0;
+  return Math.max(0, bytes.length - size);
+}
+
+/** The folder next to an .exe where the programs inside it go: SECOND.EXE -> SECOND_P, a DOS name too. */
+export function partsFolder(name) {
+  const stem = name.replace(/\.[^.]*$/, '');
+  return stem.slice(0, 6) + (/[a-z]/.test(stem) ? '_p' : '_P');
+}

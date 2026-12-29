@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready, run } from './harness.mjs';
+import { part, demo, demoExe } from '../parts_demo.mjs';
 import { EXAMPLES } from '../../js/examples.js';
 import { assemble } from '../../js/asm.js';
 import { makeZip } from '../../js/zip.js';
@@ -1560,6 +1561,60 @@ idtr:   dw idt_end - idt - 1
     await page.click('#pairbar [data-pair=unpack]');
     await page.waitForFunction(() => /Couldn’t unpack BROKEN\.COM: the program ended before it was unpacked/.test(document.getElementById('status').textContent));
     assert.equal(await app(page, (p) => p.project.files.has('BROKEN_U.COM')), false);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('programs inside an .exe: collect them while it runs, stop, collect again, one that stays packed', async () => {
+    const page = await openApp(browser, server.url);
+    const put = (name, exe) => app(page, `(p) => { p.project.write('${name}', Uint8Array.from(atob('${Buffer.from(exe).toString('base64')}'), (c) => c.charCodeAt(0))); p.explorer.render(); p.openFile('${name}'); }`);
+    const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+    const inner = part('one'), demos = demoExe(demo(inner, { wait: true }), 70000);
+    await put('DEMO.EXE', demos);
+    await page.waitForSelector('#pairbar [data-pair=collect]');
+    assert.match(await page.textContent('#pairbar'), /Behind the program in DEMO\.EXE are 68 KB of data\./);
+    assert.equal(await page.locator('#pairbar [data-pair=unpack]').count(), 0);
+    await page.click('#pairbar [data-pair=collect]');
+    // it runs and waits for a key: the bar and the status line count
+    await says(/Waiting for a key….* · 2 programs collected/);
+    assert.match(await page.textContent('#pairbar'), /Collecting from DEMO\.EXE: 2 programs so far/);
+    await page.click('#pairbar [data-pair=collect-stop]');
+    await says(/^DEMO_P: the main program and 1 program that DEMO\.EXE started$/);
+    assert.equal(await app(page, (p) => p.machine.coreRunning), false);
+    const files = () => app(page, (p) => [...p.project.files.keys()].filter((f) => f.startsWith('DEMO_P')).sort());
+    assert.deepEqual(await files(), ['DEMO_P/MAIN.EXE', 'DEMO_P/PART01.EXE']);
+    assert.deepEqual(await app(page, (p) => [...p.project.read('DEMO_P/PART01.EXE')]), [...inner]);
+    assert.equal(await app(page, (p) => p.project.read('DEMO_P/MAIN.EXE').length), demos.length - 70000); // (without the data)
+    // again, up to the end of the program: nothing is saved twice
+    await page.click('#pairbar [data-pair=collect]');
+    await says(/Waiting for a key….* · 2 programs collected/);
+    await app(page, (p) => { p.machine.key('Enter', 'Enter', true); p.machine.key('Enter', 'Enter', false); });
+    await says(/^DEMO_P: .* \(0 new\)$/);
+    assert.equal((await files()).length, 2);
+    // a plain run collects nothing
+    await page.click('#btn-pause');
+    await says(/^Waiting for a key…(?!.*collected)/);
+    await page.click('#btn-pause');
+    // the part says where it comes from
+    await app(page, (p) => p.openFile('DEMO_P/PART01.EXE'));
+    await page.waitForFunction(() => /PART01\.EXE was started by DEMO\.EXE\. It may not run on its own\.Create PART01\.ASM from it/.test(document.getElementById('pairbar').textContent));
+    // one that looks packed and can't be unpacked is saved as it is
+    await put('odd.exe', demoExe(demo(part('PKLITE')), 70000));
+    await page.click('#pairbar [data-pair=collect]');
+    await says(/^odd_p: the main program and 1 program that odd\.exe started\. Still packed, unpacking failed: part01\.exe$/);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('collecting on a phone: the count on the run screen, Stop in the bar behind the back arrow', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    await app(page, `(p) => { p.project.write('DEMO.EXE', Uint8Array.from(atob('${Buffer.from(demoExe(demo(part('one'), { wait: true }), 70000)).toString('base64')}'), (c) => c.charCodeAt(0))); p.explorer.render(); p.openFile('DEMO.EXE'); }`);
+    await page.click('#pairbar [data-pair=collect]');
+    await page.waitForFunction(() => /2 programs collected/.test(document.getElementById('run-status').textContent));
+    assert.ok(await page.locator('#run-status').isVisible());
+    await page.click('#run-back');
+    await page.click('#pairbar [data-pair=collect-stop]');
+    await page.waitForFunction(() => /^DEMO_P: the main program and 1 program/.test(document.getElementById('status').textContent));
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });
