@@ -38,7 +38,7 @@ const LOOP = `.next: lodsb
  jmp .next
 .done:`;
 
-/** `lzexe`: with LZEXE's marker in the header, or without it and with LZEXE's first instructions (as after another tool). */
+/** `lzexe`: with LZEXE's marker in the header, or without it and with LZEXE's first instructions (as after another tool), or 'none' of both. */
 function packExe(exe, lzexe = 'marker') {
   const header = word(exe, 8) * 16, image = exe.subarray(header), relocs = Array.from({ length: word(exe, 6) }, (_, i) => word(exe, word(exe, 0x18) + i * 4) + word(exe, word(exe, 0x18) + i * 4 + 2) * 16);
   const data = [...squeeze(image), ...words(relocs.length, ...relocs, word(exe, 0x0e), word(exe, 0x10), word(exe, 0x16), word(exe, 0x14))];
@@ -93,7 +93,7 @@ ${LOOP} lodsw
  retf
 end_:`);
   const body = [...data, ...stub], size = 32 + body.length, top = up + Math.ceil(body.length / 16);
-  return Uint8Array.from([...words(0x5a4d, size % 512, Math.ceil(size / 512), 0, 2, top + 64, 0xffff, top + 16, 0x200, 0, 0, data.length / 16, 0x1c, 0), ...(lzexe === 'code' ? [0, 0, 0, 0] : [0x4c, 0x5a, 0x39, 0x31]), ...body]);
+  return Uint8Array.from([...words(0x5a4d, size % 512, Math.ceil(size / 512), 0, 2, top + 64, 0xffff, top + 16, 0x200, 0, 0, data.length / 16, 0x1c, 0), ...(lzexe !== 'marker' ? [0, 0, 0, 0] : [0x4c, 0x5a, 0x39, 0x31]), ...body]);
 }
 function packCom(com) {
   const data = squeeze(com), src = (n) => `org 100h
@@ -192,6 +192,34 @@ describe('unpacking', () => {
     const image = EXE.subarray(word(EXE, 8) * 16), at = word(bytes, 8) * 16;
     assert.deepEqual(bytes.slice(at, at + image.length), image.slice());
     assert.equal(output(bytes, true), 'one two');
+  });
+  it('a second layer without a name (Second Reality): the program behind it, not the layer', () => {
+    const inner = packExe(EXE, 'none');
+    assert.equal(packerOf(inner), null);
+    assert.equal(output(inner, true), 'one two');
+    const { bytes, relocs, still } = unpack(packExe(inner));
+    assert.equal(still, null);
+    assert.equal(relocs, word(EXE, 6));
+    const image = EXE.subarray(word(EXE, 8) * 16), at = word(bytes, 8) * 16;
+    assert.deepEqual(bytes.slice(at, at + image.length), image.slice());
+    assert.equal(output(bytes, true), 'one two');
+  });
+  it('a program that jumps to another segment of its own at its start is not taken for a layer', () => {
+    const exe = asm(`segment code
+..start: jmp far other:go
+ times 60 db 0
+segment other
+go: mov ah, 2
+ mov dl, 'x'
+ int 21h
+ mov ax, 4C00h
+ int 21h
+ times 60 db 1
+segment stack stack
+ resb 256`, 'mz');
+    const { bytes } = unpack(packExe(exe));
+    for (const at of [0x14, 0x16]) assert.equal(word(bytes, at), word(exe, at));
+    assert.equal(output(bytes, true), 'x');
   });
   it('a second layer that fails: the first one is off, and it says what is left', () => {
     // starts like LZEXE's unpacker, but ends right away

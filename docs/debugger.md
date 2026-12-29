@@ -111,7 +111,7 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   HELLO_U.EXE** lets the program's own unpacker run, in a machine without screen and sound, and writes the unpacked
   program as a new file next to it. **Create … from it** there gives readable source. That source builds the unpacked file,
   not the packed one. The new file can have some bytes more at the end than the program had before it was packed. A program
-  that was packed twice is unpacked twice. Data after the program in an `.EXE` file is kept, at the end again: a program
+  that was packed twice is unpacked twice, and a protection that decrypts the program below the packer comes off too. Data after the program in an `.EXE` file is kept, at the end again: a program
   that looks for it at a fixed place in its file won't find it there. Programs
   that check their own file, or unpack parts of themselves later, may not work.
 - **Builds exactly this file:** the source and the executable match; **Open HELLO.ASM** opens it.
