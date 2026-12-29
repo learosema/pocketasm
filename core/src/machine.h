@@ -103,6 +103,8 @@ public:
   uint32_t loadedRegs[4] = {}; // INT 21h/4B01h: the loaded program's SS, SP, CS, IP
   uint32_t loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t seg, uint32_t reloc);
   void endProgram(uint32_t code, bool resident, uint32_t keep, const char *reason);
+  void dosPrint(const uint8_t *s, uint32_t len); // (for batch files: text on the screen, CLS)
+  void dosCls();
   bool atTopLevel() const { return execDepth == 0; }
 
   /* memory above 1 MB (extmem.cpp): XMS and EMS sizes in KB, applied by reset() */

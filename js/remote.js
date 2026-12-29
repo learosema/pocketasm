@@ -55,8 +55,12 @@ export class RemoteMachine {
     this.breakpoints = new RemoteBreakpoints(() => {
       if (bpQueued) return;
       bpQueued = true;
-      queueMicrotask(() => { bpQueued = false; this._post({ cmd: 'breakpoints', list: [...this.breakpoints] }); });
+      queueMicrotask(() => { bpQueued = false; this._post({ cmd: 'breakpoints', list: [...this.breakpoints], sources: this.batchBreakpoints }); });
     });
+    /** Breakpoints in programs that a batch file starts from source: { file: [offsets] }, sent along with `breakpoints`. */
+    this.batchBreakpoints = {};
+    /** The batch file that runs: { file, line, program, done, programs: [{ key, base }] } or null (see core/batch.js). */
+    this.batch = null;
     this.ready = new Promise((resolve) => { this._readyResolve = resolve; });
     this.worker.onmessage = (e) => this._message(e.data);
     this.worker.onerror = (e) => { console.error('emulator worker:', e.message); };
@@ -89,6 +93,7 @@ export class RemoteMachine {
       for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
       if (s.frame) this.frame = s.frame;
       if (s.video) this.video = s.video;
+      this.batch = s.batch;
       this.mouse = s.mouse;
       this.fpu = s.fpu;
       this.sse = s.sse;
@@ -120,12 +125,13 @@ export class RemoteMachine {
    * Load a program (resets the machine). Rejects if it doesn't fit into memory. Options: cmdline (the PSP command
    * line), stdin (text read as standard input, like `prog < file`; empty or null = the keyboard), exe (an MZ file),
    * cwd (the current directory it starts in, e.g. 'C:\\GAMES'), path (its own full DOS path, after the environment),
-   * autoexec (programs that run first and may stay resident: [{ bytes, cmdline, path, cwd }]), memory ({ xms, ems } in KB).
+   * autoexec (programs that run first and may stay resident: [{ bytes, cmdline, path, cwd }]), memory ({ xms, ems } in KB),
+   * batch (a batch file instead of a program: { path, args, sources }).
    */
-  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {} } = {}) {
+  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory });
+    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch });
     /** Where the autoexec programs ended up: [{ psp, resident }]. */
     this.autoexecInfo = res?.autoexec || [];
   }
