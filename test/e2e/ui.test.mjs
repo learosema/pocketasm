@@ -640,7 +640,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
-  it('mouse (INT 33h): a click on the screen is a left click there, a two-finger tap a right click; the DOS cursor replaces the pointer', async () => {
+  it('mouse (INT 33h): the first click on the screen only captures (#161), the next is a left click there, a two-finger tap a right click; the DOS cursor replaces the pointer', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // left presses at 1000h, their x/y at 1002h/1004h, right presses at 1006h
     await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\n  mov ax, 1\n  int 33h\nagain:\n  mov ax, 5\n  xor bx, bx\n  int 33h\n  add [1000h], bx\n'
@@ -650,7 +650,13 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.waitForFunction(() => window.__pocketasm.machine.mouse?.visible);
     const w = (a) => app(page, `(p) => { const m = p.machine.mem, b = (p.machine.loadSeg << 4) + ${a}; return m[b] | (m[b + 1] << 8); }`);
     const box = await page.locator('#screen').boundingBox();
+    // the click that captures: the program sees the pointer there, but no button
     await page.mouse.click(box.x + box.width * 0.75 + 2, box.y + box.height * 0.25 + 2);
+    await page.waitForFunction(() => document.querySelector('#screenwrap').classList.contains('captured') && window.__pocketasm.machine.mouse.x === 480);
+    const t0 = await app(page, (p) => p.machine.ticks);
+    await page.waitForFunction((t) => window.__pocketasm.machine.ticks > t + 20, t0);
+    assert.equal(await w(0x1000), 0, 'the capturing click is no click for the program');
+    await page.mouse.down(); await page.mouse.up();
     await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] > 0; });
     assert.equal(await w(0x1002), 480);
     assert.equal(await w(0x1004), 48);
