@@ -737,6 +737,110 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await phone.context().close();
   });
 
+  it('folding: arrows, one line with the description, typing, undo, copy, marks, the debugger, search, Fold all (#119)', async () => {
+    const src = ['  org 100h', 'start:', '  call print', '  call wait', '  ret', '', '; Prints an A', 'print:', '  mov ah, 2', "  mov dl, 'A'", '  int 21h', '  ret', '', 'wait:', '  nop', '  ret', ''].join('\n');
+    const page = await openApp(browser, server.url);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await setSource(page, src);
+    const field = () => app(page, (p) => p.editor.ta.value), text = () => app(page, (p) => p.editor.value);
+    const arrow = (line) => page.locator(`.gl[data-line="${line}"] .fold`), numbers = () => page.$$eval('.gl', (l) => l.map((x) => +x.textContent));
+    await page.waitForSelector('.gl[data-line="8"] .fold svg');
+    await arrow(8).click();
+    assert.equal(await field(), src.replace(/; Prints an A\n(print:)[^]*?ret/, '$1'));
+    assert.equal(await text(), src);
+    assert.deepEqual(await numbers(), [1, 2, 3, 4, 5, 6, 8, 13, 14, 15, 16, 17]);
+    assert.equal(await page.textContent('.hl.folded'), 'print:6 linesPrints an A');
+    // the lines, their numbers and the text field stay one above the other
+    const at = await page.evaluate(() => { const y = (e) => e.getBoundingClientRect().top; return [y(document.querySelector('.gl[data-line="14"]')), y([...document.querySelectorAll('.hl')].find((e) => /^wait/.test(e.textContent)))]; });
+    assert.ok(Math.abs(at[0] - at[1]) < 1);
+    // the assembler, the program and the file have the whole text
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    // typing below and above; undo goes back, the fold stays
+    await app(page, (p) => p.editor.goto(15));
+    await page.keyboard.press('End');
+    await page.keyboard.type(' ; x');
+    await page.keyboard.press('Enter');
+    assert.equal(await text(), src.replace('  nop', '  nop ; x\n  '));
+    assert.equal(await app(page, (p) => p.editor.cursorLine()), 16);
+    await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+    assert.equal(await text(), src);
+    await page.keyboard.press('Control+y');
+    assert.equal(await text(), src.replace('  nop', '  nop ; x'));
+    await page.keyboard.press('Control+Shift+Z'); await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+    assert.equal(await text(), src);
+    assert.equal(await page.locator('.hl.folded').count(), 1);
+    // copy and cut take the hidden lines along
+    const line = (n) => src.split('\n').slice(0, n).join('\n').length + (n ? 1 : 0);
+    await app(page, `(p) => p.editor.select(${line(5)}, ${line(13)})`);
+    await page.keyboard.press('Control+c');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), src.slice(line(5), line(13)));
+    await page.keyboard.press('Control+x');
+    assert.equal(await text(), src.slice(0, line(5)) + src.slice(line(13)));
+    await page.keyboard.press('Control+v');
+    assert.equal(await text(), src);
+    await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+    assert.equal(await text(), src);
+    // typing in the folded line opens it
+    await page.waitForSelector('.gl[data-line="8"] .fold svg');
+    await arrow(8).click();
+    await app(page, (p) => p.editor.select(p.editor.value.indexOf('print:') + 6));
+    await page.locator('.ed-ta').focus();
+    await page.keyboard.type('X');
+    assert.equal(await field(), src.replace('print:\n', 'print:X\n'));
+    await page.keyboard.press('Backspace');
+    assert.equal(await field(), src);
+    // a breakpoint inside marks the folded line; a click on the mark opens it
+    await app(page, (p) => p.editor.toggleBreakpoint(10));
+    await page.waitForSelector('.gl[data-line="8"] .fold svg');
+    await arrow(8).click();
+    assert.ok(await page.locator('.gl.bp[data-line="8"]').count());
+    await page.locator('.gl[data-line="8"]').click({ position: { x: 5, y: 5 } });
+    assert.equal(await field(), src);
+    assert.deepEqual(await app(page, (p) => [...p.editor.breakpoints]), [10]);
+    // the debugger opens the part it stops in; "6 lines" opens it too
+    await arrow(8).click();
+    await run(page);
+    await waitForStop(page, 10);
+    assert.ok(await page.locator('.gl.cur[data-line="10"]').isVisible());
+    await arrow(8).click();
+    const pill = await page.locator('.pill').boundingBox();
+    await page.mouse.click(pill.x + pill.width / 2, pill.y + pill.height / 2);
+    assert.equal(await field(), src);
+    // keys, the menu, and Ctrl+F, which opens everything for the browser's search
+    await app(page, (p) => p.editor.goto(15));
+    await page.keyboard.press('Control+Shift+BracketLeft');
+    assert.equal(await app(page, (p) => p.editor.cursorLine()), 14);
+    assert.deepEqual((await numbers()).slice(-2), [14, 17]);
+    await page.keyboard.press('Control+Shift+BracketRight');
+    assert.equal(await field(), src);
+    await page.click('#menubar button:has-text("Edit")');
+    await page.click('.menu-drop button:has-text("Fold all")');
+    assert.deepEqual(await numbers(), [1, 2, 6, 8, 13, 14, 17]);
+    await page.locator('.ed-ta').focus();
+    await page.keyboard.press('Control+f');
+    assert.equal(await field(), src);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+
+    const phone = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    await setSource(phone, src);
+    await phone.tap('#btn-sections');
+    await phone.tap('#btn-foldall');
+    assert.equal(await phone.locator('.hl.folded').count(), 3);
+    await phone.locator('.gl[data-line="8"] .fold').tap();
+    assert.equal(await phone.locator('.hl.folded').count(), 2);
+    // a phone's keyboard composes words: typed in a folded line, the fold opens after the word
+    const cdp = await phone.context().newCDPSession(phone);
+    await app(phone, (p) => { p.editor.ta.focus(); p.editor.select(p.editor.value.indexOf('start:') + 6); });
+    for (const w of ['x', 'xy', 'xyz']) await cdp.send('Input.imeSetComposition', { text: w, selectionStart: w.length, selectionEnd: w.length });
+    assert.equal(await phone.locator('.hl.folded').count(), 2);
+    await cdp.send('Input.insertText', { text: 'xyz' });
+    assert.equal(await phone.locator('.hl.folded').count(), 1);
+    assert.equal(await app(phone, (p) => p.editor.value), src.replace('start:', 'start:xyz'));
+    assert.deepEqual(phone.errors, []);
+    await phone.context().close();
+  });
+
   it('captures the keyboard with a click on the screen: Alt, Esc and F7 go to the program; Ctrl+Alt or a click elsewhere releases it', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
