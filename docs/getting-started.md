@@ -52,7 +52,7 @@ screen and can be copied.
 To type into a running program, click (or tap) the screen first, then type. A click on the screen while the program
 runs **captures the keyboard** (a frame shows around the screen; with a DOS mouse driver in use, the mouse pointer too): every key goes to the program, Ctrl, Alt, Esc, Tab
 and F1–F12 included, so Alt+F or Esc work in DOS programs and F7/F8/F9 don't step. **Ctrl+Alt** releases it, and so do
-a click outside the screen, switching to another window and pausing. In **full screen**, Chrome and Edge let Esc
+a click outside the screen, switching to another window and pausing. A mouse click that captures does only that: the program gets the clicks after it, so it doesn't skip an intro. In **full screen**, Chrome and Edge let Esc
 through too (hold Esc to leave full screen); other browsers keep Esc for leaving full screen. Without capture, Ctrl and
 Alt combinations stay the app's (Ctrl+Enter, Ctrl+S, the debugger keys). On phones, the on-screen keys under the
 screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and right Shift (held while you touch
@@ -82,6 +82,9 @@ The speed list (next to the run buttons) sets how many instructions run per emul
 | Turbo | 500,000 | a Pentium |
 | Max | as many as this device keeps up with in real time (the list shows it: *Max (21 M/s)*) | as fast as it gets |
 | Slow-mo | 20,000, but the whole machine runs 20× slower | watching the code execute |
+
+Many DOS games from about 1990 on expect a 386 or 486. If one shows a black screen for a long time, it's probably still
+loading: choose **486**. (The Incredible Machine 2 takes about 45 seconds to start at Normal, and under 4 at 486.)
 
 Programs that wait for the vertical retrace or the timer run at the same pace at every setting; only the work between
 the frames gets faster. When a setting asks for more than the device can do (Turbo on a phone, a demo that mixes its

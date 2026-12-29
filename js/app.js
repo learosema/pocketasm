@@ -1652,7 +1652,8 @@ function onKeyDown(e) {
 const onKeyUp = (e) => guestKey(e, false);
 document.addEventListener('keydown', onKeyDown);
 document.addEventListener('keyup', onKeyUp);
-canvas.addEventListener('pointerdown', () => { canvas.focus(); if (running) setCapture(true); });
+let captureClick = false; // this mouse click only captures: its button doesn't reach the program (it would skip an intro)
+canvas.addEventListener('pointerdown', (e) => { canvas.focus(); captureClick = running && !captured && e.pointerType === 'mouse'; if (running) setCapture(true); });
 
 /*
  * Input capture: while it's on, every key goes to the program (Ctrl, Alt, Esc, Tab, F1-F12 too); Ctrl+Alt releases it,
@@ -1827,7 +1828,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'touch') { touchDown(e); return; }
   lockPointer();
   if (!pointerLocked()) mouseAt(e);
-  setMouseButtons(e.buttons & 7);
+  if (!captureClick) setMouseButtons(e.buttons & 7);
 });
 const pointerUp = (e) => {
   if (e.pointerType === 'touch') {
