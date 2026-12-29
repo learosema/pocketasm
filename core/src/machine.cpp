@@ -218,6 +218,31 @@ bool Machine::loadExe(const uint8_t *b, uint32_t len) {
 
 /* ------------------------------------------------------------ keyboard, timer, interrupts */
 
+/** What the BIOS puts into its buffer for a key: with Ctrl, Alt or Shift held, some keys have other codes (Ctrl+C: 2E03h). */
+static uint32_t biosKey(uint32_t sc, uint32_t ascii, uint32_t shifts) {
+  const bool shift = shifts & 3, ctrl = shifts & 4, alt = shifts & 8;
+  const uint32_t plain = (sc << 8) | (ascii & 0xff);
+  if (sc >= 0x3b && sc <= 0x44) return (alt ? sc + 0x2d : ctrl ? sc + 0x23 : shift ? sc + 0x19 : sc) << 8; // F1-F10
+  if (sc == 0x57 || sc == 0x58) return (sc + (alt ? 0x34 : ctrl ? 0x32 : shift ? 0x30 : 0x2e)) << 8;       // F11, F12
+  if (sc == 0x0f && shift) return 0x0f00;
+  if (alt) {
+    if (ctrl) return plain; // (AltGr on some keyboards: the character counts)
+    if ((sc >= 0x10 && sc <= 0x19) || (sc >= 0x1e && sc <= 0x26) || (sc >= 0x2c && sc <= 0x32)) return sc << 8; // letters
+    if (sc >= 0x02 && sc <= 0x0d) return (sc + 0x76) << 8; // digits, - and =
+    return plain;
+  }
+  if (!ctrl) return plain;
+  const uint32_t up = ascii & 0xdf;
+  if (sc && up >= 'A' && up <= 'Z' && ascii < 0x80) return (sc << 8) | (up & 0x1f);
+  switch (sc) {
+    case 0x0e: return 0x0e7f; // Backspace
+    case 0x1c: return 0x1c0a; // Enter
+    case 0x47: return 0x7700; case 0x49: return 0x8400; case 0x4b: return 0x7300; // Home, Page up, left
+    case 0x4d: return 0x7400; case 0x4f: return 0x7500; case 0x51: return 0x7600; // right, End, Page down
+  }
+  return plain;
+}
+
 void Machine::key(uint32_t sc, uint32_t ascii, bool down) {
   if (sc) {
     if (scanLen < 256) { scanQ[(scanHead + scanLen) & 255] = uint8_t(down ? sc : sc | 0x80); scanLen++; }
@@ -232,7 +257,7 @@ void Machine::key(uint32_t sc, uint32_t ascii, bool down) {
   }
   if (!down) return;
   if (keyLen == 15) { std::memmove(keyBuf, keyBuf + 1, 14 * sizeof keyBuf[0]); keyLen = 14; }
-  keyBuf[keyLen++] = uint16_t((sc << 8) | (ascii & 0xff));
+  keyBuf[keyLen++] = uint16_t(biosKey(sc, ascii, keyShift));
 }
 
 uint32_t Machine::keyPop() {

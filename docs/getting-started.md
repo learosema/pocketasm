@@ -56,7 +56,11 @@ a click outside the screen, switching to another window and pausing. A mouse cli
 through too (hold Esc to leave full screen); other browsers keep Esc for leaving full screen. Without capture, Ctrl and
 Alt combinations stay the app's (Ctrl+Enter, Ctrl+S, the debugger keys). On phones, the on-screen keys under the
 screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and right Shift (held while you touch
-them, for games that use them as buttons).
+them, for games that use them as buttons). **F1…** shows F1–F12 and Tab instead, **Back** returns.
+
+**Typing on a phone:** the keyboard button at the top of the screen opens your device's keyboard, and what you type goes to
+the program. The on-screen keys hide until you close it, with the same button or your device's own way. For a combination such as Ctrl+C,
+tap **Ctrl** (it stays down until the next key; a second tap releases it), then open the keyboard and type C.
 
 **The mouse:** programs that use the mouse driver (INT 33h) get the pointer's position over the screen and its
 buttons; their mouse cursor replaces the pointer there. The pointer is also hidden while the mouse is captured. On phones, the screen works like a laptop's touchpad: move a

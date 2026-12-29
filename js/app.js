@@ -17,6 +17,7 @@ import { Display } from './display.js';
 import { decodeTable } from './descriptors.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
 import { openUrl, pickMain } from './openurl.js';
+import { FILLER, Typist, typedText } from './typing.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
@@ -70,7 +71,7 @@ function iconLabel(el, name, label, showLabel = false, size = 16) {
 }
 const setRunning = (on) => {
   running = on;
-  if (!on) setCapture(false);
+  if (!on) { setCapture(false); stopTyping(); releaseHeld(); }
   updateCaptureHint();
   updateRunButton();
   const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-pause');
@@ -1331,7 +1332,7 @@ function renderLoop() {
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
   if (machine.cpu.waiting !== waitShown || batchLine() !== batchShown) {
     waitShown = machine.cpu.waiting; batchShown = batchLine();
-    status(waitShown ? `Waiting for a key… (click the screen first)${batchShown}` : runningText());
+    status(waitShown ? `Waiting for a key…${matchMedia('(pointer: coarse)').matches ? '' : ' (click the screen first)'}${batchShown}` : runningText());
   }
   rafId = raf(renderLoop);
 }
@@ -1706,7 +1707,12 @@ const onKeyUp = (e) => guestKey(e, false);
 document.addEventListener('keydown', onKeyDown);
 document.addEventListener('keyup', onKeyUp);
 let captureClick = false; // this mouse click only captures: its button doesn't reach the program (it would skip an intro)
-canvas.addEventListener('pointerdown', (e) => { canvas.focus(); captureClick = running && !captured && e.pointerType === 'mouse'; if (running) setCapture(true); });
+canvas.addEventListener('pointerdown', (e) => {
+  if (typing()) return; // (the keyboard stays open, and what is typed goes to the program already)
+  canvas.focus();
+  captureClick = running && !captured && e.pointerType === 'mouse';
+  if (running) setCapture(true);
+});
 
 /*
  * Input capture: while it's on, every key goes to the program (Ctrl, Alt, Esc, Tab, F1-F12 too); Ctrl+Alt releases it,
@@ -1897,20 +1903,127 @@ canvas.addEventListener('contextmenu', (e) => { if (running || loaded) e.prevent
 
 
 // on-screen keys for touch devices
+let padKeys = 0; // how many were pressed (without Shift, Ctrl and Alt)
 const PAD_NAMES = { ArrowLeft: 'Left arrow', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowRight: 'Right arrow' };
 const PAD = [['arrowLeft', 'ArrowLeft', 'ArrowLeft'], ['arrowUp', 'ArrowUp', 'ArrowUp'], ['arrowDown', 'ArrowDown', 'ArrowDown'], ['arrowRight', 'ArrowRight', 'ArrowRight'],
   ['Space', 'Space', ' '], ['Enter', 'Enter', 'Enter'], ['Esc', 'Escape', 'Escape'], ['Y', 'KeyY', 'y'], ['N', 'KeyN', 'n'],
   // held like the others while touched: many games read them as buttons (INT 16h AH=02h)
   ['Shift', 'ShiftLeft', ''], ['Ctrl', 'ControlLeft', ''], ['Alt', 'AltLeft', ''], ['R Shift', 'ShiftRight', '']];
-for (const [label, code, key] of PAD) {
-  const b = document.createElement('button');
-  if (PAD_NAMES[code]) iconLabel(b, label, PAD_NAMES[code]); else b.textContent = label;
-  b.type = 'button';
-  const down = (e) => { e.preventDefault(); machine.key(code, key, true); };
-  const up = (e) => { e.preventDefault(); machine.key(code, key, false); };
-  b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
-  $('pad').append(b);
+// the second page (F1…): the same Shift, Ctrl, Alt and Esc, and the keys that a device's keyboard doesn't have
+const PAD_F = [...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`, `F${i + 1}`]),
+  ['Tab', 'Tab', 'Tab'], ['Esc', 'Escape', 'Escape'], ['Shift', 'ShiftLeft', ''], ['Ctrl', 'ControlLeft', ''], ['Alt', 'AltLeft', '']];
+const HOLD_KEYS = { ShiftLeft: 'Shift', ControlLeft: 'Ctrl', AltLeft: 'Alt', ShiftRight: 'R Shift' };
+const held = new Map(); // Shift, Ctrl, Alt from the on-screen keys: code -> 'touch' (a finger is on it) or 'tap' (down until the next key)
+const shiftHeld = () => held.has('ShiftLeft') || held.has('ShiftRight');
+function setHeld(code, how) {
+  if (how) held.set(code, how); else held.delete(code);
+  for (const b of $('pad').querySelectorAll(`[data-code=${code}]`)) b.classList.toggle('held', held.get(code) === 'tap');
+  const waiting = Object.keys(HOLD_KEYS).filter((c) => held.get(c) === 'tap').map((c) => HOLD_KEYS[c]);
+  $('run-held').textContent = waiting.length ? `${waiting.join(' + ')} + next key…` : '';
+  $('run-held').hidden = !waiting.length;
 }
+/** The next key was pressed (or the program stopped): tapped Shift, Ctrl and Alt are released. */
+function releaseHeld() {
+  for (const [code, how] of [...held]) if (how === 'tap') { machine.key(code, '', false); setHeld(code, null); }
+}
+function padButton(label, page) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = page;
+  if (label) b.textContent = label;
+  $('pad').append(b);
+  return b;
+}
+function padPage(f) {
+  const h = $('pad').offsetHeight;
+  $('pad').classList.toggle('fkeys', f);
+  $('pad').style.minHeight = f ? h + 'px' : ''; // (what is below doesn't move)
+}
+for (const [page, keys] of [['p1', PAD], ['p2', PAD_F]]) {
+  for (const [label, code, key] of keys) {
+    const b = padButton(PAD_NAMES[code] ? '' : label, page);
+    if (PAD_NAMES[code]) iconLabel(b, label, PAD_NAMES[code]);
+    b.dataset.code = code;
+    let pressed = false, since = 0, wasTapped = false, others = 0;
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (pressed) return;
+      pressed = true; since = e.timeStamp;
+      if (HOLD_KEYS[code]) {
+        wasTapped = held.get(code) === 'tap'; others = padKeys;
+        if (wasTapped) machine.key(code, '', false); // (pressed anew: a game that takes it as a button sees each tap)
+        setHeld(code, 'touch');
+        machine.key(code, '', true);
+      } else { padKeys++; machine.key(code, shiftHeld() ? key.length === 1 ? key.toUpperCase() : key : key, true); }
+    });
+    const up = (e) => {
+      e.preventDefault();
+      if (!pressed) return;
+      pressed = false;
+      // a short tap on Shift, Ctrl or Alt keeps it down until the next key; a second tap releases it
+      if (HOLD_KEYS[code] && running && e.type === 'pointerup' && !wasTapped && padKeys === others && e.timeStamp - since < TAP_MS) { setHeld(code, 'tap'); return; }
+      machine.key(code, key, false);
+      if (HOLD_KEYS[code]) setHeld(code, null); else releaseHeld();
+    };
+    for (const t of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(t, up);
+  }
+  padButton(page === 'p1' ? 'F1…' : 'Back', page).addEventListener('click', () => padPage(page === 'p1'));
+}
+
+/*
+ * Phones: the device's keyboard (#162). It opens for a text field only, so the button focuses a hidden one, and what is typed
+ * there goes to the program. While it's open, the run screen takes the height that it leaves (visualViewport), and the
+ * on-screen keys hide.
+ */
+const typingField = $('typing');
+const typist = new Typist({ send: (code, key, down) => machine.key(code, key, down), shiftHeld, onKey: releaseHeld });
+let typed = '', tallest = 0; // the field's text so far; the page's height without the keyboard
+const typing = () => document.body.classList.contains('typing');
+function resetField() { typingField.value = typed = FILLER; typingField.setSelectionRange(typed.length, typed.length); }
+function setTyping(on) {
+  if (on === typing()) return;
+  document.body.classList.toggle('typing', on);
+  $('run-keys').setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (on) { setCapture(false); resetField(); tallest = 0; $('panel-run').scrollTop = 0; } else typist.clear();
+  placeTyping();
+}
+const stopTyping = () => { typingField.blur(); setTyping(false); };
+/** Fits the run screen into the height above the keyboard: without the Step bar when it's low, without both bars sideways. */
+function placeTyping() {
+  const vv = visualViewport, panel = $('panel-run'), cls = document.body.classList;
+  if (!typing()) { cls.remove('typing-low', 'typing-side'); for (const p of ['top', 'height']) panel.style.removeProperty(p); return; }
+  // Android's back button closes the keyboard, but the field keeps the focus
+  const w = vv.width * vv.scale, h = vv.height * vv.scale;
+  if (tallest && placeTyping.width === w && placeTyping.low && h > tallest - 80) { stopTyping(); return; }
+  if (placeTyping.width !== w) { tallest = 0; placeTyping.low = false; }
+  placeTyping.width = w;
+  tallest = Math.max(tallest, h);
+  if (h < tallest - 120) placeTyping.low = true;
+  panel.style.top = vv.offsetTop + 'px'; panel.style.height = vv.height + 'px';
+  cls.toggle('typing-side', w > h * 1.5);
+  cls.remove('typing-low');
+  cls.toggle('typing-low', !cls.contains('typing-side') && SCREENWRAP.clientHeight < Math.min(SCREENWRAP.clientWidth, 720) * 0.75 - 1);
+}
+visualViewport.addEventListener('resize', placeTyping);
+visualViewport.addEventListener('scroll', placeTyping);
+$('run-keys').addEventListener('click', () => { if (typing()) stopTyping(); else if (running) { placeTyping.width = 0; typingField.focus({ preventScroll: true }); } else status('Press Continue first, then type'); });
+typingField.addEventListener('focus', () => setTyping(true));
+typingField.addEventListener('blur', () => setTyping(false));
+// (taps on the picture and the buttons keep the keyboard open)
+$('panel-run').addEventListener('mousedown', (e) => { if (typing() && !e.target.closest('select, #typing')) e.preventDefault(); });
+typingField.addEventListener('input', (e) => {
+  const now = typingField.value;
+  typist.type(typedText(typed, now));
+  typed = now;
+  if (!e.isComposing) resetField(); // (changing the text would end a composition: Android's keyboards compose each word)
+});
+typingField.addEventListener('compositionend', resetField);
+// keys without a character
+const FIELD_KEYS = new Set(['ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight', 'Escape', 'Tab', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete']);
+typingField.addEventListener('keydown', (e) => {
+  if (!FIELD_KEYS.has(e.key) || e.isComposing) return;
+  e.preventDefault(); e.stopPropagation();
+  typist.press(e.code || e.key, e.key);
+});
 
 // game controllers (Gamepad API): polled once per frame while one is connected; the mapping is the project's
 const gamepad = new GamepadInput((code, key, down) => machine.key(code, key, down));

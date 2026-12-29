@@ -615,6 +615,87 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('phone: the device\'s keyboard types into the program; tapped Ctrl holds for one key; F1… has F-keys and Tab (#162)', async () => {
+    // (headless Chromium has no on-screen keyboard: the test sets the height it would leave)
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true, init: () => {
+      let h = 0;
+      const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+      Object.defineProperty(visualViewport, 'height', { get() { return real.call(this) - h; } });
+      window.keyboardHeight = (n) => { h = n; visualViewport.dispatchEvent(new Event('resize')); };
+    } });
+    // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
+    await setSource(page, 'org 100h\n  xor di, di\nagain:\n  mov ah, 10h\n  int 16h\n  mov [1000h+di], ax\n  add di, 2\n  mov [0FFEh], di\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.waitForFunction(() => document.querySelector('#run-status').textContent === 'Waiting for a key…');
+    let n = 0;
+    const keys = async (count) => {
+      n += count;
+      await page.waitForFunction((n) => { const m = window.__pocketasm.machine.mem, b = window.__pocketasm.machine.loadSeg << 4; return (m[b + 0xffe] | (m[b + 0xfff] << 8)) === n * 2; }, n, { timeout: 5000 });
+      return page.evaluate(([n, count]) => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return Array.from({ length: count }, (_, i) => { const o = b + (n - count + i) * 2; return (m[o] | (m[o + 1] << 8)).toString(16).padStart(4, '0'); }); }, [n, count]);
+    };
+    const pad = page.locator('#pad'), box = (sel) => page.locator(sel).boundingBox();
+    const open = async (h) => { await page.tap('#run-keys'); await page.evaluate((h) => window.keyboardHeight(h), h); };
+    // F1…: the second page is as high as the first
+    const height = (await box('#pad')).height;
+    await pad.getByText('F1…').tap();
+    await pad.getByText('F10', { exact: true }).tap();
+    await pad.getByText('Tab', { exact: true }).tap();
+    assert.deepEqual(await keys(2), ['4400', '0f09']);
+    assert.ok(Math.abs((await box('#pad')).height - height) < 2, 'what is below stays there');
+    await pad.getByText('Back').tap();
+    // a tap on Ctrl holds it for the next key, a second tap releases it
+    const ctrl = pad.locator('.p1[data-code=ControlLeft]');
+    await ctrl.tap();
+    assert.equal(await page.textContent('#run-held'), 'Ctrl + next key…');
+    await ctrl.tap();
+    assert.ok(await page.locator('#run-held').isHidden());
+    await pad.getByText('Y', { exact: true }).tap();
+    assert.deepEqual(await keys(1), ['1579']);
+    // Ctrl, then the keyboard: Ctrl+C, once
+    await ctrl.tap();
+    await open(300);
+    assert.equal(await page.getAttribute('#run-keys', 'aria-pressed'), 'true');
+    assert.ok(await pad.isHidden() && await page.locator('#debugview').isHidden());
+    await page.keyboard.insertText('c');
+    await page.keyboard.insertText('c');
+    assert.deepEqual(await keys(2), ['2e03', '2e63']);
+    assert.ok(await page.locator('#run-held').isHidden());
+    await page.keyboard.insertText('Hi?');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowUp');
+    assert.deepEqual((await keys(6)).map((k) => k.toLowerCase()), ['2348', '1769', '353f', '0e08', '1c0d', '4800']);
+    // the whole picture is above the keyboard; a tap on it doesn't close the keyboard
+    let s = await box('#screen');
+    assert.ok(s.width > 350 && Math.abs(s.width / s.height - 4 / 3) < 0.02 && s.y + s.height <= 544, JSON.stringify(s));
+    await page.tap('#screen');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'typing');
+    // a lower one: the bar with Step gives way
+    await page.evaluate(() => window.keyboardHeight(480));
+    assert.ok(await page.locator('#runbar').isHidden());
+    // Android's back button closes the keyboard, the field keeps the focus
+    await page.evaluate(() => window.keyboardHeight(0));
+    await page.waitForFunction(() => !document.body.classList.contains('typing') && document.activeElement.id !== 'typing');
+    assert.ok(await pad.isVisible() && await page.locator('#runbar').isVisible());
+    // sideways: the picture has the full height, Back and the button beside it
+    await page.setViewportSize({ width: 844, height: 390 });
+    await open(200);
+    s = await box('#screen');
+    const back = await box('#run-back'), btn = await box('#run-keys');
+    assert.ok(Math.abs(s.height - 190) < 2 && Math.abs(s.width / s.height - 4 / 3) < 0.02 && s.y >= 0, JSON.stringify(s));
+    assert.ok(back.x + back.width <= s.x && btn.x >= s.x + s.width && btn.y + btn.height <= 190);
+    await page.tap('#run-keys');
+    assert.equal(await page.getAttribute('#run-keys', 'aria-pressed'), 'false', 'the button closes it');
+    // pausing closes it too
+    await open(200);
+    await app(page, (p) => document.getElementById('btn-pause').click());
+    await page.waitForFunction(() => !document.body.classList.contains('typing'));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('captures the keyboard with a click on the screen: Alt, Esc and F7 go to the program; Ctrl+Alt or a click elsewhere releases it', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
@@ -2416,9 +2497,10 @@ flags   db 0`;
       await page.waitForFunction(() => window.__pocketasm.machine.mem[0x417] & 4);
       await hold('Alt', true); await hold('R Shift', true);
       await page.waitForFunction(() => (window.__pocketasm.machine.mem[0x417] & 0x0f) === (4 | 8 | 1));
+      await page.waitForTimeout(300); // (shorter is a tap, which holds them for the next key)
       for (const l of ['Ctrl', 'Alt', 'R Shift']) await hold(l, false);
       await page.waitForFunction(() => (window.__pocketasm.machine.mem[0x417] & 0x0f) === 0);
-      assert.equal(await page.locator('#pad button', { hasText: /^Shift$/ }).count(), 1);
+      assert.equal(await page.locator('#pad .p1', { hasText: /^Shift$/ }).count(), 1);
     });
 
     it('a game controller presses keys: Y is Shift, A is Space (the default mapping)', async () => {
