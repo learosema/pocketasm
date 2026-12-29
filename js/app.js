@@ -30,7 +30,7 @@ import { Project, CONFIG_FILE, listProjects, createBrowserProject, addFolderProj
 import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
 import { makeZip, readZip, projectEntries } from './zip.js';
-import { takeWaitingUpdate } from './sw-update.js';
+import { watchUpdates } from './sw-update.js';
 import { VERSION } from './version.js';
 import { aboutVersion, REPO } from './about.js';
 
@@ -3300,9 +3300,12 @@ async function startup() {
   await showLanding();
 }
 startup().then(openShared).finally(() => { started = true; });
+/** Would a reload lose nothing? Not with a running or paused program, an open dialog or screen window, or a folder (it may ask for permission again). */
+const nothingToLose = () => started && !opening && !running && !paused() && !document.querySelector('dialog[open]') && !(screenWin && !screenWin.closed)
+  && project?.kind !== 'folder' && !project?.dirty.size;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js')
-    .then((reg) => takeWaitingUpdate(reg, navigator.serviceWorker, () => location.reload())) // (a new version: at startup, never mid-session)
+    .then((reg) => watchUpdates(reg, navigator.serviceWorker, () => location.reload(), { idle: nothingToLose })) // (a new version: never mid-session)
     .catch(() => { /* offline support is optional */ });
 }
 window.__pocketasm = {
