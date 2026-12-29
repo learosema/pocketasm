@@ -14,6 +14,7 @@ import { adaptIpf, AUTO_START, AUTO_WINDOW_MS } from './pace.js';
 import { Machine } from './machine.js';
 import { Drive, ATTR } from './dosfs.js';
 import { MEM_SIZE } from '../x86.js';
+import { collectPrograms } from '../collect.js';
 
 const m = new Machine();
 m.jitEnabled = true; // (compiled hot code: on by default, Settings can turn it off)
@@ -236,16 +237,21 @@ m.onProgram = setBreakpoints;
 /** After running: has a batch file's program made from source ended? */
 function checkPrograms() { if (m.batch && JSON.stringify(m.batch.info.programs) !== bpPrograms) setBreakpoints(); }
 
+let stopCollecting = null;
 const COMMANDS = {
-  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null }) {
+  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false }) {
     running = false;
+    COMMANDS.collectStop();
     m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
     written.clear();
+    // each program this one loads and starts itself goes to the UI: {type: 'program'}
+    if (collect) stopCollecting = collectPrograms(m, (program) => postMessage({ type: 'program', program }));
     return { autoexec: m.autoexecInfo };
   },
+  collectStop() { stopCollecting?.(); stopCollecting = null; },
   /**
    * The whole machine, for a saved state: { coreId, mem (a copy of the core's memory, transferred), dos, output, files
    * (what the program wrote since it was loaded) }. Taken between two time slices: a running program goes on.
@@ -258,6 +264,7 @@ const COMMANDS = {
   /** Restores saveState()'s machine (paused); the files it wrote are written again (and reported to the UI like a program's writes). */
   loadState({ state }) {
     running = false;
+    COMMANDS.collectStop();
     m.loadState(state);
     written.clear();
     for (const c of state.files || []) {
@@ -321,7 +328,7 @@ const COMMANDS = {
 };
 let memWin = null;
 
-const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
+const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
 
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();

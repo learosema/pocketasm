@@ -12,7 +12,7 @@ import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
-import { packerOf, unpackedName } from './packers.js';
+import { packerOf, unpackedName, dataBehind, partsFolder } from './packers.js';
 import { Display } from './display.js';
 import { decodeTable } from './descriptors.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
@@ -776,6 +776,7 @@ async function closeProject({ toLanding = true } = {}) {
     await project.flush();
     project.onChange = null;
   }
+  finishCollecting();
   project = null; activePath = null; openTabs = []; loaded = false; exeTabs = []; disasmOpen = false; disasmKey = null;
   screenOpen = false;
   if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
@@ -1242,7 +1243,8 @@ function applyBreakpoints() {
   }
 }
 
-async function start() {
+async function start({ collect = false } = {}) {
+  if (!collect) finishCollecting(); // (another run)
   clearTimeout(asmTimer); // assembling now; a pending background assemble would overwrite the status
   commitEditor();
   flushSettings();
@@ -1271,7 +1273,7 @@ async function start() {
   }
   try {
     await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path,
-      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null });
+      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, collect });
   } catch (e) { status(e.message, 'err'); return false; }
   batchSources = batch?.assembled ?? new Map();
   // resident autoexec programs made from source: where their code is (for breakpoints and source lines)
@@ -1395,7 +1397,11 @@ let runHint = ''; // why the loaded program may fail (hiddenFromDos), shown whil
 const withHint = (msg) => (runHint ? `${msg} · ${runHint}` : msg);
 /** The line of the batch file that runs, for the status line: " · START.BAT, line 3". */
 const batchLine = () => (machine.batch?.line && !machine.batch.done ? ` · ${machine.batch.file}, line ${machine.batch.line}` : '');
-const runningText = () => withHint(`Running…${batchLine()}`);
+/** The programs collected so far, for the status line: " · 5 programs collected". */
+const collectLine = () => (collecting && !collecting.ended ? ` · ${count(collecting.found, 'program')} collected` : '');
+const count = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
+const progressLine = () => batchLine() + collectLine();
+const runningText = () => withHint(`Running…${progressLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
 function stopRun() {
@@ -1430,20 +1436,20 @@ if (!$('speed').value) $('speed').value = '20000';
 
 // While running, the display follows the worker's snapshots: draw the newest one once per display frame, and ask
 // for the next (so the pictures come at the display's pace, not the worker's clock).
-let drawnVersion = -1, waitShown = false, batchShown = '';
+let drawnVersion = -1, waitShown = false, progressShown = '';
 function renderLoop() {
   if (!running) return;
   machine.requestFrame?.();
   if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); if ($('speed').value === 'max') showMaxSpeed(); }
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
-  if (machine.cpu.waiting !== waitShown || batchLine() !== batchShown) {
-    waitShown = machine.cpu.waiting; batchShown = batchLine();
-    status(waitShown ? `Waiting for a key…${matchMedia('(pointer: coarse)').matches ? '' : ' (click the screen first)'}${batchShown}` : runningText());
+  if (machine.cpu.waiting !== waitShown || progressLine() !== progressShown) {
+    waitShown = machine.cpu.waiting; progressShown = progressLine();
+    status(waitShown ? `Waiting for a key…${matchMedia('(pointer: coarse)').matches ? '' : ' (click the screen first)'}${progressShown}` : runningText());
   }
   rafId = raf(renderLoop);
 }
-function startRenderLoop() { cancelRaf(); waitShown = false; batchShown = ''; rafId = raf(renderLoop); }
+function startRenderLoop() { cancelRaf(); waitShown = false; progressShown = ''; rafId = raf(renderLoop); }
 machine.onStop = (res) => { if (running) handleStop(res); };
 
 function handleStop(res) {
@@ -1459,6 +1465,7 @@ function handleStop(res) {
     case 'error': status(withHint(cpu.error || 'CPU error'), 'err'); break;
     default: status(res);
   }
+  if (res === 'exit' || res === 'halt' || res === 'error') finishCollecting();
 }
 
 async function go() {
@@ -1621,6 +1628,7 @@ async function saveState(slot) {
 /** Puts a saved state into the machine, paused. */
 async function loadState(rec) {
   await stopRun();
+  finishCollecting();
   try { await machine.loadState({ ...rec.state, mem: await gunzip(rec.state.mem) }); } catch (e) { status(e.message, 'err'); return false; }
   loaded = true;
   loadedBytes = rec.program.bytes; loadedOrg = rec.program.org; loadedMain = rec.program.main; loadedFormat = rec.program.format || null;
@@ -2520,21 +2528,34 @@ function renderPairBar() {
   if (exe !== pairExe) { pairExe = exe; pairShowDiffs = false; pairConfirm = null; }
   if (!exe) { bar.hidden = true; bar.textContent = ''; return; }
   if (unpacking === exe) { bar.className = 'pairbar'; bar.innerHTML = `<span class="msg">Unpacking <b>${esc(baseOf(exe))}</b>…</span>`; bar.hidden = false; return; }
+  if (collecting?.exe === exe) {
+    const n = count(collecting.found, 'program');
+    bar.className = 'pairbar';
+    bar.innerHTML = collecting.ended ? `<span class="msg">Unpacking what <b>${esc(baseOf(exe))}</b> started: ${count(collecting.saved, 'program')} of ${collecting.found.toLocaleString('en')} saved…</span>`
+      : `<span class="msg">Collecting from <b>${esc(baseOf(exe))}</b>: ${n} so far</span><span class="acts"><button type="button" data-pair="collect-stop">Stop</button></span>`;
+    bar.hidden = false;
+    return;
+  }
   if (disassembling === exe) { bar.className = 'pairbar'; bar.innerHTML = `<span class="msg">Disassembling <b>${esc(baseOf(exe))}</b>…</span>`; bar.hidden = false; return; }
   const c = pairCheck(exe), name = baseOf(exe), srcName = c.src && baseOf(c.src);
   const btn = (act, label, primary = false) => `<button type="button" data-pair="${act}"${primary ? ' class="primary"' : ''}>${esc(label)}</button>`;
   let msg = '', acts = '', cls = '', extra = '';
   const packer = pane === 'disasm' ? packerOf(c.data) : null, unpacked = packer && joinPath(parentOf(exe), unpackedName(name));
-  const unpackBtn = (primary) => (packer ? btn('unpack', `Unpack to ${baseOf(unpacked)}`, primary) : '');
+  const behind = pane === 'disasm' ? dataBehind(c.data) : 0, collects = behind >= COLLECT_FROM, from = partOf(exe);
+  const unpackBtn = (primary) => (collects ? btn('collect', 'Collect programs', primary) : packer ? btn('unpack', `Unpack to ${baseOf(unpacked)}`, primary) : '');
   if (packer && pairConfirm === 'unpack') {
     msg = `There is a <b>${esc(baseOf(unpacked))}</b> already. Replace it with <b>${esc(name)}</b> unpacked?`;
     acts = btn('unpack-yes', 'Replace', true) + btn('replace-no', 'Cancel');
+  } else if (collects && c.state === 'none') {
+    msg = `Behind the program in <b>${esc(name)}</b> are ${Math.round(behind / 1024).toLocaleString('en')} KB of data. There can be more programs in it: collecting runs ${esc(name)} and saves each one that starts.`;
+    acts = unpackBtn(true) + btn('create', `Create ${newSourceName(exe)} from it`);
   } else if (packer && c.state === 'none') {
     msg = `<b>${esc(name)}</b> is packed with ${packer}: only its unpacker is readable.`;
     acts = unpackBtn(true) + btn('create', `Create ${newSourceName(exe)} from it`);
   } else if (c.state === 'none') {
     const want = newSourceName(exe);
-    msg = `No source for <b>${esc(name)}</b> next to it.`;
+    msg = from ? (from.main ? `<b>${esc(name)}</b> is the main program of <b>${esc(from.name)}</b>, without the data behind it.` : `<b>${esc(name)}</b> was started by <b>${esc(from.name)}</b>.`) + ' It may not run on its own.'
+      : `No source for <b>${esc(name)}</b> next to it.`;
     acts = btn('create', `Create ${want} from it`, true);
   } else if (c.state === 'match') {
     cls = ' ok';
@@ -2608,6 +2629,97 @@ async function unpackExe(exe) {
   if ($('codemain').dataset.pane === 'disasm' && disasmKey === exe) showDisasmPane(path); // (not when the user went elsewhere meanwhile)
   status(`${baseOf(path)}: ${baseOf(exe)} unpacked, ${out.bytes.length.toLocaleString('en')} bytes${out.extra ? `, the last ${out.extra.toLocaleString('en')} are data kept from the packed file` : ''}${out.still ? `. It’s still packed with ${out.still}: that part couldn’t be unpacked` : ''}`, out.still ? 'err' : 'ok');
 }
+
+// Collecting the programs inside an .exe (js/collect.js): it runs as always, and each program it starts comes from the
+// worker as a file. They're unpacked in another worker, one after the other, and go into a folder next to the .exe.
+const COLLECT_FROM = 64 * 1024; // bytes of data behind a program that can hold more programs
+let collecting = null; // { exe, project, folder, found, saved, added, packed: [names], ended, queue, worker }
+/** The .exe that an opened program was collected from: { name, main } or null. */
+function partOf(path) {
+  const m = /^(?:(main)|part\d+)\.(?:exe|com)$/i.exec(baseOf(path)), folder = parentOf(path);
+  if (!m || !folder) return null;
+  const from = [...project.files.keys()].find((f) => parentOf(f) === parentOf(folder) && /\.exe$/i.test(f) && partsFolder(baseOf(f)) === baseOf(folder));
+  return from ? { name: baseOf(from), main: !!m[1] } : null;
+}
+async function startCollecting(exe) {
+  finishCollecting();
+  if (collecting) { status(`Still unpacking what ${baseOf(collecting.exe)} started`); return; }
+  const p = project, folder = joinPath(parentOf(exe), partsFolder(baseOf(exe)));
+  if (p.files.has(folder)) { status(`${folder} is a file: the programs need a folder of that name`, 'err'); return; }
+  machine.enableAudio(); // (now: browsers want it in the click)
+  pendingResume = null;
+  await stopRun();
+  loaded = false;
+  if (p.mainFile() !== exe) { p.setConfig({ main: exe }); explorer.render(); renderTabs(); }
+  const c = collecting = { exe, project: p, folder, found: 0, saved: 0, added: 0, packed: [], ended: false, queue: Promise.resolve(), worker: null };
+  if (!(await start({ collect: true }))) { if (collecting === c) collecting = null; renderPairBar(); return; }
+  if (collecting !== c) return;
+  const data = p.read(exe);
+  saveCollected(c, { bytes: data.slice(0, data.length - dataBehind(data)), exe: true }, true);
+  showTab('run');
+  await go();
+}
+machine.onProgram = (program) => { if (collecting && !collecting.ended) saveCollected(collecting, program); };
+/** Unpacks a collected program and saves it: as MAIN.EXE, or as the next PART01.EXE, PART02.EXE, … unless it's there already. */
+function saveCollected(c, { bytes, exe }, main = false) {
+  c.found++;
+  renderPairBar();
+  c.queue = c.queue.then(async () => {
+    const p = c.project;
+    let still = packerOf(bytes);
+    if (still) try { ({ bytes, still } = await unpackInWorker(c, bytes)); } catch { /* (saved as it is) */ }
+    if (project !== p) return;
+    const lower = /[a-z]/.test(baseOf(c.folder)), named = (stem) => joinPath(c.folder, lower ? `${stem}.${exe ? 'exe' : 'com'}` : `${stem}.${exe ? 'EXE' : 'COM'}`.toUpperCase());
+    const same = (f) => { const d = p.read(f); return d.length === bytes.length && d.every((v, i) => v === bytes[i]); };
+    let path = [...p.files.keys()].find((f) => parentOf(f) === c.folder && same(f));
+    if (!path) {
+      const taken = new Set([...p.files.keys()].filter((f) => parentOf(f) === c.folder).map((f) => baseOf(f).replace(/\.[^.]*$/, '').toLowerCase()));
+      let stem = 'main';
+      if (!main || taken.has(stem)) for (let n = 1; taken.has(stem = `part${String(n).padStart(2, '0')}`);) n++;
+      path = named(stem);
+      p.write(path, bytes, 'ui');
+      c.added++;
+    }
+    c.saved++;
+    if (still) c.packed.push(baseOf(path));
+    renderPairBar();
+  }).catch((e) => status(`Couldn’t save a program: ${e.message}`, 'err'));
+}
+/** unpack() in the collecting's worker: { bytes, still }. */
+async function unpackInWorker(c, bytes) {
+  if (!c.worker) {
+    c.worker = new Worker(new URL('./unpack-worker.js', import.meta.url), { type: 'module' });
+    await new Promise((resolve, reject) => { c.worker.onmessage = resolve; c.worker.onerror = () => reject(new Error('the unpacker could not be loaded')); });
+  }
+  return new Promise((resolve, reject) => {
+    c.worker.onmessage = ({ data }) => (data.out ? resolve(data.out) : reject(new Error(data.error)));
+    c.worker.onerror = (e) => reject(new Error(e.message));
+    c.worker.postMessage({ bytes });
+  });
+}
+/** The Stop button: the program stops too. */
+async function stopCollecting() {
+  await stopRun();
+  render(); updateDebug(true, true);
+  finishCollecting();
+}
+/** No more programs are collected; the ones found are still unpacked and saved, then the status line sums up. */
+function finishCollecting() {
+  const c = collecting;
+  if (!c || c.ended) return;
+  c.ended = true;
+  machine.collectStop();
+  renderPairBar();
+  c.queue.then(() => {
+    c.worker?.terminate();
+    if (collecting === c) collecting = null;
+    if (project !== c.project) return;
+    explorer.render();
+    renderPairBar();
+    const others = c.found - 1, packed = c.packed.length ? `. Still packed, unpacking failed: ${c.packed.join(', ')}` : '';
+    status(`${baseOf(c.folder)}: ${others ? `the main program and ${count(others, 'program')} that ${baseOf(c.exe)} started` : `only the main program, ${baseOf(c.exe)} started no others`}${c.added < c.saved ? ` (${c.added.toLocaleString('en')} new)` : ''}${packed}`, c.packed.length ? 'err' : 'ok');
+  });
+}
 async function writeDisassembly(exe, path) {
   if (disassembling) { status(`Still disassembling ${baseOf(disassembling)}`); return; }
   const c = pairCheck(exe), p = project;
@@ -2645,6 +2757,8 @@ $('pairbar').addEventListener('click', (e) => {
     case 'create': writeDisassembly(exe, joinPath(parentOf(exe), newSourceName(exe))); return;
     case 'unpack': if (!project.files.has(joinPath(parentOf(exe), unpackedName(baseOf(exe))))) { unpackExe(exe); return; } pairConfirm = 'unpack'; break;
     case 'unpack-yes': pairConfirm = null; unpackExe(exe); return;
+    case 'collect': startCollecting(exe); return;
+    case 'collect-stop': stopCollecting(); return;
     case 'open': openFile(c.src); return;
     case 'openexe': showDisasmPane(exe); return;
     case 'build':
