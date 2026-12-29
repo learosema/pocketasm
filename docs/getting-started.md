@@ -60,6 +60,10 @@ screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and
 them, for games that use them as buttons). **F1…** shows F1–F12 and Tab instead, **Back** returns. The on-screen keys hide when you press a
 key on a connected keyboard; the button beside the speed brings them back (on tablets it's always there, to show or hide them).
 
+**Full screen on phones and tablets:** the full screen button (at the right of the tabs, or at the top of a phone's screen) shows the picture as large as
+it fits, with the on-screen keys at its left and right, or below it when you hold the device upright. The cross at the top left goes back. A
+connected keyboard hides the keys here too, and the keyboard button brings them back. Where the browser has no full screen (iPhones), the picture fills the page instead.
+
 **Typing on a phone:** the keyboard button at the top of the screen opens your device's keyboard, and what you type goes to
 the program. The on-screen keys hide until you close it, with the same button or your device's own way. For a combination such as Ctrl+C,
 tap **Ctrl** (it stays down until the next key; a second tap releases it), then open the keyboard and type C.

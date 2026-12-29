@@ -976,6 +976,81 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  for (const real of [true, false]) {
+    it(`tablet and phone: ${real ? 'full screen' : 'without the Fullscreen API, full screen fills the page'}, with the on-screen keys at the sides of the picture (#163)`, async () => {
+      const page = await openApp(browser, server.url, { width: 1180, height: 740, touch: true, init: real ? null : () => {
+        Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: () => false });
+      } });
+      await setSource(page, 'org 100h\nagain:\n  mov ah, 1\n  int 16h\n  jz again\n  mov ah, 0\n  int 16h\n  inc byte [1000h]\n  mov [1001h], ah\n  jmp again\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok);
+      const key = (n, c) => page.waitForFunction(([n, c]) => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] === n && m[b + 1] === c; }, [n, c], { timeout: 5000 });
+      const box = (sel) => page.locator(sel).boundingBox(), pad = page.locator('#pad');
+      const isFull = () => page.evaluate(() => document.fullscreenElement?.id ?? null);
+      /** All visible keys are on the page, at least 40px, beside the picture and not on top of each other. */
+      const keysFit = async (what) => {
+        const s = await box('#screen'), vp = page.viewportSize(), all = [];
+        assert.ok(Math.abs(s.width / s.height - 4 / 3) < 0.02, `${what}: 4:3, ${s.width} x ${s.height}`);
+        for (const b of await pad.locator('button:visible').all()) all.push({ ...(await b.boundingBox()), name: await b.textContent() });
+        assert.ok(all.length >= 14, `${what}: ${all.length} keys`);
+        const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+        all.forEach((b, i) => {
+          assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.width <= vp.width && b.y + b.height <= vp.height && b.width >= 40 && b.height >= 38, `${what}: ${b.name} ${JSON.stringify(b)}`);
+          assert.ok(apart(b, s), `${what}: ${b.name} is beside the picture`);
+          for (const c of all.slice(i + 1)) assert.ok(apart(b, c), `${what}: ${b.name} and ${c.name}`);
+        });
+        return { s, all };
+      };
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+      const small = await box('#screen');
+      await page.tap('#btn-large');
+      if (real) await page.waitForFunction(() => document.fullscreenElement?.id === 'large');
+      else assert.equal(await isFull(), null);
+      let { s, all } = await keysFit('tablet');
+      assert.ok(s.width > small.width, 'larger than in the tab');
+      assert.ok(all.some((b) => b.x < s.x) && all.some((b) => b.x > s.x + s.width), 'keys at both sides');
+      await pad.locator('.p1[data-code=ArrowUp]').tap();
+      await key(1, 0x48);
+      await pad.getByText('F1…').tap();
+      await keysFit('F-keys');
+      await pad.getByText('F12', { exact: true }).tap();
+      await pad.getByText('F1', { exact: true }).tap();
+      await pad.getByText('Back').tap();
+      // a connected keyboard: the keys go, the picture grows; the button brings them back
+      await page.keyboard.press('a');
+      await page.waitForFunction(() => document.body.classList.contains('nopad'));
+      assert.ok(await pad.isHidden() && (await box('#screen')).height > s.height);
+      await page.tap('#btn-keys');
+      assert.ok(await pad.isVisible());
+      // turned: it stays in full screen, the keys below the picture; and a phone sideways
+      await page.setViewportSize({ width: 820, height: 1100 });
+      await page.waitForFunction(() => document.body.classList.contains('runscreen'));
+      ({ s, all } = await keysFit('upright'));
+      assert.ok(all.every((b) => b.y >= s.y + s.height));
+      await page.setViewportSize({ width: 667, height: 375 });
+      await keysFit('small phone sideways');
+      await page.setViewportSize({ width: 1180, height: 740 });
+      await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'screen');
+      if (real) assert.equal(await isFull(), 'large');
+      assert.ok(await app(page, (p) => p.machine.coreRunning));
+      // back: everything is where it was, also when the browser itself leaves full screen
+      await page.tap('#large-close');
+      await page.waitForFunction(() => !document.fullscreenElement);
+      assert.ok(await page.locator('#large').isHidden() && await page.locator('#btn-step').isVisible() && await pad.isVisible());
+      assert.ok(Math.abs((await box('#screen')).width - small.width) < 2);
+      if (real) {
+        await page.tap('#btn-large');
+        await page.waitForFunction(() => document.fullscreenElement?.id === 'large');
+        await page.evaluate(() => document.exitFullscreen());
+        await page.waitForFunction(() => document.querySelector('#large').hidden);
+        assert.ok(await page.locator('#screenpane #screen').isVisible());
+      }
+      assert.ok(await app(page, (p) => p.machine.coreRunning));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+  }
+
   it('hides the pointer over the screen while the mouse is captured, also when the program draws its own cursor (#132)', async () => {
     const page = await openApp(browser, server.url, { width: 800, height: 900 }); // (wide: the canvas moves to the screen window)
     // the program only reads the mouse: no reset, and the driver's cursor is never shown; no Pointer Lock (it isn't always granted, and it hides the pointer itself)

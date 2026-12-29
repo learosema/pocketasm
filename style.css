@@ -290,6 +290,9 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 .screenpane #pad, .screenpane .srcpane, .screenpane #console { flex: none; }
 .screenpane .srcpane { display: block; max-height: 30vh; overflow: auto; }
 .screenpane .srcpane[hidden], .screenpane.running .srcpane { display: none; } /* (while it runs, the picture gets the space) */
+#btn-large { display: none; border: 0; background: none; }
+#codemain[data-pane=screen] > .bar #btn-large { display: inline-flex; align-items: center; margin-left: auto; min-height: 32px; }
+#codemain[data-pane=screen] > .bar #btn-sections { display: none; }
 #disasmview .dnote { position: sticky; top: -4px; z-index: 1; flex: none; display: flex; align-items: center; gap: 8px; margin: -4px 0 4px;
   padding: 6px 12px; background: var(--bg3); border-bottom: 1px solid var(--line); color: var(--dim); font: 12.5px/1.4 system-ui, sans-serif; white-space: normal; }
 #disasmview .dnote b { color: var(--fg); }
@@ -579,3 +582,42 @@ dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100
 @media (min-width: 900px) { .set-about { display: none; } }
 .about-links a { color: var(--accent); }
 .about-thanks { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bg3); }
+
+/* phones and tablets: full screen (openLarge() in app.js), real or filling the page. Sideways the keys are at the sides of the
+   picture: two blocks of three columns, as wide as the picture leaves room for (--k is a key's width), at least 44px each */
+.large { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; background: #000; color: var(--on-chrome);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.large[hidden] { display: none; }
+.large-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 8px; background: var(--chrome); }
+.large-bar button, .large-bar select { min-height: 36px; padding: 2px 10px; }
+.large-bar #runbar { flex: none; flex-wrap: nowrap; }
+.large-bar :is(#btn-step, #btn-over) { display: none; }
+.large-bar #btn-keys, .large-bar #btn-keys.icon { display: inline-flex !important; }
+#large-status { flex: 1; min-width: 0; font: 12px var(--mono); color: var(--chrome-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#large-status.ok { color: var(--chrome-ok); } #large-status.err { color: var(--chrome-err); }
+.large-main { flex: 1; min-height: 0; position: relative; container-type: size; display: flex; flex-direction: column; }
+.large-main #screenwrap { flex: 1; min-height: 0; container-type: size; align-items: center; border-radius: 0; }
+.large-main #screen { width: min(100cqw, 133.33cqh); max-width: none; }
+.large-main #screenwrap.captured #screen { outline: none; }
+.large-main #pad { flex: none; padding: 8px; }
+@media (orientation: landscape) and (pointer: coarse) {
+  .large-main > * { --k: clamp(44px, calc((100cqw - 133.33cqh) / 6 - 8px), 76px); }
+  .large-main #screenwrap { position: absolute; inset: 0; }
+  body:not(.nopad) .large-main #screenwrap { inset-inline: calc(var(--k) * 3 + 20px); }
+  body:not(.nopad) .large-main #pad { position: absolute; inset: 0; padding: 6px; gap: 4px; pointer-events: none;
+    display: grid; grid-template: 1fr repeat(5, minmax(40px, min(var(--k), 15cqh))) / repeat(3, var(--k)) 1fr repeat(3, var(--k)); }
+  .large-main #pad button { pointer-events: auto; min-width: 0; padding: 0 2px; }
+  .large-main #pad .p1:not([data-code]), .large-main #pad .p2:not([data-code]) { grid-area: 2 / 7; }
+  .large-main .p1[data-code=ArrowUp] { grid-area: 3 / 2; } .large-main .p1[data-code=ArrowLeft] { grid-area: 4 / 1; }
+  .large-main .p1[data-code=ArrowRight] { grid-area: 4 / 3; } .large-main .p1[data-code=ArrowDown] { grid-area: 5 / 2; }
+  .large-main [data-code=ShiftLeft] { grid-area: 6 / 1; } .large-main [data-code=ControlLeft] { grid-area: 6 / 2; }
+  .large-main [data-code=Escape] { grid-area: 2 / 5; }
+  .large-main .p1[data-code=KeyY] { grid-area: 3 / 5; } .large-main .p1[data-code=KeyN] { grid-area: 3 / 7; }
+  .large-main .p1[data-code=AltLeft] { grid-area: 4 / 5; } .large-main .p1[data-code=ShiftRight] { grid-area: 4 / 6 / 5 / 8; }
+  .large-main .p1[data-code=Space] { grid-area: 5 / 5 / 6 / 8; } .large-main .p1[data-code=Enter] { grid-area: 6 / 5 / 7 / 8; }
+  .large-main .p2[data-code=AltLeft] { grid-area: 6 / 3; } .large-main .p2[data-code=Tab] { grid-area: 5 / 1; }
+  .large-main [data-code=F1] { grid-area: 3 / 1; }  .large-main [data-code=F2] { grid-area: 3 / 2; }  .large-main [data-code=F3] { grid-area: 3 / 3; }
+  .large-main [data-code=F4] { grid-area: 4 / 1; }  .large-main [data-code=F5] { grid-area: 4 / 2; }  .large-main [data-code=F6] { grid-area: 4 / 3; }
+  .large-main [data-code=F7] { grid-area: 3 / 5; }  .large-main [data-code=F8] { grid-area: 3 / 6; }  .large-main [data-code=F9] { grid-area: 3 / 7; }
+  .large-main [data-code=F10] { grid-area: 4 / 5; }  .large-main [data-code=F11] { grid-area: 4 / 6; }  .large-main [data-code=F12] { grid-area: 4 / 7; }
+}
