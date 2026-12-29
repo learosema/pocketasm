@@ -640,7 +640,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
-  it('mouse (INT 33h): a click on the screen is a left click there, a two-finger tap a right click; the DOS cursor replaces the pointer', async () => {
+  it('mouse (INT 33h): the first click on the screen only captures (#161), the next is a left click there, a two-finger tap a right click; the DOS cursor replaces the pointer', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // left presses at 1000h, their x/y at 1002h/1004h, right presses at 1006h
     await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\n  mov ax, 1\n  int 33h\nagain:\n  mov ax, 5\n  xor bx, bx\n  int 33h\n  add [1000h], bx\n'
@@ -650,7 +650,13 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.waitForFunction(() => window.__pocketasm.machine.mouse?.visible);
     const w = (a) => app(page, `(p) => { const m = p.machine.mem, b = (p.machine.loadSeg << 4) + ${a}; return m[b] | (m[b + 1] << 8); }`);
     const box = await page.locator('#screen').boundingBox();
+    // the click that captures: the program sees the pointer there, but no button
     await page.mouse.click(box.x + box.width * 0.75 + 2, box.y + box.height * 0.25 + 2);
+    await page.waitForFunction(() => document.querySelector('#screenwrap').classList.contains('captured') && window.__pocketasm.machine.mouse.x === 480);
+    const t0 = await app(page, (p) => p.machine.ticks);
+    await page.waitForFunction((t) => window.__pocketasm.machine.ticks > t + 20, t0);
+    assert.equal(await w(0x1000), 0, 'the capturing click is no click for the program');
+    await page.mouse.down(); await page.mouse.up();
     await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] > 0; });
     assert.equal(await w(0x1002), 480);
     assert.equal(await w(0x1004), 48);
@@ -2234,6 +2240,41 @@ msg     db 'binary$'`);
       await page.keyboard.press('F7'); // IRET: back in the program
       await page.waitForFunction(() => window.__pocketasm.machine.cpu.s[1] === 0x1000);
       await page.waitForFunction(() => !document.querySelector('#disasmview .dnote') && document.querySelector('#disasmview .dl.cur'));
+    });
+
+    it('a batch file as the main file: its programs run in order, one from source with a breakpoint; the status line shows the line (#98)', async () => {
+      const page = await openApp(browser, server.url);
+      const wait = assemble("org 100h\n mov ah, 9\n mov dx, t\n int 21h\n mov ah, 0\n int 16h\n mov ax, 4C03h\n int 21h\nt db 'key?', 13, 10, '$'").bytes;
+      await app(page, `(p) => {
+        p.project.write('START.BAT', '@echo off\\r\\nset who=you\\r\\necho hello %who%\\r\\nsrc\\\\hi.asm\\r\\nwait\\r\\nif errorlevel 3 echo three\\r\\n');
+        p.project.write('src/hi.asm', "org 100h\\n  mov ah, 2\\n  mov dl, '!'\\n  int 21h\\n  ret\\n");
+        p.project.write('WAIT.COM', new Uint8Array(${JSON.stringify([...wait])}));
+        p.project.setConfig({ main: 'START.BAT' });
+        p.openFile('src/hi.asm'); p.editor.toggleBreakpoint(3);
+        p.openFile('START.BAT');
+      }`);
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), run(page)]);
+      // the breakpoint in the program that the batch file starts: its source opens there
+      await waitForStop(page, 3);
+      assert.equal(await app(page, (p) => p.activePath), 'src/hi.asm');
+      assert.match(await page.textContent('#sb-status'), /Paused at .* START\.BAT, line 4/);
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n');
+      // a step stays in it, then on to the next program
+      await page.keyboard.press('F8');
+      await page.waitForFunction(() => window.__pocketasm.editor.current === 4);
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 5/.test(document.querySelector('#sb-status').textContent));
+      await popup.bringToFront();
+      await popup.keyboard.press('x');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      await page.waitForFunction(() => document.querySelector('#sb-status').textContent === 'Batch file ended');
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n!key?\r\nthree\r\n');
+      // an error in a source file it names is shown before anything runs
+      await setSource(page, 'org 100h\n  nop\n  bogus\n');
+      await app(page, (p) => { p.openFile('START.BAT'); p.runFresh(); });
+      await page.waitForFunction(() => /^src\/hi\.asm, line 3: /.test(document.querySelector('#sb-status').textContent));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
     });
 
     it('runs an .EXE that is the main file (settings list programs too)', async () => {

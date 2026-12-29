@@ -78,6 +78,14 @@ export class DosFs {
     for (const k of Object.keys(this.cwd)) this.cwd[k] = '';
   }
 
+  /** The next program of a batch file starts: its own handles and DTA; the current directories stay. */
+  nextProgram(pspSeg) {
+    const { drive, cwd } = this;
+    this.cwd = {};
+    this.reset(pspSeg);
+    this.cwd = cwd; this.drive = drive;
+  }
+
   /** The program's DOS state (handles, DTA, searches, current directories) as plain data, for a saved state. */
   saveState() {
     const entries = [], index = new Map();
@@ -482,6 +490,14 @@ export class DosFs {
     for (let i = 0; i < 4; i++) wr(seg, off + 0x1a + i, (e.size >>> (8 * i)) & 0xff);
     for (let i = 0; i < 13; i++) wr(seg, off + 0x1e + i, i < e.name.length ? e.name.charCodeAt(i) : 0);
     return ok(0);
+  }
+
+  /** The files that a name with * and ? stands for, as names in their directory: ['A.TXT', …]. */
+  glob(pattern) {
+    const p = this.resolve(pattern.replace(/[^\\/:]*$/, '') || '.');
+    if (p.error || p.device || !p.drive.dirs.has(p.path)) return [];
+    const mask = fcbPattern(pattern.slice(pattern.search(/[^\\/:]*$/)).toUpperCase());
+    return p.drive.children(p.path).filter((c) => !c.dir && fcbMatch(mask, c.name)).map((c) => c.name);
   }
 
   /* ------------------------------------------------------------ file manager (UI) */

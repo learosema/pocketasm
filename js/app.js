@@ -254,6 +254,7 @@ function closeDisasmTab(key) {
 function runTabName() {
   const out = String(project?.config.output || '').trim();
   if (out) return baseOf(out.replace(/\\/g, '/'));
+  if (result?.batch) return machine.batch?.program || 'PROGRAM';
   const stem = baseOf(result?.main || 'program').replace(/\.[^.]*$/, '').toUpperCase().slice(0, 8) || 'PROGRAM';
   return stem + (result?.format === 'mz' ? '.EXE' : result?.org === 0x100 ? '.COM' : '.BIN');
 }
@@ -942,11 +943,16 @@ function mainSource() {
   const main = project?.mainFile(activePath);
   if (!main) return null;
   if (BINARY_RE.test(main)) return { main, binary: true };
+  if (BATCH_RE.test(main)) {
+    const typed = main === activePath && editor.value !== project.readText(main); // (not saved yet)
+    return { main, batch: true, bytes: typed ? new TextEncoder().encode(editor.value) : project.read(main) };
+  }
   return { main, text: main === activePath ? editor.value : project.readText(main) };
 }
 
 // A program without source: .EXE (by its MZ signature), .IMG (a boot sector at 0000:7C00), otherwise a .COM
 const BINARY_RE = /\.(com|exe|img)$/i;
+const BATCH_RE = /\.bat$/i; // (its programs run one after the other: js/core/batch.js)
 function binaryResult(path) {
   const bytes = project.read(path) || new Uint8Array(0);
   const exe = bytes.length >= 2 && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d));
@@ -966,6 +972,7 @@ function doAssemble(toast = true, refresh = true) {
   let r;
   if (!src) r = { ...EMPTY, main: null };
   else if (src.binary) r = binaryResult(src.main);
+  else if (src.batch) r = { ...EMPTY, ok: true, bytes: src.bytes, main: src.main, batch: true };
   else {
     const include = (name, from) => {
       const got = project.resolveInclude(name, from, src.main);
@@ -996,6 +1003,7 @@ function doAssemble(toast = true, refresh = true) {
   sp.onclick = n ? () => openFile(where(r.errors[0]), { line: r.errors[0].line }) : null;
   if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
   else if (r.ok && r.binary) status(`${baseOf(r.main)} · ${r.bytes.length} bytes · ${r.format === 'mz' ? '.EXE' : r.org === 0x7c00 ? 'boot sector' : '.COM'}, no source: the debugger shows the disassembly`, 'ok');
+  else if (r.batch) status(`${baseOf(r.main)}: a batch file`, 'ok');
   else if (r.ok) status(`OK · ${baseOf(r.main)} · ${r.bytes.length} bytes · org 0x${hex(r.org, 4)}`, 'ok');
   else status(`${r.errors.length} error${r.errors.length > 1 ? 's' : ''} — ${label(r.errors[0]).toLowerCase()}: ${r.errors[0].msg}`, 'err');
   if (refresh && (wide() ? $('codemain').dataset.pane === 'export' : document.querySelector('.panel.active')?.dataset.panel === 'export')) refreshExport();
@@ -1145,13 +1153,17 @@ const ipText = (ip) => (codeView().bits === 32 ? hex(ip >>> 0, 8) : hex4(ip));
  * Their code is debugged like the program's: breakpoints, the current line, step over.
  */
 let autoexecProgs = [];
+/** The source files a batch file can start, assembled when it was loaded: file -> their assembly. */
+let batchSources = new Map();
+/** Where the programs a batch file started from source are now, like autoexecProgs. */
+const batchProgs = () => (machine.batch?.programs ?? []).flatMap(({ key, base }) => (batchSources.has(key) ? [{ file: key, r: batchSources.get(key), base }] : []));
 /** The statement at CS:IP, if it's in the loaded program (or in a resident autoexec program made from source: then a copy with `file`). */
 function stmtAt(cs, ip) {
   if (!loaded || !result || machine.exited) return null;
   const lin = linOf(cs, ip);
   const s = result.stmts.find((st) => st.bytes.length && stmtLin(st) === lin);
   if (s) return s;
-  for (const a of autoexecProgs) {
+  for (const a of [...autoexecProgs, ...batchProgs()]) {
     const t = a.r.stmts.find((st) => st.bytes.length && a.base + (st.lin ?? st.addr) === lin);
     if (t) return { ...t, file: t.file || a.file };
   }
@@ -1160,6 +1172,7 @@ function stmtAt(cs, ip) {
 
 const addrBps = new Set(); // breakpoints set in the disassembly (linear addresses)
 function applyBreakpoints() {
+  machine.batchBreakpoints = {};
   machine.breakpoints.clear();
   for (const lin of addrBps) machine.breakpoints.add(lin);
   if (!result || !result.ok) return;
@@ -1170,6 +1183,10 @@ function applyBreakpoints() {
       for (const a of autoexecProgs) {
         const t = a.r.stmts.find((st) => st.line === line && st.bytes.length && (st.file || a.file) === file);
         if (t) machine.breakpoints.add(a.base + (t.lin ?? t.addr));
+      }
+      for (const [key, r] of batchSources) {
+        const t = r.stmts.find((st) => st.line === line && st.bytes.length && (st.file || key) === file);
+        if (t) (machine.batchBreakpoints[key] ??= []).push(t.lin ?? t.addr);
       }
     }
   }
@@ -1184,7 +1201,7 @@ async function start() {
   if (!r.ok) { showTab('code'); openFile(r.errors[0].file || r.main, { line: r.errors[0].line }); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   stopRun();
-  if (!r.binary) writeOutput(r);
+  if (!r.binary && !r.batch) writeOutput(r);
   const run = project.config.run || {};
   let stdin = null;
   if (run.stdin) {
@@ -1196,10 +1213,17 @@ async function start() {
   if (where.error) { status(where.error, 'err'); return false; }
   const autoexec = autoexecPrograms();
   if (autoexec.error) { status(autoexec.error, 'err'); return false; }
+  const batch = r.batch ? batchFile(r, where, String(run.args ?? '')) : null;
+  if (batch?.error) {
+    if (batch.file) { showTab('code'); openFile(batch.file, { line: batch.line }); }
+    status(batch.error, 'err');
+    return false;
+  }
   try {
     await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path,
-      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory() });
+      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null });
   } catch (e) { status(e.message, 'err'); return false; }
+  batchSources = batch?.assembled ?? new Map();
   // resident autoexec programs made from source: where their code is (for breakpoints and source lines)
   autoexecProgs = autoexec.list.flatMap((a, i) => {
     const at = machine.autoexecInfo?.[i];
@@ -1207,7 +1231,7 @@ async function start() {
   });
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
-  if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
+  if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.batch ? 0x100 : r.org, 4);
   loaded = true;
   runHint = hiddenFromDos(r);
   loadedBytes = r.bytes; loadedOrg = r.org; loadedMain = r.main; loadedFormat = r.format || null;
@@ -1227,7 +1251,7 @@ async function start() {
 function programLocation(r) {
   const out = String(project.config.output || '').trim();
   let file = r.main;
-  if (!r.binary) {
+  if (!r.binary && !r.batch) {
     if (out) file = project.findPath(out) ?? normalize(out.replace(/\\/g, '/'));
     else {
       const stem = baseOf(r.main).replace(/\.[^.]*$/, '').toUpperCase().replace(/[^A-Z0-9_$~!#%&\-{}()@'`^]/g, '').slice(0, 8) || 'PROGRAM';
@@ -1285,6 +1309,31 @@ function autoexecPrograms() {
   return { list };
 }
 
+/**
+ * A batch file as the main file: assembles the source files it and the project's other batch files name. Returns { load
+ * (for machine.load), assembled: Map of file -> assembly }, or { error, file, line } if one that it names itself has errors
+ * (those of the others only matter once they're called).
+ */
+function batchFile(r, where, args) {
+  if (!where.path) return { error: `DOS can't see “${baseOf(r.main)}” (its name or a folder isn't 8.3): rename it` };
+  const base = (w) => w.slice(Math.max(w.lastIndexOf('\\'), w.lastIndexOf(':')) + 1);
+  const words = (path) => (project.readText(path) ?? '').toUpperCase().split(/[\s,;=()<>|@"]+/).map(base);
+  const own = new Set(words(r.main)), all = new Set(own);
+  for (const f of project.allFiles()) if (BATCH_RE.test(f) && f !== r.main) for (const w of words(f)) all.add(w);
+  const sources = [], assembled = new Map();
+  for (const f of project.allFiles()) {
+    const name = baseOf(f).toUpperCase(), path = SOURCE_RE.test(f) && all.has(name) ? project.dosPathOf(f) : null;
+    if (!path) continue;
+    const a = assembleFile(f), e = a.errors[0];
+    const error = !a.ok ? `${e.file || f}, line ${e.line}: ${e.msg}`
+      : a.format !== 'mz' && a.org !== 0x100 ? `${f} must be a .COM (org 100h) or an .EXE program` : null;
+    if (error && own.has(name)) return { error, file: e?.file || f, line: e?.line ?? 1 };
+    if (!error) assembled.set(f, a);
+    sources.push({ path, key: f, bytes: error ? null : a.bytes, exe: a.format === 'mz', error });
+  }
+  return { load: { path: where.path, args, sources }, assembled };
+}
+
 /** pasm.json "memory": { "xms": KB, "ems": KB } (0 = no driver); missing ones keep the default. */
 function extMemory() {
   const m = project.config.memory, out = {};
@@ -1294,6 +1343,9 @@ function extMemory() {
 
 let runHint = ''; // why the loaded program may fail (hiddenFromDos), shown while it runs and when it ends
 const withHint = (msg) => (runHint ? `${msg} · ${runHint}` : msg);
+/** The line of the batch file that runs, for the status line: " · START.BAT, line 3". */
+const batchLine = () => (machine.batch?.line && !machine.batch.done ? ` · ${machine.batch.file}, line ${machine.batch.line}` : '');
+const runningText = () => withHint(`Running…${batchLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
 function stopRun() {
@@ -1328,20 +1380,20 @@ if (!$('speed').value) $('speed').value = '20000';
 
 // While running, the display follows the worker's snapshots: draw the newest one once per display frame, and ask
 // for the next (so the pictures come at the display's pace, not the worker's clock).
-let drawnVersion = -1, waitShown = false;
+let drawnVersion = -1, waitShown = false, batchShown = '';
 function renderLoop() {
   if (!running) return;
   machine.requestFrame?.();
   if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); if ($('speed').value === 'max') showMaxSpeed(); }
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
-  if (machine.cpu.waiting !== waitShown) {
-    waitShown = machine.cpu.waiting;
-    status(waitShown ? 'Waiting for a key… (click the screen first)' : withHint('Running…'));
+  if (machine.cpu.waiting !== waitShown || batchLine() !== batchShown) {
+    waitShown = machine.cpu.waiting; batchShown = batchLine();
+    status(waitShown ? `Waiting for a key… (click the screen first)${batchShown}` : runningText());
   }
   rafId = raf(renderLoop);
 }
-function startRenderLoop() { cancelRaf(); waitShown = false; rafId = raf(renderLoop); }
+function startRenderLoop() { cancelRaf(); waitShown = false; batchShown = ''; rafId = raf(renderLoop); }
 machine.onStop = (res) => { if (running) handleStop(res); };
 
 function handleStop(res) {
@@ -1350,7 +1402,7 @@ function handleStop(res) {
   render(); updateDebug(true, true);
   const cpu = machine.cpu;
   switch (res) {
-    case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}`); break;
+    case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}${batchLine()}`); break;
     case 'until': status('Stepped over'); break;
     case 'exit': status(withHint(machine.stopReason || 'Program ended'), 'ok'); break;
     case 'halt': status(withHint('CPU halted (HLT)'), 'ok'); break;
@@ -1364,7 +1416,7 @@ async function go() {
   if (!loaded && !(await start())) return;
   if (machine.exited || machine.cpu.error) { if (!(await start())) return; }
   setRunning(true);
-  status(withHint('Running…'));
+  status(runningText());
   canvas.focus({ preventScroll: true });
   machine.go();
   startRenderLoop();
@@ -1382,7 +1434,7 @@ $('btn-run').addEventListener('click', runFresh);
 $('btn-reset').addEventListener('click', async () => {
   pendingResume = null;
   await stopRun(); loaded = false;
-  if (await start()) { render(); updateDebug(true, true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); }
+  if (await start()) { render(); updateDebug(true, true); status(result.batch ? `Reset — ready to run ${baseOf(result.main)}` : 'Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); }
 });
 $('btn-pause').addEventListener('click', async () => {
   if (running) { await stopRun(); render(); status('Paused'); updateDebug(true, true); } else runOrContinue();
@@ -1502,7 +1554,7 @@ async function saveState(slot) {
   if (!project || !loaded || machine.exited || machine.cpu.error) return false;
   await saving;
   const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes,
-    autoexec: autoexecProgs.map(({ file, base }) => ({ file, base })) };
+    autoexec: autoexecProgs.map(({ file, base }) => ({ file, base })), batch: [...batchSources.keys()] };
   const job = (async () => {
     // the worker copies the machine between two time slices (a running program goes on); compressed here
     const state = await machine.saveState();
@@ -1521,6 +1573,7 @@ async function loadState(rec) {
   loaded = true;
   loadedBytes = rec.program.bytes; loadedOrg = rec.program.org; loadedMain = rec.program.main; loadedFormat = rec.program.format || null;
   autoexecProgs = (rec.program.autoexec || []).flatMap(({ file, base }) => { const r = project.files.has(file) && assembleFile(file); return r?.ok ? [{ file, r, base }] : []; });
+  batchSources = new Map((rec.program.batch || []).flatMap((file) => { const r = project.files.has(file) && assembleFile(file); return r?.ok ? [[file, r]] : []; }));
   knownStarts.clear();
   knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip));
   applySpeed(); applyBreakpoints();
@@ -1711,7 +1764,8 @@ function onKeyDown(e) {
 const onKeyUp = (e) => guestKey(e, false);
 document.addEventListener('keydown', onKeyDown);
 document.addEventListener('keyup', onKeyUp);
-canvas.addEventListener('pointerdown', () => { canvas.focus(); if (running) setCapture(true); });
+let captureClick = false; // this mouse click only captures: its button doesn't reach the program (it would skip an intro)
+canvas.addEventListener('pointerdown', (e) => { canvas.focus(); captureClick = running && !captured && e.pointerType === 'mouse'; if (running) setCapture(true); });
 
 /*
  * Input capture: while it's on, every key goes to the program (Ctrl, Alt, Esc, Tab, F1-F12 too); Ctrl+Alt releases it,
@@ -1887,7 +1941,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'touch') { touchDown(e); return; }
   lockPointer();
   if (!pointerLocked()) mouseAt(e);
-  setMouseButtons(e.buttons & 7);
+  if (!captureClick) setMouseButtons(e.buttons & 7);
 });
 const pointerUp = (e) => {
   if (e.pointerType === 'touch') {
@@ -1969,7 +2023,7 @@ function updateDebug(force = false, reveal = false) {
   // program paused elsewhere (the BIOS waiting for a key, …) keeps the editor: View → Disassembly shows it.
   const noSource = !stmt && loaded && !running && !machine.exited;
   if (reveal) showCpu = false; // a new stop: back to the program's code
-  if (reveal && noSource && result?.binary && !onScreen) showDisasmPane(result.main);
+  if (reveal && noSource && !onScreen && (result?.binary || (result?.batch && machine.batch?.program))) showDisasmPane();
   else if (reveal && wide() && stmt && $('codemain').dataset.pane === 'disasm' && disasmKey === RUN_TAB) showEditorPane();
   if (!running) renderDisasm();
 
@@ -2658,7 +2712,7 @@ function fillProjectSettings() {
   main.textContent = '';
   const auto = project.mainFile(null);
   main.append(option('', `Automatic${auto && !c.main ? ` (${auto})` : ''}`));
-  for (const f of files.filter((x) => SOURCE_RE.test(x) || BINARY_RE.test(x))) main.append(option(f, f));
+  for (const f of files.filter((x) => SOURCE_RE.test(x) || BINARY_RE.test(x) || BATCH_RE.test(x))) main.append(option(f, f));
   main.value = c.main && project.findPath(String(c.main)) ? project.findPath(String(c.main)) : '';
   for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === project.syntaxOf(project.mainFile(activePath) || '', syntax);
   if (document.activeElement !== $('set-args')) $('set-args').value = c.run?.args ?? '';
@@ -2942,6 +2996,8 @@ function refreshExport() {
   const r = doAssemble(false, false);
   const out = $('exportout');
   if (!r.ok) { out.value = r.errors.map((e) => `Line ${e.line}: ${e.msg}`).join('\n'); $('exportinfo').textContent = 'Fix the errors first.'; return; }
+  $('btn-dl-bin').disabled = !!r.batch;
+  if (r.batch) { out.value = ''; $('exportinfo').textContent = 'The main file is a batch file: there is no program to export.'; return; }
   const f = FORMATS.find((x) => x.id === $('fmt').value) || FORMATS[0];
   out.value = f.make(r);
   const com = r.org === 0x100, exe = r.format === 'mz';
