@@ -600,6 +600,62 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('Import: a START.BAT next to a program becomes the main file; Run works through it (#98)', async () => {
+    const page = await openApp(browser, server.url);
+    const com = assemble('org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  ret\nmsg db "demo$"\n').bytes;
+    await page.setInputFiles('#ld-file', [
+      { name: 'DEMO.COM', mimeType: 'application/octet-stream', buffer: Buffer.from(com) },
+      { name: 'START.BAT', mimeType: 'application/octet-stream', buffer: Buffer.from('@echo off\r\necho go\r\ndemo\r\n') },
+    ]);
+    await page.waitForFunction(() => window.__pocketasm.project?.config?.main === 'START.BAT' && window.__pocketasm.settled);
+    assert.match(await page.textContent('#sb-status'), /START\.BAT is the main file/);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'go\r\ndemo', null, { timeout: 5000 });
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('Sections: the list of routines and data; a click jumps there; the cursor\'s section is marked; phones: a button (#119)', async () => {
+    const src = ['  org 100h', 'start:', '  call print', '  ret', '', ...Array(60).fill('; filler'), '', '; Prints <SI>', 'print:', '  lodsb', '  ret', 'map:', ...Array(20).fill('  db 1')].join('\n') + '\n';
+    const rows = (page) => page.$$eval('#seclist li', (l) => l.map((x) => [...x.querySelectorAll('b, i, small')].map((e) => e.textContent).join('|')));
+    const marked = (page, name) => page.waitForFunction((n) => (document.querySelector('#seclist [aria-current] b')?.textContent ?? null) === n, name);
+    const inView = (page, line) => page.evaluate((n) => { const e = window.__pocketasm.editor, y = (n - 1) * e.lineHeight() - e.scroll.scrollTop; return y >= 0 && y < e.scroll.clientHeight; }, line);
+    const page = await openApp(browser, server.url);
+    await setSource(page, src);
+    await page.click('#activity [data-view=sections]');
+    assert.deepEqual(await rows(page), ['start|2', 'print|68|Prints <SI>', 'map|71|data, 21 lines']);
+    await page.click('#seclist li:nth-child(2) button');
+    assert.equal(await app(page, (p) => p.editor.cursorLine()), 68);
+    assert.ok(await inView(page, 68));
+    assert.equal(await page.evaluate(() => document.activeElement.className), 'ed-ta', 'type on there');
+    await marked(page, 'print');
+    await app(page, (p) => p.editor.goto(3));
+    await marked(page, 'start');
+    // the list follows what is typed
+    await app(page, (p) => p.editor.insert('  call extra\nextra:\n  nop\n'));
+    await page.waitForFunction(() => document.querySelectorAll('#seclist li').length === 4);
+    // another file
+    await app(page, (p) => p.openFile('pasm.json'));
+    await page.waitForFunction(() => /No routines/.test(document.querySelector('#seclist').textContent));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+
+    const phone = await openApp(browser, server.url, { width: 390, height: 844 });
+    await setSource(phone, src);
+    assert.ok(await phone.locator('#sections').isHidden());
+    await phone.click('#btn-sections');
+    assert.equal((await rows(phone)).length, 3);
+    await phone.click('#seclist li:nth-child(2) button');
+    assert.ok(await phone.locator('#sections').isHidden());
+    assert.ok(await inView(phone, 68));
+    assert.notEqual(await phone.evaluate(() => document.activeElement.className), 'ed-ta', 'the keyboard stays closed');
+    await phone.click('#btn-sections');
+    await phone.mouse.click(60, 700);
+    assert.ok(await phone.locator('#sections').isHidden(), 'a tap elsewhere closes it');
+    assert.deepEqual(phone.errors, []);
+    await phone.context().close();
+  });
+
   it('captures the keyboard with a click on the screen: Alt, Esc and F7 go to the program; Ctrl+Alt or a click elsewhere releases it', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
@@ -2246,7 +2302,7 @@ msg     db 'binary$'`);
       const page = await openApp(browser, server.url);
       const wait = assemble("org 100h\n mov ah, 9\n mov dx, t\n int 21h\n mov ah, 0\n int 16h\n mov ax, 4C03h\n int 21h\nt db 'key?', 13, 10, '$'").bytes;
       await app(page, `(p) => {
-        p.project.write('START.BAT', '@echo off\\r\\nset who=you\\r\\necho hello %who%\\r\\nsrc\\\\hi.asm\\r\\nwait\\r\\nif errorlevel 3 echo three\\r\\n');
+        p.project.write('START.BAT', '@echo off\\r\\nset who=you\\r\\necho hello %who%\\r\\nsrc\\\\hi.asm\\r\\nwait\\r\\nif errorlevel 3 echo three\\r\\nsrc\\\\hi.asm > out.txt\\r\\npause\\r\\ntype out.txt\\r\\n');
         p.project.write('src/hi.asm', "org 100h\\n  mov ah, 2\\n  mov dl, '!'\\n  int 21h\\n  ret\\n");
         p.project.write('WAIT.COM', new Uint8Array(${JSON.stringify([...wait])}));
         p.project.setConfig({ main: 'START.BAT' });
@@ -2266,9 +2322,15 @@ msg     db 'binary$'`);
       await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 5/.test(document.querySelector('#sb-status').textContent));
       await popup.bringToFront();
       await popup.keyboard.press('x');
+      // the program from source again, with its output in a file; then PAUSE
+      await waitForStop(page, 3);
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 8/.test(document.querySelector('#sb-status').textContent));
+      await popup.bringToFront();
+      await popup.keyboard.press('x');
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       await page.waitForFunction(() => document.querySelector('#sb-status').textContent === 'Batch file ended');
-      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n!key?\r\nthree\r\n');
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n!key?\r\nthree\r\nPress any key to continue . . .\r\n!');
       // an error in a source file it names is shown before anything runs
       await setSource(page, 'org 100h\n  nop\n  bogus\n');
       await app(page, (p) => { p.openFile('START.BAT'); p.runFresh(); });

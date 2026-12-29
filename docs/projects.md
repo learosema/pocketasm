@@ -14,7 +14,8 @@ instead of reopening it). The
 - **Open folder…** opens a folder of your device as a project (Chromium-based browsers: Chrome, Edge, the installed
   app). Changes are written back to the folder, so you can keep the project in git or edit it with other tools.
   Folders starting with `.` (like `.git`) and `node_modules` are left out.
-- **Import…** creates a project from a `.zip` file or from single files; a `.COM`, `.EXE` or `.IMG` becomes its main file.
+- **Import…** creates a project from a `.zip` file or from single files; a `.COM`, `.EXE` or `.IMG`
+  becomes its main file.
   If one folder holds everything in the `.zip`, that folder is the project. Files that macOS adds (`__MACOSX`,
   `.DS_Store`) are left out.
   On a phone, a downloaded `.zip` (for example a demo from scene.org) opens this way, or with *Share* → PocketASM from
@@ -29,7 +30,8 @@ instead of reopening it). The
   repository listings per hour.
 
 When a new project has a program in it (`.EXE`, else `.COM`, else `.IMG`), that's its [main file](#the-main-file):
-**Run** starts it. More ways in:
+**Run** starts it. If a `RUNME.BAT` or `START.BAT` comes with an `.EXE` or `.COM` (not in a deeper folder), that
+[batch file](#batch-files) is the main file. More ways in:
 
 - **Drag and drop** files or a `.zip` onto the window: on the list they become a new project, on an open project
   they're added to it.
@@ -77,13 +79,15 @@ included; the programs in `autoexec` ([pasm.json](#pasmjson)) run before it.
   folder or the folders in `path`, with their command lines. `lh` and `loadhigh` start a program normally.
 - **Source files:** a line can name one, such as `drivers\tsr.asm /x`. It's assembled before the batch file starts, and its
   code works in the debugger: breakpoints, steps, the current line. Its name must be in the file as it is, not in a variable.
-- **Output:** `echo`, `echo off`, `@`, `rem`, `cls`, `type`, `prompt`; `>` and `>>` for the output of these commands.
+- **Output:** `echo`, `echo off`, `@`, `rem`, `cls`, `type`, `prompt`.
 - **Variables:** `set`, `path`, `%NAME%`, `%0` to `%9`, `shift`. Programs get them in their environment (up to 380 bytes).
 - **Flow:** `if` with `errorlevel`, `exist`, `==` and `not`; `goto`, `for`, `call`, `exit`.
-- **Folders:** `cd`, and drive letters such as `d:`.
+- **Keys:** `pause`, and `choice` with `/c`, `/n`, `/s` and `/t`; `if errorlevel` tells which key it was.
+- **Files:** `copy` (with `*`, `?` and `a+b`), `del`, `ren`, `md`, `rd`, `cd`, and drive letters such as `d:`. `del *.*` asks first.
+- **Redirection:** `>` and `>>` send the output of a command or program to a file or to `nul`; `<` lets it read a file (up to
+  64 KB) instead of the keyboard. What a program writes through the BIOS or straight to video memory stays on the screen.
 
-Not there yet: `pause`, `choice`, the file commands (`copy`, `del`, `ren`, `md`, `rd`), and `<`, `>` and `>>` for programs
-(their output goes to the screen). Pipes (`|`) and breakpoints on the lines of a batch file aren't planned.
+Pipes (`|`), `copy con` and breakpoints on the lines of a batch file aren't supported.
 
 ## Include files
 

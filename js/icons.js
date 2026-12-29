@@ -14,6 +14,7 @@ const PATHS = {
   settings: `<path ${S} d="M6.33 3.29L6.47 1.17H9.53L9.67 3.29A5 5 0 0 1 11.25 4.2L13.15 3.26L14.68 5.91L12.92 7.09A5 5 0 0 1 12.92 8.91L14.68 10.09L13.15 12.74L11.25 11.8A5 5 0 0 1 9.67 12.71L9.53 14.83H6.47L6.33 12.71A5 5 0 0 1 4.75 11.8L2.85 12.74L1.32 10.09L3.08 8.91A5 5 0 0 1 3.08 7.09L1.32 5.91L2.85 3.26L4.75 4.2A5 5 0 0 1 6.33 3.29z"/><circle ${S} cx="8" cy="8" r="2"/>`,
   help: `<circle ${S} cx="8" cy="8" r="6.5"/><path ${S} d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.8c-.6.3-.8.7-.8 1.3v.4M8 11.6v.1"/>`,
   close: `<path ${S} d="M4 4l8 8M12 4l-8 8"/>`,
+  sections: `<path ${S} d="M2.5 3.5h7M5.5 8h8M5.5 12.5h6M2.5 8h.1M2.5 12.5h.1"/>`,
   chevronDown: `<path ${S} d="M4 6l4 4 4-4"/>`,
   chevronRight: `<path ${S} d="M6 4l4 4-4 4"/>`,
   more: '<circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/>',

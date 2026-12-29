@@ -159,6 +159,14 @@ export class Editor {
     this.reveal(line);
   }
 
+  /** Puts the cursor on a line near the top of the view; without `focus`, a phone's keyboard stays closed. */
+  jump(line, { focus = true, above = 0 } = {}) {
+    const pos = this.lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0);
+    if (focus) this.ta.focus({ preventScroll: true });
+    this.ta.setSelectionRange(pos, pos);
+    this.scroll.scrollTo(0, Math.max(0, line - 2 - above) * this.lineHeight());
+  }
+
   lineHeight() {
     if (!this.lineH) this.lineH = parseFloat(getComputedStyle(this.ta).lineHeight) || 20;
     return this.lineH;

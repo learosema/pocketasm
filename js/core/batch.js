@@ -7,15 +7,23 @@
 //
 // The state is plain data (save(), restore()), so a saved state can continue in the middle of a batch file.
 
+import { isDosName } from './dosfs.js';
+
 const MAX_LINES = 1000;   // lines per next()
 const MAX_CALLS = 32;     // nested call
 const ENV_BYTES = 380;    // of a program's 512-byte environment block (the rest: the program's path)
-const LATER = new Set(['pause', 'choice', 'copy', 'del', 'erase', 'ren', 'rename', 'md', 'mkdir', 'rd', 'rmdir']);
 const COMMANDS = new Set(['echo', 'rem', 'cls', 'type', 'set', 'path', 'prompt', 'if', 'goto', 'for', 'call', 'shift', 'cd', 'chdir', 'exit',
-  'lh', 'loadhigh', ...LATER]);
+  'lh', 'loadhigh', 'pause', 'choice', 'copy', 'del', 'erase', 'ren', 'rename', 'md', 'mkdir', 'rd', 'rmdir']);
+const OWN_REDIRECT = new Set(['rem', 'if', 'for', 'call']); // > and < belong to the command inside (REM: to nothing)
 const SOURCE = /\.(asm|s|nasm|fasm)$/i;
 const text = (bytes) => { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return s; };
 const wild = (s) => /[*?]/.test(s);
+const hexBytes = (s) => Uint8Array.from(s.match(/../g), (x) => parseInt(x, 16));
+
+// PAUSE and CHOICE wait in small programs, so the machine's time goes on and a key arrives as for any program. Their
+// source is in test/batch.test.mjs, which checks these bytes.
+const PAUSE = hexBytes('b8080ccd2108c07504b408cd21b20db402cd21b20ab402cd21c3');
+const CHOICE = hexBytes('8b36830130e4cd1a89d583feff7418b40bcd2108c0751030e4cd1a29ea39f272e98a1e8501eb3fb408cd2108c0750cb408cd21b207b402cd21ebcf3c1a7422803e860100740a3c6172063c7a77022c2031db3a1e870174db3a878801740843ebf1b8ff4ccd2130ff8a978801b402cd21b20db402cd21b20ab402cd218d4701b44ccd21'); // then: dw ticks (FFFFh: no limit), db default, any case, count, keys
 
 export class Batch {
   /**
@@ -24,7 +32,8 @@ export class Batch {
    */
   constructor(m, { path, args = '', sources = [] }) {
     this.m = m;
-    this.s = { frames: [], echo: true, env: [], level: 0, programs: [], program: null, reason: '', sources };
+    this.s = { frames: [], echo: true, env: [], level: 0, programs: [], program: null, reason: '', sources, stdin: null };
+    this.out = null; // where the current command's output goes: null (the screen) or an open file or device
     // the variables the machine starts with (the shell's environment)
     const psp = m.x.pa_get_psp() << 4;
     let a = (m.mem[psp + 0x2c] | (m.mem[psp + 0x2d] << 8)) << 4;
@@ -36,7 +45,7 @@ export class Batch {
   }
 
   save() { return structuredClone(this.s); }
-  static restore(m, s) { const b = Object.create(Batch.prototype); b.m = m; b.s = structuredClone(s); return b; }
+  static restore(m, s) { const b = Object.create(Batch.prototype); b.m = m; b.s = structuredClone(s); b.out = null; return b; }
 
   get running() { return !!this.s.program; }
   get done() { return !this.s.program && !this.s.frames.length; }
@@ -85,42 +94,69 @@ export class Batch {
     const quiet = line.startsWith('@');
     if (quiet) line = line.replace(/^[@\s]+/, '');
     if (!line.trim()) return false;
-    if (show && this.s.echo && !quiet) this.print(`\r\n${this.prompt()}${line}\r\n`);
-    const { cmd, out } = this.redirect(line);
-    if (cmd === null) return false;
-    const m = /^([a-z]+)(?![a-z0-9_\-$~!#&@])(.*)$/is.exec(cmd), name = m?.[1].toLowerCase();
+    if (show && this.s.echo && !quiet) this.error(`\r\n${this.prompt()}${line}\r\n`);
+    const m = /^([a-z]+)(?![a-z0-9_\-$~!#&@])(.*)$/is.exec(line), name = m?.[1].toLowerCase();
     // (ECHO.COM is a program, ECHO. a command; so is CD..)
-    if (m && COMMANDS.has(name) && !/^\.(com|exe|bat)\b/i.test(m[2])) {
-      if (!out) return !!this[`do_${LATER.has(name) ? 'later' : name}`](m[2], name);
-      // a command's output into a file
-      const print = this.print;
-      let s = '';
-      this.print = (t) => { s += t; };
-      try { return !!this[`do_${LATER.has(name) ? 'later' : name}`](m[2], name); } finally { this.print = print; this.write(out, s); }
-    }
-    if (/^[a-z]:\s*$/i.test(cmd)) { this.drive(cmd[0].toUpperCase()); return false; }
-    return this.program(cmd);
+    const own = m && COMMANDS.has(name) && !/^\.(com|exe|bat)\b/i.test(m[2]);
+    if (own && OWN_REDIRECT.has(name)) return !!this[`do_${name}`](m[2]);
+    return this.redirected(line, (cmd) => {
+      if (own) return this[`do_${name}`](cmd.slice(name.length), name);
+      if (/^[a-z]:\s*$/i.test(cmd)) return this.drive(cmd[0].toUpperCase());
+      return this.program(cmd);
+    });
   }
 
-  /** Takes > file, >> file and < file off a command: { cmd, out: { name, append } }; cmd null: not possible. */
-  redirect(line) {
-    if (/^rem(\s|$)/i.test(line)) return { cmd: line };
-    let out = null;
-    const cmd = line.replace(/(>>?|<)\s*([^\s<>|]*)/g, (all, op, name) => { if (op !== '<') out = { name, append: op === '>>' }; return ''; });
-    if (cmd.includes('|')) { this.print('Pipes ( | ) are not supported\r\n'); return { cmd: null }; }
-    return { cmd, out };
+  /** Runs f(the command without > file, >> file and < file) with its output and input there. */
+  redirected(line, f) {
+    let out = null, from = null;
+    const cmd = line.replace(/(>>?|<)\s*([^\s<>|]*)/g, (all, op, name) => { if (op === '<') from = name; else out = { name, append: op === '>>' }; return ''; });
+    if (cmd.includes('|')) { this.error('Pipes ( | ) are not supported\r\n'); return false; }
+    if (from !== null && !this.input(from)) return false;
+    if (out) {
+      this.out = this.openOut(out);
+      if (!this.out) { this.error('File creation error\r\n'); this.inputBack(); return false; }
+    }
+    const started = !!f(cmd);
+    // (a program that started goes on writing there: see start())
+    this.out = null;
+    if (!started) this.inputBack();
+    return started;
   }
-  write({ name, append }, s) {
-    const p = this.m.dos.resolve(name || '?');
-    if (p.device) { if (p.device !== 'NUL') this.print(s); return; }
-    const old = append && !p.error ? this.m.dos.readFile(p.letter, p.path) : null;
-    const data = Uint8Array.from((old ? text(old) : '') + s, (c) => c.charCodeAt(0));
-    if (p.error || !this.m.dos.writeFile(p.letter, p.path, data)) this.print('File creation error\r\n');
+  openOut({ name, append }) {
+    const dos = this.m.dos, p = dos.resolve(name || '?');
+    if (p.device) return { dev: p.device, refs: 1 };
+    if (p.error || (!append || !p.drive.files.has(p.path)) && !dos.writeFile(p.letter, p.path, new Uint8Array(0))) return null;
+    const e = dos.openFile(p.letter, p.drive, p.path, 2);
+    e.pos = p.drive.files.get(p.path).size;
+    return e;
+  }
+  /** < file: standard input comes from there; what it was before returns after the command (inputBack). */
+  input(name) {
+    const m = this.m, p = m.dos.resolve(name || '?');
+    const data = p.device ? (p.device === 'CON' ? null : new Uint8Array(0)) : p.error ? undefined : m.dos.readFile(p.letter, p.path) ?? undefined;
+    if (data === undefined) { this.error('File not found\r\n'); return false; }
+    if (data?.length > 65536) { this.error('Input file too large (at most 64 KB)\r\n'); return false; }
+    const len = m.x.pa_stdin_len();
+    this.s.stdin = { data: len < 0 ? null : new Uint8Array(m.x.memory.buffer, m.x.pa_stdin_buf(), len).slice(), pos: m.x.pa_stdin_pos() };
+    m.setStdin(data);
+    return true;
+  }
+  inputBack() {
+    const old = this.s.stdin;
+    if (!old) return;
+    this.m.setStdin(old.data); this.m.x.pa_stdin_seek(old.pos);
+    this.s.stdin = null;
   }
 
   /* ------------------------------------------------------------ output and variables */
 
+  /** A command's output: the screen, or where > sends it. */
   print(s) {
+    if (!this.out || this.out.dev === 'CON') this.error(s);
+    else if (!this.out.dev) this.m.dos.append(this.out, Uint8Array.from(s, (c) => c.charCodeAt(0)));
+  }
+  /** Messages that > doesn't redirect, and all text for the screen. */
+  error(s) {
     const m = this.m, buf = new Uint8Array(m.x.memory.buffer, m.x.pa_load_buf(), 0xa0000);
     for (let i = 0; i < s.length; i += 16384) {
       const part = s.slice(i, i + 16384);
@@ -165,7 +201,7 @@ export class Batch {
   program(cmd, call = false) {
     const [, name, rest] = /^([^\s,;=/]*)(.*)$/s.exec(cmd);
     const f = name && this.find(name);
-    if (!f) { this.print('Bad command or file name\r\n'); return false; }
+    if (!f) { this.error('Bad command or file name\r\n'); return false; }
     if (/\.bat$/i.test(f.path)) {
       if (!call) this.s.frames.pop(); // (without CALL, DOS doesn't come back)
       if (this.s.frames.length >= MAX_CALLS) return this.stop('Too many batch files call each other');
@@ -179,14 +215,20 @@ export class Batch {
       if (!src || src.error) return this.stop(src?.error ?? `${path}: not assembled (its name comes from a variable?)`);
       data = src.bytes;
     }
+    return this.start(data, { name: f.path.slice(f.path.lastIndexOf('\\') + 1), rest, src,
+      path: src ? path.replace(SOURCE, src.exe ? '.EXE' : '.COM') : path });
+  }
+  /** Loads a program; helper: one of ours (PAUSE, CHOICE); then: a command to go on with after a yes. */
+  start(data, { name, path, rest = '', src = null, helper = false, then = null }) {
     const m = this.m, e = m._exec(data);
-    if (e) { this.print(e === 8 ? 'Program too big to fit in memory\r\n' : `Error in EXE file\r\n`); return false; }
+    if (e) { this.error(e === 8 ? 'Program too big to fit in memory\r\n' : 'Error in EXE file\r\n'); return false; }
     const psp = m.x.pa_get_psp();
     this.environment(psp);
-    m.setProgramPath(src ? path.replace(SOURCE, src.exe ? '.EXE' : '.COM') : path, psp);
+    m.setProgramPath(path, psp);
     m.setCommandLine(rest, psp);
     m.dos.nextProgram(psp);
-    this.s.program = { name: f.path.slice(f.path.lastIndexOf('\\') + 1), psp };
+    if (this.out && this.out.dev !== 'CON') { m.dos.handles[1] = this.out; m.x.pa_stdout_redirect(1); }
+    this.s.program = { name, psp, helper, then };
     this.s.programs.push({ psp, key: src?.key ?? null, base: (psp + (src?.exe ? 0x10 : 0)) << 4 });
     m.onProgram?.(); // (before its first instruction)
     return true;
@@ -201,20 +243,23 @@ export class Batch {
   }
   /** The program ended with an exit code; resident: it stays in memory. */
   ended(code, resident) {
-    this.s.level = code;
-    if (!resident) this.s.programs = this.s.programs.filter((p) => p.psp !== this.s.program.psp);
+    const { psp, helper, then } = this.s.program;
+    if (!helper || helper === 'choice') this.s.level = code;
+    if (!resident) this.s.programs = this.s.programs.filter((p) => p.psp !== psp);
     this.s.program = null;
+    this.m.x.pa_stdout_redirect(0);
+    this.inputBack();
+    if (then && code === 1) this.delete(then);
   }
   /** The batch file can't go on: it ends, and `reason` says why. */
   stop(reason) {
-    this.print(reason + '\r\n');
+    this.error(reason + '\r\n');
     this.s.reason = reason; this.s.frames = [];
     return false;
   }
 
   /* ------------------------------------------------------------ commands: (the text after the name) */
 
-  do_later(_, name) { this.print(`${name.toUpperCase()} is not supported yet\r\n`); }
   do_rem() {}
   do_exit() { this.s.frames = []; }
   do_cls() { this.m.x.pa_cls(); }
@@ -246,7 +291,7 @@ export class Batch {
   do_call(a) {
     a = a.trimStart();
     const m = /^([a-z]+)\b/i.exec(a);
-    return m && COMMANDS.has(m[1].toLowerCase()) ? this.command(a) : this.program(a, true);
+    return m && COMMANDS.has(m[1].toLowerCase()) ? this.command(a) : this.redirected(a, (cmd) => this.program(cmd, true));
   }
   do_cd(a) {
     const dos = this.m.dos, dir = a.trim();
@@ -291,4 +336,156 @@ export class Batch {
     const items = r[2].split(/[\s,;=]+/).filter(Boolean).flatMap((x) => (wild(x) ? this.m.dos.glob(x).map((n) => x.replace(/[^\\/:]*$/, '') + n) : [x]));
     this.s.frames.at(-1).queue.unshift(...items.map((x) => r[3].split('%' + r[1]).join(x)));
   }
+
+  /* ------------------------------------------------------------ waiting for a key */
+
+  do_pause() {
+    this.print('Press any key to continue . . .');
+    const started = this.start(PAUSE, { name: 'PAUSE', path: 'C:\\COMMAND.COM', helper: 'pause' });
+    return started;
+  }
+  /** CHOICE [/C[:]keys] [/N] [/S] [/T[:]key,seconds] [text] */
+  do_choice(a) {
+    let keys = 'YN', list = true, any = true, limit = null, said = '';
+    const r = /^\s*((?:\/\S*\s*)*)(.*?)\s*$/s.exec(a);
+    for (const sw of [...r[1].matchAll(/\/([^\s/]*)/g)].map((x) => x[1])) {
+      const v = sw.slice(1).replace(/^:/, '');
+      switch (sw[0]?.toLowerCase()) {
+        case 'c': keys = v; break;
+        case 'n': list = false; break;
+        case 's': any = false; break;
+        case 't': limit = /^(.),(\d{1,2})$/.exec(v); if (!limit) said = 'Invalid time-out'; break;
+        default: said = `Invalid switch - /${sw}`;
+      }
+    }
+    if (any) keys = keys.toUpperCase();
+    const def = limit ? keys.indexOf(any ? limit[1].toUpperCase() : limit[1]) : 0;
+    if (!keys) said = 'No choices';
+    if (def < 0) said = 'The time-out key is not one of the choices';
+    if (said) { this.error(`CHOICE: ${said}\r\n`); this.s.level = 255; return false; }
+    const text = r[2].replace(/^"(.*)"$/s, '$1');
+    this.print(text + (list ? `${text ? ' ' : ''}[${[...keys].join(',')}]?` : ''));
+    return this.ask(keys, { any, def, ticks: limit ? Math.round(+limit[2] * 18.2065) : 0xffff, helper: 'choice' });
+  }
+  ask(keys, { any = true, def = 0, ticks = 0xffff, helper, then = null }) {
+    const data = Uint8Array.of(...CHOICE, ticks & 255, ticks >> 8, def, any ? 1 : 0, keys.length, ...[...keys].map((c) => c.charCodeAt(0)));
+    return this.start(data, { name: 'CHOICE', path: 'C:\\DOS\\CHOICE.COM', helper, then });
+  }
+
+  /* ------------------------------------------------------------ files */
+
+  /** The names in a command's text, without its /switches. */
+  names(a) { return a.replace(/\/[a-z-]+/gi, ' ').split(/[\s,;=]+/).filter(Boolean); }
+  /** A folder's path for names in it ("GAMES\\"), or null. */
+  folder(name) {
+    const p = this.m.dos.resolve(name);
+    return p.error || p.device || !p.drive.dirs.has(p.path) ? null : { ...p, at: p.path ? p.path + '\\' : '' };
+  }
+  /** All files of a folder, as a pattern ("C:" is the drive's current folder). */
+  static allIn(dir) { return dir + (/[:\\/]$/.test(dir) ? '' : '\\') + '*.*'; }
+  /** The name that a pattern such as *.BAK makes of `name`. */
+  static rename(pattern, name) {
+    const part = (p, n) => { let out = ''; for (let i = 0; i < p.length; i++) { if (p[i] === '*') return out + n.slice(i); out += p[i] === '?' ? n[i] ?? '' : p[i]; } return out; };
+    const [pn, pe] = pattern.toUpperCase().split('.'), [n, e = ''] = name.split('.');
+    const ext = part(pe ?? '', e);
+    return part(pn, n) + (ext ? '.' + ext : '');
+  }
+
+  /** COPY a [b], COPY a+b c, with * and ?, /B, /A; other switches make no difference */
+  do_copy(a) {
+    const dos = this.m.dos, binary = /\/b\b/i.test(a), ascii = /\/a\b/i.test(a);
+    const [first, ...rest] = this.names(a.replace(/\s*\+\s*/g, '+'));
+    if (!first) { this.print('Required parameter missing\r\n'); return; }
+    if (rest.length > 1) { this.print('Too many parameters\r\n'); return; }
+    const done = (n) => this.print(`${String(n).padStart(9)} file(s) copied\r\n`);
+    const groups = first.split('+').filter(Boolean), joined = groups.length > 1;
+    if (groups.some((g) => dos.resolve(g).device === 'CON')) { this.print('COPY CON is not supported\r\n'); return; }
+    const files = groups.flatMap((g) => {
+      const dir = this.folder(g);
+      return dir ? dos.globFiles(Batch.allIn(g)) : dos.resolve(g).device ? [{ name: g.toUpperCase(), device: true }] : dos.globFiles(g);
+    });
+    if (!files.length) { this.print(`File not found - ${groups[0].toUpperCase()}\r\n`); done(0); return; }
+    const read = (f) => (f.device ? new Uint8Array(0) : dos.readFile(f.letter, f.path));
+    const target = rest[0] ?? (joined ? groups[0] : '.'), dir = this.folder(target), t = dos.resolve(target);
+    const base = target.slice(target.search(/[^\\/:]*$/)), into = dir ?? this.folder(target.slice(0, target.length - base.length) || '.');
+    const put = (name, data, mtime) => {
+      if (t.device) return true;
+      const path = into && into.at + name, old = path && into.drive.files.get(path);
+      if (!into || !isDosName(name) || into.drive.dirs.has(path) || (old && old.attr & 1)) { this.print(old ? 'Access denied\r\n' : 'File creation error\r\n'); return false; }
+      into.drive.put(path, data, undefined, mtime); dos.changed(into.letter, path);
+      return true;
+    };
+    if (joined || (files.length > 1 && !dir && !wild(base) && !t.device)) {
+      // several files into one: text files up to their ^Z, and one at the end (unless /B)
+      const parts = files.map(read).map((d) => { const z = binary ? -1 : d.indexOf(26); return z < 0 ? d : d.subarray(0, z); });
+      const data = new Uint8Array(parts.reduce((n, d) => n + d.length, binary ? 0 : 1));
+      let at = 0;
+      for (const d of parts) { data.set(d, at); at += d.length; }
+      if (!binary) data[at] = 26;
+      done(put(dir ? files[0].name : base.toUpperCase(), data) ? 1 : 0);
+      return;
+    }
+    let n = 0;
+    for (const f of files) {
+      if (wild(first) || files.length > 1) this.print(f.name + '\r\n');
+      const name = dir ? f.name : wild(base) ? Batch.rename(base, f.name) : base.toUpperCase();
+      if (!t.device && into && !f.device && into.drive === f.drive && into.at + name === f.path) { this.print('File cannot be copied onto itself\r\n'); break; }
+      let data = read(f);
+      if (ascii) { const z = data.indexOf(26); if (z >= 0) data = data.subarray(0, z); }
+      if (!put(name, data, f.device ? undefined : f.drive.files.get(f.path).mtime)) break;
+      n++;
+    }
+    done(n);
+  }
+  do_del(a) {
+    const [name, ...more] = this.names(a), sw = /\/([a-z]+)/i.exec(a);
+    if (sw) { this.print(`Invalid switch - /${sw[1].toUpperCase()}\r\n`); return false; }
+    if (!name) { this.print('Required parameter missing\r\n'); return false; }
+    if (more.length) { this.print('Too many parameters\r\n'); return false; }
+    const dir = this.folder(name), all = dir ? Batch.allIn(name) : name;
+    // everything in a folder: DOS asks
+    if (/(^|[\\:])\*\.\*$/.test(all)) {
+      this.print('All files in directory will be deleted!\r\nAre you sure (Y/N)?');
+      return this.ask('YN', { helper: 'del', then: all });
+    }
+    this.delete(all);
+    return false;
+  }
+  do_erase(a) { return this.do_del(a); }
+  delete(pattern) {
+    const files = this.m.dos.globFiles(pattern);
+    if (!files.length) this.print('File not found\r\n');
+    for (const f of files) {
+      if (f.drive.files.get(f.path).attr & 1) this.print(`${f.name}\r\nAccess denied\r\n`);
+      else this.m.dos.remove(f.letter, f.path);
+    }
+  }
+  do_ren(a) {
+    const dos = this.m.dos, [from, to, more] = this.names(a);
+    if (!to || more) { this.print(more ? 'Too many parameters\r\n' : 'Required parameter missing\r\n'); return; }
+    if (/[\\/:]/.test(to)) { this.print('Invalid filename or file not found\r\n'); return; }
+    const files = dos.globFiles(from);
+    if (!files.length) this.print('Duplicate file name or file not found\r\n');
+    for (const f of files) {
+      const name = Batch.rename(to, f.name), path = f.path.slice(0, f.path.length - f.name.length) + name;
+      if (!isDosName(name) || f.drive.exists(path)) { this.print('Duplicate file name or file not found\r\n'); return; }
+      f.drive.files.set(path, f.drive.files.get(f.path)); f.drive.files.delete(f.path);
+      dos.changed(f.letter, f.path); dos.changed(f.letter, path);
+    }
+  }
+  do_rename(a) { this.do_ren(a); }
+  do_md(a) {
+    const [name] = this.names(a), p = name ? this.m.dos.resolve(name) : null;
+    if (!p) this.print('Required parameter missing\r\n');
+    else if (p.error || p.device || !this.m.dos.mkdir(p.letter, p.path)) this.print('Unable to create directory\r\n');
+  }
+  do_mkdir(a) { this.do_md(a); }
+  do_rd(a) {
+    const [name] = this.names(a), dir = name ? this.folder(name) : null, dos = this.m.dos;
+    if (!name) this.print('Required parameter missing\r\n');
+    else if (!dir || !dir.path || dir.drive.children(dir.path).length) this.print('Invalid path, not directory,\r\nor directory not empty\r\n');
+    else if ((dos.cwd[dir.letter] + '\\').startsWith(dir.at)) this.print('Attempt to remove current directory - ' + name.toUpperCase() + '\r\n');
+    else dos.remove(dir.letter, dir.path);
+  }
+  do_rmdir(a) { this.do_rd(a); }
 }
