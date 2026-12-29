@@ -49,6 +49,7 @@ void Machine::dosInit() {
   std::memcpy(mem + (SHELL_ENV << 4), MASTER_ENV, sizeof MASTER_ENV);
   curPsp = SHELL_PSP;
   execDepth = 0; kidCount = 0; dosScan = 0;
+  stdoutRedirected = false;
   lastReturn = 0;
 }
 

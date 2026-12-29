@@ -11,6 +11,7 @@ const DEVICES = { CON: 'CON', NUL: 'NUL', PRN: 'PRN', AUX: 'AUX', LPT1: 'PRN', C
 const DEV_NUMBER = { CON: 1, AUX: 3, PRN: 4 }; // device numbers for the core's console I/O (CON reads are device 0)
 const MAX_HANDLES = 20;
 const CHILD_END = 0x1000; // the core's event: a program started with EXEC ended
+const STDOUT = 0x2000; // int21(): from the core, a character (the low byte) for standard output
 
 /** Is `data` an .exe (MZ, or ZM from very old linkers)? DOS decides by the signature, not by the name. */
 export const isExe = (data) => data.length >= 2 && ((data[0] === 0x4d && data[1] === 0x5a) || (data[0] === 0x5a && data[1] === 0x4d));
@@ -168,6 +169,19 @@ export class DosFs {
   entry(h) { return h >= 0 && h < MAX_HANDLES ? this.handles[h] || null : null; }
   openFile(letter, drive, path, mode) { return { letter, drive, path, pos: 0, mode, refs: 1 }; }
 
+  /** Writes bytes at an open file's position. */
+  append(e, bytes) {
+    const f = e.drive.files.get(e.path);
+    if (!f) return;
+    const end = e.pos + bytes.length;
+    if (end > f.data.length) { const nd = new Uint8Array(Math.max(end, f.data.length * 2, 256)); nd.set(f.data.subarray(0, f.size)); f.data = nd; }
+    f.data.set(bytes, e.pos);
+    e.pos = end;
+    if (end > f.size) f.size = end;
+    f.mtime = Date.now(); f.attr |= ATTR.ARCHIVE;
+    this.changed(e.letter, e.path);
+  }
+
   /* ------------------------------------------------------------ INT 21h */
 
   /**
@@ -175,6 +189,12 @@ export class DosFs {
    * 0 for an unsupported function, 0x100 + device number when the core should do console/device I/O.
    */
   int21(ah, m) {
+    if (ah >= STDOUT) { // (from the core) a character for a redirected standard output
+      const e = this.handles[1];
+      if (!e || e.dev) return e?.dev === 'CON' ? 0 : 1;
+      this.append(e, [ah & 0xff]);
+      return 1;
+    }
     const r = m.cpu.r, sg = m.cpu.s, mem = m.mem;
     const reg16 = (i) => r[i] & 0xffff;
     const set16 = (i, v) => { r[i] = (r[i] & 0xffff0000) | (v & 0xffff); };
@@ -493,11 +513,14 @@ export class DosFs {
   }
 
   /** The files that a name with * and ? stands for, as names in their directory: ['A.TXT', …]. */
-  glob(pattern) {
+  glob(pattern) { return this.globFiles(pattern).map((f) => f.name); }
+  /** The same as [{ letter, drive, path, name }]. A name without * and ? stands for itself, if the file exists. */
+  globFiles(pattern) {
     const p = this.resolve(pattern.replace(/[^\\/:]*$/, '') || '.');
     if (p.error || p.device || !p.drive.dirs.has(p.path)) return [];
     const mask = fcbPattern(pattern.slice(pattern.search(/[^\\/:]*$/)).toUpperCase());
-    return p.drive.children(p.path).filter((c) => !c.dir && fcbMatch(mask, c.name)).map((c) => c.name);
+    const at = p.path ? p.path + '\\' : '';
+    return p.drive.children(p.path).filter((c) => !c.dir && fcbMatch(mask, c.name)).map((c) => ({ letter: p.letter, drive: p.drive, path: at + c.name, name: c.name }));
   }
 
   /* ------------------------------------------------------------ file manager (UI) */

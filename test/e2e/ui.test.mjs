@@ -2191,7 +2191,7 @@ msg     db 'binary$'`);
       const page = await openApp(browser, server.url);
       const wait = assemble("org 100h\n mov ah, 9\n mov dx, t\n int 21h\n mov ah, 0\n int 16h\n mov ax, 4C03h\n int 21h\nt db 'key?', 13, 10, '$'").bytes;
       await app(page, `(p) => {
-        p.project.write('START.BAT', '@echo off\\r\\nset who=you\\r\\necho hello %who%\\r\\nsrc\\\\hi.asm\\r\\nwait\\r\\nif errorlevel 3 echo three\\r\\n');
+        p.project.write('START.BAT', '@echo off\\r\\nset who=you\\r\\necho hello %who%\\r\\nsrc\\\\hi.asm\\r\\nwait\\r\\nif errorlevel 3 echo three\\r\\nsrc\\\\hi.asm > out.txt\\r\\npause\\r\\ntype out.txt\\r\\n');
         p.project.write('src/hi.asm', "org 100h\\n  mov ah, 2\\n  mov dl, '!'\\n  int 21h\\n  ret\\n");
         p.project.write('WAIT.COM', new Uint8Array(${JSON.stringify([...wait])}));
         p.project.setConfig({ main: 'START.BAT' });
@@ -2211,9 +2211,15 @@ msg     db 'binary$'`);
       await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 5/.test(document.querySelector('#sb-status').textContent));
       await popup.bringToFront();
       await popup.keyboard.press('x');
+      // the program from source again, with its output in a file; then PAUSE
+      await waitForStop(page, 3);
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 8/.test(document.querySelector('#sb-status').textContent));
+      await popup.bringToFront();
+      await popup.keyboard.press('x');
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       await page.waitForFunction(() => document.querySelector('#sb-status').textContent === 'Batch file ended');
-      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n!key?\r\nthree\r\n');
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n!key?\r\nthree\r\nPress any key to continue . . .\r\n!');
       // an error in a source file it names is shown before anything runs
       await setSource(page, 'org 100h\n  nop\n  bogus\n');
       await app(page, (p) => { p.openFile('START.BAT'); p.runFresh(); });

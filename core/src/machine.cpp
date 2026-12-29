@@ -744,10 +744,10 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
         k = dosKey(keyPop());
       }
       cpu.setReg(0, 1, k);
-      if (ah == 1) dosChar(k);
+      if (ah == 1) stdoutChar(k);
       break;
     }
-    case 0x02: dosChar(r[2] & 0xff); break;
+    case 0x02: stdoutChar(r[2] & 0xff); break;
     case 0x06: {
       uint32_t dl = r[2] & 0xff;
       if (dl == 0xff) {
@@ -755,10 +755,10 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
         if (!stdinRedirected && dosScan) { cpu.setReg(0, 1, dosScan & 0xff); dosScan = 0; cpu.setStackedFlags(ZF, 0); }
         else if (stdinRedirected ? stdinGet(c) : keyLen > 0) { cpu.setReg(0, 1, stdinRedirected ? c : dosKey(keyPop())); cpu.setStackedFlags(ZF, 0); }
         else { cpu.setReg(0, 1, 0); cpu.setStackedFlags(ZF, ZF); }
-      } else dosChar(dl);
+      } else stdoutChar(dl);
       break;
     }
-    case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 65536; i++) { uint32_t c = cpu.rb(DS, p++); if (c == 0x24) break; dosChar(c); } break; }
+    case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 65536; i++) { uint32_t c = cpu.rb(DS, p++); if (c == 0x24) break; stdoutChar(c); } break; }
     case 0x0a: return bufferedInput();
     case 0x0b: cpu.setReg(0, 1, (stdinRedirected ? stdinPos < stdinLen : keyLen > 0) ? 0xff : 0); break;
     case 0x0c: // flush the keyboard buffer, then run input function AL
@@ -858,6 +858,11 @@ bool Machine::deviceIo(uint32_t ah, int dev) {
   }
   cpu.setStackedFlags(CF, 0);
   return true;
+}
+
+/** A character for standard output: the screen, or the file that a batch file redirected it to (dosfs.js writes it). */
+void Machine::stdoutChar(uint32_t c) {
+  if (!stdoutRedirected || !host_dos(EV_STDOUT | int32_t(c & 0xff))) dosChar(c);
 }
 
 void Machine::dosChar(uint32_t c) {
