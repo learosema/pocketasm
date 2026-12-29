@@ -345,6 +345,21 @@ void Machine::endProgram(uint32_t code, bool resident, uint32_t keep, const char
   host_dos(EV_CHILD_END | (resident ? 1 : 0)); // (a resident program keeps its files open)
 }
 
+/* ------------------------------------------------------------ batch files (js/core/batch.js) */
+
+void Machine::dosPrint(const uint8_t *s, uint32_t len) { for (uint32_t i = 0; i < len; i++) dosChar(s[i]); }
+
+/** Clears the screen as COMMAND.COM's CLS does, the cursor at the top left. */
+void Machine::dosCls() {
+  uint32_t save[8];
+  std::memcpy(save, cpu.r, sizeof save);
+  cpu.r[0] = 0x0600; cpu.r[1] = 0; cpu.r[2] = 0x184f; cpu.r[3] = 0x0700;
+  int10(6, 0);
+  cpu.r[0] = 0x0200; cpu.r[2] = 0; cpu.r[3] = 0;
+  int10(2, 0);
+  std::memcpy(cpu.r, save, sizeof save);
+}
+
 /* ------------------------------------------------------------ INT 21h */
 
 /** The memory and process functions. Returns false if `ah` isn't one of them. */

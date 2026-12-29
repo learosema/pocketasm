@@ -2187,6 +2187,41 @@ msg     db 'binary$'`);
       await page.waitForFunction(() => !document.querySelector('#disasmview .dnote') && document.querySelector('#disasmview .dl.cur'));
     });
 
+    it('a batch file as the main file: its programs run in order, one from source with a breakpoint; the status line shows the line (#98)', async () => {
+      const page = await openApp(browser, server.url);
+      const wait = assemble("org 100h\n mov ah, 9\n mov dx, t\n int 21h\n mov ah, 0\n int 16h\n mov ax, 4C03h\n int 21h\nt db 'key?', 13, 10, '$'").bytes;
+      await app(page, `(p) => {
+        p.project.write('START.BAT', '@echo off\\r\\nset who=you\\r\\necho hello %who%\\r\\nsrc\\\\hi.asm\\r\\nwait\\r\\nif errorlevel 3 echo three\\r\\n');
+        p.project.write('src/hi.asm', "org 100h\\n  mov ah, 2\\n  mov dl, '!'\\n  int 21h\\n  ret\\n");
+        p.project.write('WAIT.COM', new Uint8Array(${JSON.stringify([...wait])}));
+        p.project.setConfig({ main: 'START.BAT' });
+        p.openFile('src/hi.asm'); p.editor.toggleBreakpoint(3);
+        p.openFile('START.BAT');
+      }`);
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), run(page)]);
+      // the breakpoint in the program that the batch file starts: its source opens there
+      await waitForStop(page, 3);
+      assert.equal(await app(page, (p) => p.activePath), 'src/hi.asm');
+      assert.match(await page.textContent('#sb-status'), /Paused at .* START\.BAT, line 4/);
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n');
+      // a step stays in it, then on to the next program
+      await page.keyboard.press('F8');
+      await page.waitForFunction(() => window.__pocketasm.editor.current === 4);
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 5/.test(document.querySelector('#sb-status').textContent));
+      await popup.bringToFront();
+      await popup.keyboard.press('x');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      await page.waitForFunction(() => document.querySelector('#sb-status').textContent === 'Batch file ended');
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n!key?\r\nthree\r\n');
+      // an error in a source file it names is shown before anything runs
+      await setSource(page, 'org 100h\n  nop\n  bogus\n');
+      await app(page, (p) => { p.openFile('START.BAT'); p.runFresh(); });
+      await page.waitForFunction(() => /^src\/hi\.asm, line 3: /.test(document.querySelector('#sb-status').textContent));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
     it('runs an .EXE that is the main file (settings list programs too)', async () => {
       const exe = bin(`format MZ
 entry main:start

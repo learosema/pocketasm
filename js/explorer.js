@@ -107,8 +107,8 @@ export class Explorer {
     const isFile = p.files.has(this.sel);
     $('ex-name').textContent = this.sel + (isFile ? ` · ${size(p.read(this.sel).length)}` : '/');
     $('ex-download').hidden = !isFile;
-    $('ex-main').hidden = !isFile || !/\.(asm|s|nasm|fasm|com|exe|img)$/i.test(this.sel) || this.sel === this.host.mainPath();
-    $('ex-run').hidden = !isFile || !/\.(com|exe|img)$/i.test(this.sel); // a program: run it (it becomes the main file)
+    $('ex-main').hidden = !isFile || !/\.(asm|s|nasm|fasm|com|exe|img|bat)$/i.test(this.sel) || this.sel === this.host.mainPath();
+    $('ex-run').hidden = !isFile || !/\.(com|exe|img|bat)$/i.test(this.sel); // a program: run it (it becomes the main file)
     const pre = $('ex-preview');
     if (!isFile || isTextFile(this.sel, p.read(this.sel))) { pre.hidden = true; return; }
     // binary: a hex dump of the start (text files open in the editor)

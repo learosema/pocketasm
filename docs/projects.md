@@ -67,6 +67,24 @@ explorer (and in the folder).
 `pasm.json`. The main file can also be a program: a `.COM`, an `.EXE` or a boot sector (`.IMG`) runs as it is, without
 assembling (see [Programs without source](debugger.md#programs-without-source)).
 
+## Batch files
+
+A `.bat` file can be the main file: **Run** then works through its lines as DOS does, each program until it ends. The
+status line shows the line that runs: *Running… · START.BAT, line 3*. No batch file runs by itself, `AUTOEXEC.BAT`
+included; the programs in `autoexec` ([pasm.json](#pasmjson)) run before it.
+
+- **Programs:** `.COM`, `.EXE` and other `.BAT` files (without `call`, the first one doesn't go on), from the current
+  folder or the folders in `path`, with their command lines. `lh` and `loadhigh` start a program normally.
+- **Source files:** a line can name one, such as `drivers\tsr.asm /x`. It's assembled before the batch file starts, and its
+  code works in the debugger: breakpoints, steps, the current line. Its name must be in the file as it is, not in a variable.
+- **Output:** `echo`, `echo off`, `@`, `rem`, `cls`, `type`, `prompt`; `>` and `>>` for the output of these commands.
+- **Variables:** `set`, `path`, `%NAME%`, `%0` to `%9`, `shift`. Programs get them in their environment (up to 380 bytes).
+- **Flow:** `if` with `errorlevel`, `exist`, `==` and `not`; `goto`, `for`, `call`, `exit`.
+- **Folders:** `cd`, and drive letters such as `d:`.
+
+Not there yet: `pause`, `choice`, the file commands (`copy`, `del`, `ren`, `md`, `rd`), and `<`, `>` and `>>` for programs
+(their output goes to the screen). Pipes (`|`) and breakpoints on the lines of a batch file aren't planned.
+
 ## Include files
 
 A program can be split into several files:
@@ -101,7 +119,7 @@ when you edit it.
 
 | Setting | Meaning |
 |---------|---------|
-| `main` | the file **Run** assembles (or runs, for a `.COM`, `.EXE` or `.IMG`) |
+| `main` | the file **Run** assembles (or runs, for a `.COM`, `.EXE`, `.IMG` or a [batch file](#batch-files)) |
 | `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use that syntax) |
 | `run.args` | the command line for the program |
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |

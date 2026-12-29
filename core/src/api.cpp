@@ -109,6 +109,9 @@ EXPORT(pa_set_seg) void pa_set_seg(int seg, uint32_t v) { if (!M.cpu.pe()) M.cpu
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
+// batch files (js/core/batch.js): text as a DOS program prints it (from the load buffer), and CLS
+EXPORT(pa_dos_print) void pa_dos_print(uint32_t len) { M.dosPrint(loadBuf, len < sizeof loadBuf ? len : sizeof loadBuf); }
+EXPORT(pa_cls) void pa_cls() { M.dosCls(); }
 EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }
 // the JIT (see Machine::jitLoop): on/off, flush, drop one entry, bytes written by the host (JS), where things are
 EXPORT(pa_jit_enable) void pa_jit_enable(int on) { M.jitEnable(on != 0); }

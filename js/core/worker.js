@@ -102,6 +102,7 @@ function snapshot() {
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
+      batch: m.batch?.info ?? null,
       mouse: m.mouse, fpu: m.fpu, sse: m.sse, pm: m.pm,
       memWin: memWin ? { addr: memWin.addr, ...m.peekLinear(memWin.addr, memWin.len) } : null,
     },
@@ -138,6 +139,7 @@ function tick() {
   while (budget > 0) {
     const n = Math.min(budget, chunk);
     res = m.run(Math.ceil(n));
+    checkPrograms();
     budget -= n;
     // 'wait' (a BIOS service waiting for a key or a delay) lets virtual time pass like 'ok': keep going, or the
     // machine falls behind real time (and the sound runs dry)
@@ -220,10 +222,25 @@ function startRunning() {
   if (!timer) timer = setTimeout(tick, 0);
 }
 
+// Breakpoints: linear addresses, and offsets in the programs a batch file starts from source ({ key: [offset] }): those
+// are set the moment such a program starts, before its first instruction.
+let bpList = [], bpSources = {}, bpPrograms = '';
+function setBreakpoints() {
+  const programs = m.batch?.info.programs ?? [];
+  bpPrograms = JSON.stringify(programs);
+  m.breakpoints.clear();
+  for (const a of bpList) m.breakpoints.add(a);
+  for (const { key, base } of programs) for (const o of bpSources[key] ?? []) m.breakpoints.add(base + o);
+}
+m.onProgram = setBreakpoints;
+/** After running: has a batch file's program made from source ended? */
+function checkPrograms() { if (m.batch && JSON.stringify(m.batch.info.programs) !== bpPrograms) setBreakpoints(); }
+
 const COMMANDS = {
-  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {} }) {
+  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null }) {
     running = false;
-    m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory });
+    m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
+    setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
     written.clear();
@@ -268,7 +285,7 @@ const COMMANDS = {
     if (!(auto && autoSpeed)) m.ipf = auto ? AUTO_START : ipf; // (Max keeps the speed it found)
     autoSpeed = auto; frameDiv = fd; paceBusy = paceSpan = paceRan = 0; paceDropped = false; paceHistory.length = 0;
   },
-  breakpoints({ list }) { m.breakpoints.clear(); for (const a of list) m.breakpoints.add(a); },
+  breakpoints({ list, sources = {} }) { bpList = list; bpSources = sources; setBreakpoints(); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
   mouse({ to, by, buttons }) {
     if (to) m.mouseTo(to[0], to[1]);
@@ -277,10 +294,11 @@ const COMMANDS = {
   },
   go() { startRunning(); },
   pause() { running = false; m.until = null; },
-  step() { running = false; const r = m.stepOne(); sendMidi(); return r; },
+  step() { running = false; const r = m.stepOne(); checkPrograms(); sendMidi(); return r; },
   stepOver({ nextAddr }) {
     running = false;
     const r = m.stepOver(nextAddr);
+    checkPrograms();
     if (r === 'running') startRunning();
     return r;
   },
