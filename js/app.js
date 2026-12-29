@@ -366,8 +366,15 @@ function setSyntax(next) {
   next = next === 'fasm' ? 'fasm' : 'nasm';
   if (next === syntax) return;
   if (next === 'fasm' && activePath && editor.value.trim() && confirm(`Convert ${baseOf(activePath)} from NASM to FASM syntax?\n\nOK converts it, Cancel only switches the assembler.`)) {
+    let fasm;
+    try { fasm = nasmToFasm(editor.value); } catch (e) {
+      if (!e.macroLine) throw e;
+      for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === syntax;
+      alert(`${baseOf(activePath)} can't be converted. Line ${e.macroLine}: ${e.message}`);
+      return;
+    }
     editor.breakpoints.clear();
-    editor.value = nasmToFasm(editor.value);
+    editor.value = fasm;
     commitEditor();
   }
   syntax = next; store.set('syntax', syntax);

@@ -356,6 +356,20 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await page.evaluate(() => { const i = document.querySelector('#snipsearch'); i.value = ''; i.dispatchEvent(new Event('input')); });
       });
 
+      it('a source with an error is not converted to FASM: the syntax stays, and a message says where', async () => {
+        const src = 'org 100h\n%rmacro m 1\n  m %1\n%endmacro\n  m 1';
+        await setSource(page, src);
+        const messages = [], answer = (d) => { messages.push(d.message()); d.accept(); };
+        page.on('dialog', answer);
+        await settings(page, async () => {
+          await page.click('#set-syntax input[value=fasm]');
+          assert.equal(await page.isChecked('#set-syntax input[value=nasm]'), true);
+        });
+        page.off('dialog', answer);
+        assert.match(messages[1], /can't be converted\. Line 5: macro nesting too deep/);
+        assert.equal(await app(page, (p) => p.editor.value), src);
+      });
+
       const insertSkeleton = async () => {
         await openView(page, 'snippets');
         await page.locator('#sniplist li', { hasText: 'COM program skeleton' }).click();

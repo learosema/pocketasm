@@ -369,7 +369,7 @@ export class NasmLines {
     if (/^bits\s+16\b/i.test(t)) return 'use16';
     if (/^bits\s+32\b/i.test(t)) return 'use32';
 
-    if ((m = new RegExp(`^%x?define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return this.fasm ? `${m[1]} equ ${m[2]}` : '';
+    if ((m = new RegExp(`^%x?define\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return this.fasm ? `${m[1]} equ ${/^%x/i.test(t) ? this.defines.get(m[1]) : m[2]}` : ''; // (%xdefine: its value now)
     if ((m = new RegExp(`^%assign\\s+(${IDENT})\\s+(.*)$`, 'i').exec(t))) return `${m[1]} = ${assigned}`;
     if ((m = /^%(error|fatal|warning)\b\s*(.*)$/i.exec(t))) { if (/^w/i.test(m[1])) return ''; failAt(no, m[2].replace(/^(['"])(.*)\1$/, '$2') || `%${m[1]}`); }
     if (/^%/.test(t)) return t; // unsupported preprocessor directive: reported by the assembler
@@ -473,21 +473,172 @@ function structuresToFasm() {
   return { line, end: () => (absolute === null ? [] : ['end virtual']) };
 }
 
+/** The line of the %end<word> that belongs to the %<word> in line i (or the number of lines). */
+function blockEnd(lines, i, word) {
+  const start = new RegExp(`^\\s*%${word === 'rep' ? '' : 'i?r?'}${word}\\b`, 'i'), stop = new RegExp(`^\\s*%end${word}\\b`, 'i');
+  let end = i + 1;
+  for (let inner = 0; end < lines.length; end++) if (start.test(lines[end])) inner++; else if (stop.test(lines[end]) && --inner < 0) break;
+  return end;
+}
+const USE = new RegExp(`^(\\s*)(?:(${IDENT})\\s*:\\s*)?(${IDENT})(?![\\w.@$?#~])\\s*(.*)$`);
+
+/**
+ * The macros and %rep blocks that FASM can't express, by the number of their first line: what's left of NASM's own signs
+ * after converting them (%0, %rotate, %-1, contexts, ...), macros that use themselves, and what uses one of these.
+ */
+function hardBlocks(lines) {
+  const hard = new Set(), names = new Set(), blocks = [], heads = lines.map((l) => macroHeader(stripComment(l))).filter(Boolean);
+  // names that a line uses with other parameters than the macro takes (then it's the instruction), in other letters (%imacro), or
+  // with a {group} where the rest of the line goes
+  const others = new Set();
+  if (heads.length) for (const l of lines) {
+    const u = USE.exec(stripComment(l)), all = u ? heads.filter((h) => h.name.toLowerCase() === u[3].toLowerCase()) : [];
+    if (all.length && !(!(/\{/.test(u[4]) && all.some((h) => h.rest)) && all.some((h) => h.name === u[3]) && all.some((h) => takes(h, u[4].trim() ? splitTop(u[4]).length : 0)))) others.add(u[3].toLowerCase());
+  }
+  lines.forEach((raw, i) => {
+    const head = macroHeader(stripComment(raw)), rep = !head && /^\s*%rep\b/i.test(raw);
+    if (!head && !rep) return;
+    const end = blockEnd(lines, i, head ? 'macro' : 'rep');
+    if (end >= lines.length) return;
+    if (rep && lines.slice(i + 1, end).some((l) => macroHeader(stripComment(l)))) hard.add(i);
+    const uses = new Set(lines.slice(i + 1, end).map((l) => USE.exec(stripComment(l))?.[3].toLowerCase()).filter(Boolean));
+    let own = !!head?.recursive || (head && others.has(head.name.toLowerCase())) || (head && lines.slice(i + 1, end).some((l) => macroHeader(stripComment(l)) || /^\s*%(?:el)?ifn?idni\b/i.test(l)));
+    if (head && !own) {
+      try {
+        own = toFasmLines(lines.slice(i, end + 1), [], new Set()).some((l) => /^\s*%/.test(l) || /%(?:[-+]?\d|[{%$+])/.test(l.replace(/'[^']*'|"[^"]*"/g, '')));
+      } catch (e) { if (!e.macroLine) throw e; } // (the assembler reports it)
+    }
+    blocks.push({ i, uses, name: head?.name.toLowerCase() });
+    if (own) { hard.add(i); names.add(head.name.toLowerCase()); }
+  });
+  for (let more = true; more;) {
+    more = false;
+    for (const { i, uses, name } of blocks) if (!hard.has(i) && [...uses].some((u) => u !== name && names.has(u))) { hard.add(i); if (name) names.add(name); more = true; }
+  }
+  return hard;
+}
+
+/**
+ * NASM's macros that FASM can't express, written out where they're used: what a use makes, as NASM lines without macros.
+ * nasm: the state of the lines so far (constants, conditions); emit(line, no): for each line it makes.
+ */
+class WrittenOut {
+  constructor(nasm, emit) { this.nasm = nasm; this.emit = emit; this.macros = new Map(); this.left = 20000; this.depth = 0; }
+
+  define(head, body, hard) {
+    this.remove(head);
+    this.macros.get(head.name.toLowerCase()).unshift({ ...head, body, hard });
+  }
+
+  /** The macro with exactly these numbers of parameters goes; returns it. */
+  remove({ name, min, max, rest }) {
+    const key = name.toLowerCase(), all = this.macros.get(key) ?? [], gone = all.find((m) => sameName(m, name) && m.min === min && m.max === max && m.rest === rest);
+    this.macros.set(key, all.filter((m) => m !== gone));
+    return gone;
+  }
+
+  /** The macro a line uses, if it's one of the hard ones: { macro, args, space, label }. */
+  use(line, inside = new Set()) {
+    const m = USE.exec(line), all = m && this.macros.get(m[3].toLowerCase());
+    if (!all?.length) return null;
+    const { nasm } = this, args = splitTop(nasm.join(nasm.expand(m[4], nasm.texts))).map((a) => a.trim()), n = args.length === 1 && !args[0] ? args.pop() ?? 0 : args.length;
+    const macro = all.find((x) => sameName(x, m[3]) && takes(x, +n));
+    if (!macro?.hard || inside.has(macro)) return null; // (in itself, it's the instruction of that name)
+    const plain = (a) => (/^\{.*\}$/.test(a) ? a.slice(1, -1).trim() : a), { min, max, rest, defaults } = macro;
+    if (rest && max && args.length >= max) {
+      const tail = args.splice(max - 1);
+      args.push(plain(tail[0]) !== tail[0] ? tail[0] : `{${tail.join(', ')}}`);
+    }
+    const given = args.map(plain);
+    for (let i = given.length; i - min < defaults.length; i++) given.push(defaults[i - min]);
+    return { macro, args: given, space: m[1], label: m[2] };
+  }
+
+  /** Writes out what `use` found. */
+  write({ macro, args, space, label }, no, inside = new Set()) {
+    if (label) this.emit(`${space}${label}:`, no);
+    const id = ++this.nasm.pushed; // (%%name: like nasm's own names for them, which don't end the reach of .labels)
+    if (++this.depth > 200) failAt(no, 'macro nesting too deep');
+    const left = this.run(macro.body, no, { args, locals: new Map(), unique: (n) => `..@${id}.${n.replace(/^\.\./, '')}` }, macro.recursive ? inside : new Set([...inside, macro]));
+    this.depth--;
+    return left;
+  }
+
+  /** Writes out some lines; frame: the use of the macro they're from. True if %exitrep ended them early. */
+  run(lines, no, frame = null, inside = new Set()) {
+    const { nasm } = this;
+    for (let i = 0; i < lines.length; i++) {
+      if (--this.left < 0) failAt(no, 'macros that FASM can\'t express make more than 20000 lines');
+      const text = stripComment(lines[i]), s = nasm.prepare(frame ? fillNasm(text, frame, no) : text, no), t = s.trim();
+      nasm.no = no;
+      if (nasm.condition(t, no) || !nasm.active || !t) continue;
+      const word = /^%(\w+)\b\s*(.*)$/.exec(t), head = macroHeader(s);
+      if (head) { const end = blockEnd(lines, i, 'macro'); this.define(head, lines.slice(i + 1, end), true); i = end; continue; } // (its %1 is its own, not this macro's)
+      switch (word?.[1].toLowerCase()) {
+        case 'rep': {
+          const end = blockEnd(lines, i, 'rep'), open = nasm.conds.length;
+          for (let n = nasm.repCount(word[2], no); n > 0; n--) {
+            const left = this.run(lines.slice(i + 1, end), no, frame, inside);
+            nasm.conds.length = open;
+            if (left) break;
+          }
+          i = end;
+          continue;
+        }
+        case 'exitrep': return true;
+        case 'rotate': {
+          const { args } = frame ?? failAt(no, "'%rotate' outside of a macro"), n = args.length && nasm.number(word[2], (msg) => failAt(no, msg)) % args.length;
+          args.push(...args.splice(0, n < 0 ? n + args.length : n));
+          continue;
+        }
+        case 'unmacro': case 'unimacro': if (this.remove(macroHeader(`%macro ${word[2]}`))?.hard) continue; break;
+        case 'pragma': nasm.translate(s, no); continue;
+        default: if (word && nasm.defineFunction(t, no)) continue;
+      }
+      const joined = word ? s : nasm.join(nasm.calls(s)), use = word ? null : this.use(joined, inside);
+      if (use) { if (this.write(use, no, inside)) return true; } else this.emit(joined, no);
+    }
+    return false;
+  }
+}
+
 /**
  * NASM lines -> FASM lines for the user, one for each line (two for some of struc and istruc): macros stay macros, their parameters get the names from the
  * %macro line's comment ("%macro setdac 4 ; index, r, g, b") or _p1, _p2, ...; %if lines, what they skip and %pragma
  * lines become comments. %if in a macro or in %rep can change with every use: it becomes FASM's `if`, and %rep `repeat`.
+ * Macros that FASM can't express become comments, and so does each use, followed by the lines it makes (hard: hardBlocks()).
  */
-function toFasmLines(lines, known = null) {
-  const out = [], headers = [], nasm = new NasmLines({ fasm: true }), names = macroNames(lines, known ?? []), structures = structuresToFasm();
+function toFasmLines(lines, known = null, hard = hardBlocks(lines)) {
+  const out = [], headers = [], nasm = new NasmLines({ fasm: true, macros: (name) => written.macros.get(name.toLowerCase()) ?? [] }), names = macroNames(lines, known ?? []), structures = structuresToFasm();
   const groups = (s) => (/^\s*%|%\{/.test(s) ? s : outsideText(s, (code) => code.replace(/\{/g, '<').replace(/\}/g, '>'))); // {a, b}
   let params = null, loops = 0; // inside a macro: its parameters' names; inside %rep at the top: how deep
+  let made = []; // the lines that a use of a hard macro makes
+  const written = new WrittenOut(nasm, (s, no) => made.push(structures.line(groups(nasm.translate(names.use(s, no - 1, nasm), no)), '')));
+  const commented = { to: -1, after: null }; // a hard macro or %rep up to that line, and what it makes
+  const madeBy = (write) => { made = []; write(); return made.filter((l) => l.trim()).map((l) => '\n' + l).join(''); };
   lines.forEach((raw, idx) => {
+    if (idx <= commented.to) {
+      const text = stripComment(raw).trim();
+      out.push((text && '; ' + text) + (idx === commented.to && commented.after ? madeBy(commented.after) : ''));
+      return;
+    }
     let s = params || loops ? nasm.plain(stripComment(raw)) : nasm.prepare(raw, idx + 1), t = s.trim(); // (contexts in a macro: when it's used)
     const asComment = () => out.push(t ? '; ' + t : ''); // (nasmToFasm adds the line's own comment)
     if (!params && !loops && (nasm.condition(t, idx + 1) || !nasm.active)) { asComment(); return; }
     if (!params && !loops && nasm.defineFunction(t, idx + 1)) { asComment(); return; }
     nasm.no = idx + 1;
+    if (!params && !loops) {
+      const head = macroHeader(t), rep = !head && /^%rep\b/i.test(t);
+      if (head) written.define(head, lines.slice(idx + 1, blockEnd(lines, idx, 'macro')), hard.has(idx));
+      if ((head || rep) && hard.has(idx)) {
+        commented.to = blockEnd(lines, idx, head ? 'macro' : 'rep');
+        commented.after = rep ? () => written.run(lines.slice(idx, commented.to + 1), idx + 1) : null;
+        asComment();
+        return;
+      }
+      const use = /^%/.test(t) ? null : written.use(nasm.calls(s));
+      if (use) { out.push('; ' + t + madeBy(() => written.write(use, idx + 1))); return; }
+    }
     s = names.use(nasm.calls(s), idx, nasm);
     t = s.trim();
     const loop = /^%(rep|endrep|exitrep)\b\s*(.*)$/i.exec(t)?.slice(1);
@@ -515,6 +666,7 @@ function toFasmLines(lines, known = null) {
       return;
     }
     const remove = /^%uni?macro\s+(\S+)/i.exec(t);
+    if (remove && written.remove(macroHeader(`%macro ${t.replace(/^%\w+\s+/, '')}`))?.hard) { asComment(); return; }
     if (remove) { out.push(`purge ${names.of(macroHeader(`%macro ${t.replace(/^%\w+\s+/, '')}`), idx)}`); return; }
     const head = macroHeader(t);
     if (!head) { out.push(structures.line(groups(nasm.translate(s, idx + 1)), '')); return; }
@@ -525,7 +677,7 @@ function toFasmLines(lines, known = null) {
     for (; j < lines.length; j++) {
       const l = stripComment(lines[j]);
       if (/^\s*%endmacro\b/i.test(l)) break;
-      for (const [, d] of l.matchAll(/%([1-9])\b/g)) used = Math.max(used, +d);
+      for (const [, d] of l.matchAll(/%\{?([1-9]\d*)\b/g)) used = Math.max(used, +d);
       for (const [, n] of l.matchAll(/%%([A-Za-z_.@?$][\w.@$?#~]*)/g)) locals.add('..' + n);
       for (const [w] of l.replace(/%%?[\w.@$?#~]+/g, ' ').matchAll(/[A-Za-z_.@?$][\w.@$?#~]*/g)) words.add(w.toLowerCase());
     }
@@ -540,7 +692,7 @@ function toFasmLines(lines, known = null) {
     out.push(`macro ${names.header(idx) ?? head.name} ${declared.join(', ')} {` + (locals.size ? ` local ${[...locals].join(', ')}` : ''));
   });
   nasm.end(lines.length);
-  return known || new Set(headers.map((h) => h.name.toLowerCase())).size === headers.length ? [...out, ...structures.end()] : toFasmLines(lines, headers); // (again, with names)
+  return known || new Set(headers.map((h) => h.name.toLowerCase())).size === headers.length ? [...out, ...structures.end()] : toFasmLines(lines, headers, hard); // (again, with names)
 }
 
 /**
@@ -700,6 +852,11 @@ export function nasmToFasm(text) {
     const raw = lines[i] ?? ''; // (`absolute` can need a line after the last one)
     const codePart = stripComment(raw);
     const comment = raw.slice(codePart.length);
+    const operators = (c) => (/^;|^\s*(?:else\s+)?if\b/.test(c) ? c : convertOperators(c));
+    if (/^;.*\n/.test(code)) { // a use of a macro that FASM can't express, and what it makes
+      const [use, ...made] = code.split('\n');
+      return [use + (comment && ' ' + comment), ...made.map((c) => operators(c).trimEnd())].join('\n');
+    }
     const conv = (/^;|^\s*(?:else\s+)?if\b/.test(code) ? code : code.split('\n').map(convertOperators).join('\n')).replace(/\s+$/, '');
     if (!comment) return conv;
     if (!conv.trim()) return codePart + comment;                 // a comment-only line keeps its indentation
