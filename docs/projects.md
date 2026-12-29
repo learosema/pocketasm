@@ -14,7 +14,8 @@ instead of reopening it). The
 - **Open folder…** opens a folder of your device as a project (Chromium-based browsers: Chrome, Edge, the installed
   app). Changes are written back to the folder, so you can keep the project in git or edit it with other tools.
   Folders starting with `.` (like `.git`) and `node_modules` are left out.
-- **Import…** creates a project from a `.zip` file or from single files; a `.COM`, `.EXE` or `.IMG` becomes its main file.
+- **Import…** creates a project from a `.zip` file or from single files; a `.COM`, `.EXE` or `.IMG`
+  becomes its main file.
   If one folder holds everything in the `.zip`, that folder is the project. Files that macOS adds (`__MACOSX`,
   `.DS_Store`) are left out.
   On a phone, a downloaded `.zip` (for example a demo from scene.org) opens this way, or with *Share* → PocketASM from
@@ -29,7 +30,8 @@ instead of reopening it). The
   repository listings per hour.
 
 When a new project has a program in it (`.EXE`, else `.COM`, else `.IMG`), that's its [main file](#the-main-file):
-**Run** starts it. More ways in:
+**Run** starts it. If a `RUNME.BAT` or `START.BAT` comes with an `.EXE` or `.COM` (not in a deeper folder), that
+[batch file](#batch-files) is the main file. More ways in:
 
 - **Drag and drop** files or a `.zip` onto the window: on the list they become a new project, on an open project
   they're added to it.

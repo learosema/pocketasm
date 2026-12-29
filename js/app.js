@@ -758,7 +758,7 @@ $('ld-folder').addEventListener('click', async () => {
 });
 /**
  * A new browser project from files ({ name, data }; a .zip is unpacked, a zip of one folder: that folder is the
- * project). A program in it (.exe, .com, .img) becomes the main file, so Run starts it.
+ * project). A program in it (.exe, .com, .img), or its RUNME.BAT or START.BAT, becomes the main file, so Run starts it.
  */
 async function newProjectFrom(list, name = null) {
   const files = {};

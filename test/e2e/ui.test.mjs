@@ -600,6 +600,21 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('Import: a START.BAT next to a program becomes the main file; Run works through it (#98)', async () => {
+    const page = await openApp(browser, server.url);
+    const com = assemble('org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  ret\nmsg db "demo$"\n').bytes;
+    await page.setInputFiles('#ld-file', [
+      { name: 'DEMO.COM', mimeType: 'application/octet-stream', buffer: Buffer.from(com) },
+      { name: 'START.BAT', mimeType: 'application/octet-stream', buffer: Buffer.from('@echo off\r\necho go\r\ndemo\r\n') },
+    ]);
+    await page.waitForFunction(() => window.__pocketasm.project?.config?.main === 'START.BAT' && window.__pocketasm.settled);
+    assert.match(await page.textContent('#sb-status'), /START\.BAT is the main file/);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'go\r\ndemo', null, { timeout: 5000 });
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('captures the keyboard with a click on the screen: Alt, Esc and F7 go to the program; Ctrl+Alt or a click elsewhere releases it', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
