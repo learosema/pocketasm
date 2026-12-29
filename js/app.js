@@ -17,6 +17,7 @@ import { Display } from './display.js';
 import { decodeTable } from './descriptors.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
 import { openUrl, pickMain } from './openurl.js';
+import { sections, sectionAt } from './sections.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
 import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
 import { nasmToFasm } from './nasm.js';
@@ -101,7 +102,7 @@ function showTab(name) {
   if (wide()) {
     // desktop: no tabs. Files, Snippets and Debug are sidebar views, Export is an editor tab, Run shows the screen
     document.body.classList.remove('runscreen');
-    if (name === 'files' || name === 'snippets' || name === 'debug') setView(name);
+    if (name === 'files' || name === 'snippets' || name === 'debug' || name === 'sections') setView(name);
     else if (name === 'export') showExportPane();
     else if (name === 'run') { showScreen(); updateDebug(true); }
     else showEditorPane();
@@ -147,7 +148,7 @@ function moveTo(el, target) {
 }
 const moveHome = (el) => anchors.get(el)?.after(el);
 function placeLayout() {
-  const places = [['explorer', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'],
+  const places = [['explorer', 'side'], ['sections', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'],
     ['runbar', 'runslot'], [SCREENWRAP, 'screenpark'], [CONSOLE, 'screenpark']];
   if (!wide()) closeScreen(); // phones: the screen is in the run screen again
   for (const [id, target] of places) {
@@ -172,6 +173,7 @@ function setView(name) {
   store.set('view', name);
   updateActivity();
   if (name === 'files') explorer.render();
+  if (name === 'sections') renderSections();
   if (name === 'debug') { renderBreakpoints(); updateDebug(true); }
 }
 $('activity').addEventListener('click', (e) => {
@@ -356,6 +358,7 @@ function renderBreakpoints() {
 let saveTimer = 0, asmTimer = 0;
 const editor = new Editor($('editor'), {
   onChange: () => {
+    sectionsSoon();
     clearTimeout(saveTimer); saveTimer = setTimeout(commitEditor, 300);
     clearTimeout(asmTimer); asmTimer = setTimeout(() => doAssemble(false), 600);
   },
@@ -469,6 +472,7 @@ function closeTab(path) {
 }
 
 function renderTabs() {
+  sectionsSoon(0);
   const box = $('edtabs');
   box.textContent = '';
   const main = project?.mainFile(activePath);
@@ -2513,6 +2517,62 @@ let memAddrEdited = false;
 let memWinAsked = null; // the linear address asked from the worker (-1: asked to stop), until the answer is here
 $('memaddr').addEventListener('input', () => { memAddrEdited = $('memaddr').value.trim() !== ''; updateDebug(true); });
 
+/* ------------------------------------------------------------------ sections of the open file */
+
+let sectionList = [], sectionsDrawn = '', sectionsTimer = 0, cursorTimer = 0, sectionShown = -1;
+const HAS_SECTIONS = /\.(asm|inc|s|nasm|fasm|mac)$/i;
+const sectionsVisible = () => (wide() ? !$('side').hidden && $('side').dataset.view === 'sections' : $('sections').classList.contains('open'));
+/** Draws the list again a moment after a change, if it's in view. */
+function sectionsSoon(ms = 300) { clearTimeout(sectionsTimer); sectionsTimer = setTimeout(() => { if (sectionsVisible()) renderSections(); }, ms); }
+function renderSections() {
+  sectionList = activePath && HAS_SECTIONS.test(activePath) ? sections(editor.value) : [];
+  const now = JSON.stringify([activePath, sectionList]);
+  if (now !== sectionsDrawn) {
+    sectionsDrawn = now; sectionShown = -1;
+    const ul = $('seclist');
+    ul.textContent = '';
+    for (const [i, s] of sectionList.entries()) {
+      const li = document.createElement('li'), b = document.createElement('button');
+      li.className = s.kind + (s.level ? ' in' : '');
+      b.type = 'button'; b.dataset.i = i; b.title = s.about;
+      const part = (tag, t) => { const el = document.createElement(tag); el.textContent = t; b.append(el); };
+      part('b', s.name); part('i', s.line);
+      if (s.about) part('small', s.about);
+      li.append(b); ul.append(li);
+    }
+    if (!sectionList.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = activePath ? 'No routines or long data blocks in this file.' : 'No file is open.'; ul.append(li); }
+  }
+  markSection();
+}
+/** Marks the section that the cursor is in. */
+function markSection() {
+  const at = sectionAt(sectionList, editor.cursorLine()), rows = $('seclist').children;
+  if (at === sectionShown) return;
+  rows[sectionShown]?.firstChild.removeAttribute?.('aria-current');
+  sectionShown = at;
+  if (at >= 0) { rows[at].firstChild.setAttribute('aria-current', 'true'); rows[at].scrollIntoView({ block: 'nearest' }); }
+}
+document.addEventListener('selectionchange', () => {
+  if (!sectionsVisible()) return;
+  clearTimeout(cursorTimer); cursorTimer = setTimeout(markSection, 100);
+});
+function openSections(on) {
+  $('sections').classList.toggle('open', on);
+  $('btn-sections').setAttribute('aria-expanded', on ? 'true' : 'false');
+  if (on) renderSections();
+}
+$('btn-sections').addEventListener('click', () => openSections(!sectionsVisible()));
+document.addEventListener('pointerdown', (e) => { if (!wide() && !e.target.closest('#sections, #btn-sections')) openSections(false); });
+$('sections').addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wide()) { openSections(false); $('btn-sections').focus(); } });
+$('seclist').addEventListener('click', (e) => {
+  const s = sectionList[e.target.closest('button')?.dataset.i];
+  if (!s) return;
+  if ($('codemain').dataset.pane !== 'editor') openFile(activePath);
+  editor.jump(s.line, { focus: wide(), above: Math.min(s.line - s.start, 6) });
+  openSections(false);
+  if (wide()) markSection();
+});
+
 /* ------------------------------------------------------------------ snippets */
 
 let userSnippets = loadUserSnippets();
@@ -2974,6 +3034,7 @@ menuBar($('menubar'), [
   ] },
   { label: 'View', items: () => [
     { label: 'Files', action: () => setView('files') },
+    { label: 'Sections', action: () => setView('sections') },
     { label: 'Snippets', action: () => setView('snippets') },
     { label: 'Debug', action: () => setView('debug') },
     { label: 'Export', action: () => showTab('export'), disabled: noProject() },
