@@ -274,6 +274,7 @@ export class DosFs {
           const n = Math.max(0, Math.min(cx, f.size - e.pos));
           for (let i = 0; i < n; i++) wr(DS, dx + i, f.data[e.pos + i]);
           e.pos += n;
+          if (n) this.onRead?.((DS << 4) + dx, n);
           return ok(n);
         }
         if (e.mode === 0) return fail(ERR.DENIED);

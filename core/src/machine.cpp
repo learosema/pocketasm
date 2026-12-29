@@ -1008,7 +1008,12 @@ int Machine::run(double budget) {
     }
     if (__builtin_expect(c.exc, 0)) c.deliverException(); // an exception: back to the instruction's start, into its handler
     if (exited) return R_EXIT;
-    if (c.breakHit) { c.breakHit = 0; if (stopOnInt3) return R_BREAKPOINT; }
+    if (c.breakHit) {
+      const bool start = c.breakHit == 2; // (a program starts: see startsAt)
+      c.breakHit = 0;
+      if (start) return R_START;
+      if (stopOnInt3) return R_BREAKPOINT;
+    }
     if (c.waiting) {
       // a BIOS/DOS service waits (for a key, or INT 15h/86h): like the real BIOS's sti/hlt loop, interrupts keep
       // running meanwhile; afterwards the service is retried
@@ -1191,7 +1196,7 @@ void Machine::jitLoop(double limit) {
   CPU &c = cpu;
   bool probe = true;
   for (;;) {
-    if (probe && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
+    if (probe && !startPsp && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
       const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
       JitEntry &e = jitSlot(key);
       if (e.key == key) {

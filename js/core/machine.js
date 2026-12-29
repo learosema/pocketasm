@@ -27,7 +27,7 @@ const wasmModule = await WebAssembly.compile(wasmBytes);
 /** Identifies this build of the core (SHA-256 of the wasm): a saved state only fits the build that saved it. */
 export const coreId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasmBytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running'];
+const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start'];
 const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
@@ -191,6 +191,7 @@ export class Machine {
     this.breakpoints.clear(); for (const a of bps) this.breakpoints.add(a);
     if (this._audioRate) this.audioRate = this._audioRate;
     if (this._midiMode) this.midiMode = this._midiMode;
+    this.x.pa_collect(this._onStart ? 1 : 0);
     if (this._stopOnInt3 !== undefined) this.stopOnInt3 = this._stopOnInt3;
     this.dos.loadState(s.dos);
     this.output = s.output;
@@ -430,11 +431,29 @@ export class Machine {
    * After stopping in front of a breakpoint (or a step-over target), the next run() executes that instruction
    * instead of stopping at the same address again, so "continue" works directly.
    */
-  run(budget) { return this._withBatch(() => this.x.pa_run(budget)); }
+  run(budget) {
+    for (const end = this.cpu.icount + budget; ;) {
+      const r = this._withBatch(() => this.x.pa_run(budget));
+      if (r !== 'start') return r;
+      this._onStart?.();
+      if ((budget = end - this.cpu.icount) <= 0) return 'ok';
+    }
+  }
+  /**
+   * Called when the running program starts another one that it loaded into memory itself (not with INT 21h/4Bh), before
+   * that one's first instruction: collect.js makes a file of it. null: off, the default.
+   */
+  set onStart(f) { this._onStart = f; this.x.pa_collect(f ? 1 : 0); }
   /** Executes exactly one instruction (a `rep` string instruction counts as one). */
-  stepOne() { return this._withBatch(null); } // (before a batch file's first program: goes to its first instruction)
+  stepOne() { return this._step(null); } // (before a batch file's first program: goes to its first instruction)
+  _step(f) {
+    const r = this._withBatch(f);
+    if (r !== 'start') return r;
+    this._onStart?.();
+    return 'ok';
+  }
   /** Step over calls and interrupts. Returns 'running' if a subroutine was entered: run() then stops with 'until' after it. */
-  stepOver(nextAddr) { return this.batch && !this.batch.running ? this.stepOne() : this._withBatch(() => this.x.pa_step_over(nextAddr)); }
+  stepOver(nextAddr) { return this.batch && !this.batch.running ? this.stepOne() : this._step(() => this.x.pa_step_over(nextAddr)); }
 
   /* PC speaker audio: set the output sample rate, then call renderAudio() after running to get the new samples. */
   set audioRate(v) { this._audioRate = v; this.x.pa_audio_set_rate(v); }
