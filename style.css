@@ -579,7 +579,6 @@ dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100
 .about-links { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; }
 .set-about { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; width: 100%; margin-top: 18px; text-align: left; }
 .set-about small { color: var(--dim); overflow-wrap: anywhere; }
-@media (min-width: 900px) { .set-about { display: none; } }
 .about-links a { color: var(--accent); }
 .about-thanks { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bg3); }
 
