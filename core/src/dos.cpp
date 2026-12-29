@@ -160,7 +160,7 @@ void Machine::freeOwnedBy(uint32_t psp) {
 uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest, bool loadOnly) {
   if (fromGuest && execDepth >= MAX_EXEC) return 4;
   auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
-  uint32_t image = len, hdr = 0, minPara = 0, maxPara = 0xffff, nrel = 0, relAt = 0;
+  uint32_t image = len, room = len, hdr = 0, minPara = 0, maxPara = 0xffff, nrel = 0, relAt = 0;
   if (exe) {
     if (len < 0x1c) return 11;
     const uint32_t pages = w(4), last = w(2);
@@ -169,6 +169,7 @@ uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_
     hdr = w(8) * 16; nrel = w(6); relAt = w(0x18);
     if (hdr > size || relAt + nrel * 4 > len) return 11;
     image = size - hdr;
+    room = pages * 512 > len + 511 ? image : pages * 512 - hdr; // (DOS counts the last page as a whole one: PKLITE's unpacker can need that)
     minPara = w(0x0a); maxPara = w(0x0c);
   } else if (len > 0xff00) return 8;
   // the environment
@@ -188,7 +189,7 @@ uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_
     if (exe) std::memcpy(mem + dst + n + 11, "EXE", 3);
   }
   // the program's block: a .COM gets the largest block, an .exe what its header asks for (at least its minimum)
-  const uint32_t imagePara = (image + 15) / 16 + 0x10;
+  const uint32_t imagePara = (room + 15) / 16 + 0x10;
   uint32_t want = exe ? imagePara + maxPara : 0xffff;
   if (want > 0xffff) want = 0xffff;
   uint32_t psp = memAlloc(want, DOS_OWNER, largest, err);
