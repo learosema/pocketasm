@@ -679,6 +679,14 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.evaluate(() => window.keyboardHeight(0));
     await page.waitForFunction(() => !document.body.classList.contains('typing') && document.activeElement.id !== 'typing');
     assert.ok(await pad.isVisible() && await page.locator('#runbar').isVisible());
+    // one keyboard button; a key of a connected keyboard hides the on-screen keys, and a second button brings them back
+    assert.ok(await page.locator('#btn-keys').isHidden());
+    await page.locator('#screen').focus();
+    await page.keyboard.press('q');
+    await keys(1);
+    assert.ok(await pad.isHidden());
+    await page.tap('#btn-keys');
+    assert.ok(await pad.isVisible() && await page.locator('#btn-keys').isHidden());
     // sideways: the picture has the full height, Back and the button beside it
     await page.setViewportSize({ width: 844, height: 390 });
     await open(200);
@@ -910,6 +918,61 @@ describe('UI (browser)', { skip: skipReason }, () => {
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1006; return m[b] > 0; });
     assert.equal(await w(0x1000), 1, 'still one left click');
+    await page.context().close();
+  });
+
+  it('tablet: the screen is a tab with the on-screen keys, not a window; it stays when the tablet is turned; closing it pauses (#163)', async () => {
+    const page = await openApp(browser, server.url, { width: 1180, height: 740, touch: true });
+    let windows = 0;
+    page.context().on('page', () => windows++);
+    // counts the keys at 1000h, the last one at 1001h
+    await setSource(page, 'org 100h\nagain:\n  mov ah, 1\n  int 16h\n  jz again\n  mov ah, 0\n  int 16h\n  inc byte [1000h]\n  mov [1001h], al\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    const key = (n, c) => page.waitForFunction(([n, c]) => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] === n && m[b + 1] === c; }, [n, c], { timeout: 5000 });
+    const running = () => app(page, (p) => p.machine.coreRunning);
+    const pane = () => page.getAttribute('#codemain', 'data-pane');
+    const pad = page.locator('#pad');
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    assert.equal(await pane(), 'screen');
+    // the picture and the keys are in view, 4:3
+    const s = await page.locator('#screen').boundingBox(), k = await pad.boundingBox();
+    assert.ok(s.width > 400 && Math.abs(s.width / s.height - 4 / 3) < 0.02, `${s.width} x ${s.height}`);
+    assert.ok(k.y >= s.y + s.height && k.y + k.height <= 740, 'the keys are below the picture, in view');
+    await pad.getByText('Y', { exact: true }).tap();
+    await key(1, 0x79);
+    assert.ok(await pad.isVisible(), 'a tap on them leaves them there');
+    // a key of a real keyboard reaches the program and hides them; the button brings them back
+    await page.keyboard.press('a');
+    await key(2, 0x61);
+    assert.ok(await pad.isHidden());
+    assert.ok((await page.locator('#screen').boundingBox()).height > s.height, 'the picture gets their space');
+    await page.click('#btn-keys');
+    assert.ok(await pad.isVisible());
+    // the code, and back: the program goes on
+    await page.click('#edtabs .edtab:first-child button');
+    assert.equal(await pane(), 'editor');
+    assert.ok(await running());
+    // turned: out of the Screen tab or in it, the running program stays in view
+    await page.setViewportSize({ width: 820, height: 1100 });
+    await page.waitForFunction(() => document.body.classList.contains('runscreen'));
+    assert.ok(await page.locator('#screen').isVisible() && await pad.isVisible() && await running());
+    await page.setViewportSize({ width: 1180, height: 740 });
+    await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'screen');
+    assert.ok(await page.locator('#screen').isVisible() && await running());
+    // paused: the tab stays, with the source below the picture
+    assert.ok(await page.locator('#srcpane').isHidden());
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.equal(await pane(), 'screen');
+    assert.ok(await page.locator('#srcpane').isVisible());
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.click('[aria-label="Close Screen"]');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.equal(await pane(), 'editor');
+    assert.equal(windows, 0, 'no window was opened');
+    assert.deepEqual(page.errors, []);
     await page.context().close();
   });
 

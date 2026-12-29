@@ -54,9 +54,11 @@ runs **captures the keyboard** (a frame shows around the screen; with a DOS mous
 and F1–F12 included, so Alt+F or Esc work in DOS programs and F7/F8/F9 don't step. **Ctrl+Alt** releases it, and so do
 a click outside the screen, switching to another window and pausing. A mouse click that captures does only that: the program gets the clicks after it, so it doesn't skip an intro. In **full screen**, Chrome and Edge let Esc
 through too (hold Esc to leave full screen); other browsers keep Esc for leaving full screen. Without capture, Ctrl and
-Alt combinations stay the app's (Ctrl+Enter, Ctrl+S, the debugger keys). On phones, the on-screen keys under the
+Alt combinations stay the app's (Ctrl+Enter, Ctrl+S, the debugger keys). On tablets with the desktop layout (an iPad held sideways), the
+screen is a tab next to your files instead of a window; closing it pauses the program. On phones and tablets, the on-screen keys under the
 screen give you the arrows, Space, Enter, Esc, Y and N, and Shift, Ctrl, Alt and right Shift (held while you touch
-them, for games that use them as buttons). **F1…** shows F1–F12 and Tab instead, **Back** returns.
+them, for games that use them as buttons). **F1…** shows F1–F12 and Tab instead, **Back** returns. The on-screen keys hide when you press a
+key on a connected keyboard; the button beside the speed brings them back (on tablets it's always there, to show or hide them).
 
 **Typing on a phone:** the keyboard button at the top of the screen opens your device's keyboard, and what you type goes to
 the program. The on-screen keys hide until you close it, with the same button or your device's own way. For a combination such as Ctrl+C,
