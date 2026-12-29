@@ -91,7 +91,7 @@ function updateRunButton() {
 }
 
 const status = (msg, cls = '') => {
-  for (const s of [$('status'), $('run-status'), $('sb-status')]) { s.textContent = msg; s.className = cls; } // run screen, status bar
+  for (const s of [$('status'), $('run-status'), $('sb-status'), $('large-status')]) { s.textContent = msg; s.className = cls; } // run screen, status bar
   const sw = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-status');
   if (sw) { sw.textContent = msg; sw.className = 'screenwin-status ' + cls; }
 };
@@ -133,13 +133,13 @@ $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'
 /** Phones: leave the run screen (the program pauses, like closing the screen window on a desktop). */
 async function leaveRunScreen() {
   if (!document.body.classList.contains('runscreen')) return;
+  closeLarge();
   if (running) { await stopRun(); render(); status('Paused'); }
   showTab(backTab);
 }
 $('run-back').addEventListener('click', () => { if (history.state?.pocketasmRun) history.back(); else leaveRunScreen(); });
 addEventListener('popstate', () => leaveRunScreen());
-if (document.fullscreenEnabled) $('run-full').addEventListener('click', () => SCREENWRAP.requestFullscreen().catch(() => {}));
-else $('run-full').hidden = true;
+$('run-full').addEventListener('click', () => { if (touchDevice() || !document.fullscreenEnabled) openLarge(); else SCREENWRAP.requestFullscreen().catch(() => {}); });
 matchMedia('(min-width: 900px)').addEventListener('change', () => {
   stopTyping(); // (the device's keyboard is the phone layout's)
   // (a tablet that is turned changes the layout: the screen stays in view, or a program that runs would be out of sight)
@@ -171,6 +171,7 @@ function placeLayout() {
     if (wide()) moveTo($(id), $(target)); else moveHome($(id));
   }
   placeScreen();
+  if (large) placeLarge(); // (a tablet that is turned stays in full screen)
 }
 /** The screen's place: the run screen (phones), its tab (tablets), or parked until its window opens (desktop). */
 function placeScreen() {
@@ -215,6 +216,49 @@ $('activity').addEventListener('click', (e) => {
   if (!$('side').hidden && $('side').dataset.view === b.dataset.view) { $('side').hidden = true; updateActivity(); return; }
   setView(b.dataset.view);
 });
+
+/*
+ * Full screen on phones and tablets (#163): the picture with the on-screen keys at its sides (upright: below it). Real full
+ * screen where the browser allows it; elsewhere (iPhones, some installed apps) the same view fills the page.
+ */
+const LARGE = $('large');
+// (Safari before 16.4 has it under names of its own)
+const canFullscreen = () => !!(document.fullscreenEnabled ?? document.webkitFullscreenEnabled);
+const fullscreenEl = (d) => d.fullscreenElement ?? d.webkitFullscreenElement ?? null;
+let large = false;
+function placeLarge() {
+  moveTo($('runbar'), $('large-bar'));
+  $('large-status').before($('runbar'));
+  for (const el of [SCREENWRAP, PAD_KEYS]) moveTo(el, $('large-main'));
+  if (running) canvas.focus({ preventScroll: true }); // (moving it lost the focus)
+}
+function openLarge() {
+  if (large) return;
+  stopTyping(); padPage(false);
+  large = true;
+  LARGE.hidden = false;
+  placeLarge();
+  if (!canFullscreen()) return;
+  if (LARGE.requestFullscreen) LARGE.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); // (refused: it fills the page)
+  else LARGE.webkitRequestFullscreen?.();
+}
+function closeLarge() {
+  if (!large) return;
+  large = false;
+  padPage(false);
+  LARGE.hidden = true;
+  placeLayout();
+  if (fullscreenEl(document) === LARGE) {
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    else document.webkitExitFullscreen?.();
+  }
+  if (running) canvas.focus({ preventScroll: true });
+}
+$('btn-large').addEventListener('click', openLarge);
+$('large-close').addEventListener('click', closeLarge);
+$('large-sound').addEventListener('click', () => $('btn-sound').click());
+// Esc, a gesture or the browser's own button left the real full screen: back to the page
+for (const t of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(t, () => { if (fullscreenEl(document) !== LARGE) closeLarge(); });
 
 let screenOpen = false; // tablets: the Screen tab is open
 function showScreenPane() {
@@ -1466,6 +1510,8 @@ function applySound(on) {
   if (sws) iconLabel(sws, on ? 'sound' : 'mute', 'Sound');
   $('run-sound').setAttribute('aria-pressed', on ? 'true' : 'false');
   iconLabel($('run-sound'), on ? 'sound' : 'mute', 'Sound');
+  $('large-sound').setAttribute('aria-pressed', on ? 'true' : 'false');
+  iconLabel($('large-sound'), on ? 'sound' : 'mute', 'Sound');
 }
 applySound(store.get('sound', 'on') !== 'off');
 // MIDI: the device lists are filled (and access requested) only when the user opens a list, or a device was chosen before
@@ -1785,7 +1831,7 @@ canvas.addEventListener('pointerdown', (e) => {
  * Esc and the browser's shortcuts through as well; holding Esc leaves full screen.
  */
 const screenDoc = () => canvas.ownerDocument;
-const isFullscreen = () => screenDoc().fullscreenElement === SCREENWRAP;
+const isFullscreen = () => { const el = fullscreenEl(screenDoc()); return !!el && (el === SCREENWRAP || el === LARGE); };
 function setCapture(on) {
   on = !!on && running;
   if (captured === on) return;

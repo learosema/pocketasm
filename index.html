@@ -95,6 +95,7 @@
         <div class="bar">
           <div id="edtabs" class="edtabs" role="tablist" aria-label="Open files"></div>
           <button id="btn-sections" title="The routines, data and segments of this file" aria-expanded="false" aria-controls="sections">Sections</button>
+          <button id="btn-large" class="icon" title="Full screen"><span data-icon="fullscreen"></span><span class="visually-hidden">Full screen</span></button>
         </div>
         <div id="sections" class="sections" role="region" aria-label="Sections">
           <h2>Sections</h2>
@@ -359,6 +360,16 @@
     <p class="hint about-thanks">Made with love by Lea, supported and sponsored by Angela</p>
   </div>
 </dialog>
+
+<!-- phones and tablets: the screen in full screen, with the on-screen keys at its sides (they and the run bar move in here) -->
+<div id="large" class="large" data-capture-toggle hidden>
+  <div id="large-bar" class="large-bar">
+    <button id="large-close" class="icon" title="Leave full screen"><span data-icon="close" data-size="20"></span><span class="visually-hidden">Leave full screen</span></button>
+    <span id="large-status"></span>
+    <button id="large-sound" class="icon" title="Sound on/off" aria-pressed="true"><span data-icon="sound"></span><span class="visually-hidden">Sound</span></button>
+  </div>
+  <div id="large-main" class="large-main"></div>
+</div>
 
 <!-- desktop: the screen and the output wait here while the screen window is closed -->
 <div id="screenpark" hidden></div>
