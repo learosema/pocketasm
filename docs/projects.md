@@ -12,7 +12,8 @@ instead of reopening it). The
 
 - **+ New project** creates a project in this browser with a `main.asm` to start from.
 - **Open folder…** opens a folder of your device as a project (Chromium-based browsers: Chrome, Edge, the installed
-  app). Changes are written back to the folder, so you can keep the project in git or edit it with other tools.
+  app). Changes are written back to the folder, and what other programs change there shows up here, so you can keep the
+  project in git or edit it with other tools ([more](#changes-from-other-programs)).
   Folders starting with `.` (like `.git`) and `node_modules` are left out.
 - **Import…** creates a project from a `.zip` file or from single files; a `.COM`, `.EXE` or `.IMG`
   becomes its main file.
@@ -150,6 +151,24 @@ when you edit it.
 **⚙ Settings** shows the same settings under *Project* (`autoexec` as *Before the program*: the files in order, each
 with its command line; `run.cwd` as *Start folder*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
 devices, speed) are not part of a project.
+
+## Changes from other programs
+
+An opened folder can change while the project is open: you save a file in another editor, switch the git branch, or copy
+a program into it. PocketASM looks at the folder when you come back to it (Chrome and Edge 133 and later also report
+changes right away): new, changed and deleted files show up, the open file shows its new text, and a running DOS program
+sees the new files.
+
+If a file changed **here and in the folder**, nothing is overwritten. A bar asks which version you want: **Keep mine**
+writes yours to the folder, **Take the one from the folder** drops yours. If you close the project before you answer, it
+asks again. A file that a program changed in its copy (see below) keeps the program's version; if the folder has a newer
+one, **Apply to folder** asks, and **Discard** gives you the newer one.
+
+A file with Windows line ends keeps them when you edit it. Deleting a folder leaves files in it that aren't part of the
+project (hidden ones, or `node_modules`), and the folder with them.
+
+The project is read into memory when you open it, up to 4096 files or 64 MB together. It's meant for the folder of a
+program, not for a whole hard disk.
 
 ## Folders and trust
 
