@@ -9,7 +9,7 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 
 | `org` | What it is | Where it's loaded |
 |-------|------------|-------------------|
-| `100h` | a DOS `.COM` program | segment 1000h, after the PSP: `CS = DS = ES = SS = 1000h`, `SP = FFFEh`. A plain `ret` ends the program |
+| `100h` | a DOS `.COM` program | segment 1000h, after the PSP: `CS = DS = ES = SS = 1000h`, `SP = FFFEh`. The other registers as in DOS: `AX = BX = 0`, `CX = 00FFh`, `DX = CS`, `SI = 0100h`, `DI = SP`, `BP = 091Ch`. A plain `ret` ends the program |
 | `7C00h` | a boot sector | segment 0 at 7C00h, `SP = 7C00h` |
 | anything else (e.g. `0`) | raw code, e.g. a QBasic routine | segment 1000h at the `org` offset |
 | — (an `.exe`) | a DOS `.EXE` program, see [EXE files](#exe-files-mz) | the PSP at 1000h, the program from 1010h on |

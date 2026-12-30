@@ -19,7 +19,7 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 | 09h | write character with attribute | AL = character, BL = attribute (graphics modes: colour; bit 7 XORs, except in mode 13h), CX = count | cursor doesn't move; continues on the next rows |
 | 0Ah | write character | AL = character, CX = count (graphics modes: BL = colour) | keeps the attributes |
 | 0Bh | CGA palette | BH = 0: BL = background colour (text: the border), bit 4 = bright foregrounds; BH = 1: BL = palette (0: green, red, brown; 1: cyan, magenta, white) | sets the attribute controller's palette |
-| 0Ch | put pixel (graphics modes) | AL = colour (bit 7: XOR, except in mode 13h), CX = x, DX = y | |
+| 0Ch | put pixel (graphics modes) | AL = colour (bit 7: XOR, except in mode 13h), CX = x, DX = y | with 256 colours, an x past the right edge goes on in the lines below |
 | 0Dh | get pixel (graphics modes) | CX = x, DX = y | AL = colour |
 | 0Eh | teletype output | AL = character (7, 8, 10, 13 handled); graphics modes: BL = colour | scrolls at the bottom |
 | 0Fh | get video mode | | AL = mode, AH = columns, BH = the active page |
@@ -261,7 +261,7 @@ Standard input (handle 0, and functions 01h, 06h, 07h, 08h, 0Ah, 0Bh) comes from
 
 ### Memory and programs
 
-Conventional memory (up to `A000h`) is a chain of memory blocks, each with a 16-byte header (MCB) in the paragraph
+Conventional memory (up to `9FFFh`) is a chain of memory blocks, each with a 16-byte header (MCB) in the paragraph
 before it: `'M'` (or `'Z'` for the last), the owner's PSP segment (0 = free), the size in paragraphs, and from offset 8
 the owner's name. A `.COM` program gets the largest free block, an `.exe` what its header asks for (most ask for
 everything). To allocate memory with 48h, a program first shrinks its own block with 4Ah (`ES` = its PSP).

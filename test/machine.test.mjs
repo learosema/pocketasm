@@ -666,6 +666,43 @@ sub1:
   });
 });
 
+describe('what tiny intros count on (#209)', () => {
+  it('a program starts with the registers that DOS leaves, and 9FFFh as the end of its memory', () => {
+    const m = new Machine();
+    m.load(ok('org 100h\nret').bytes, 0x100);
+    const psp = m.loadSeg;
+    assert.deepEqual([...m.cpu.r].map((v) => v.toString(16)), [0, 0xff, psp, 0, 0xfffe, 0x91c, 0x100, 0xfffe].map((v) => v.toString(16)), 'ax cx dx bx sp bp si di');
+    assert.equal(m.mem[(psp << 4) + 2] | (m.mem[(psp << 4) + 3] << 8), 0x9fff);
+  });
+  it('INT 10h/0Ch with 256 colours: an x past the right edge goes on in the lines below, and 0Dh reads it there', () => {
+    const put = (setMode) => `org 100h
+  ${setMode}
+  int 10h
+  mov ax, 0C05h
+  mov bx, 0
+  mov cx, 2057
+  mov dx, 3
+  int 10h
+  mov ax, 0C07h        ; far outside: nothing
+  mov cx, 0FFFFh
+  mov dx, 0FFFFh
+  int 10h
+  mov ah, 0Dh
+  mov cx, 2057
+  mov dx, 3
+  int 10h
+  ret`;
+    for (const [mode, width] of [['mov ax, 13h', 320], ['mov ax, 4F02h\n mov bx, 105h', 1024]]) {
+      const { m } = run(put(mode)), f = m.renderFrame(), at = 3 * width + 2057;
+      assert.deepEqual([f.width, f.pixels[at], f.pixels.reduce((n, p) => n + (p !== 0), 0), m.cpu.r[0] & 0xff], [width, 5, 1, 5], mode);
+    }
+  });
+  it('INT 10h/0Ch with 16 colours: an x outside the picture is left out', () => {
+    const { m } = run('org 100h\n mov ax, 12h\n int 10h\n mov ax, 0C05h\n mov cx, 700\n mov dx, 3\n int 10h\n ret');
+    assert.ok(m.renderFrame().pixels.every((p) => p === 0));
+  });
+});
+
 describe('the debugger edits the machine (round 7)', () => {
   it('sets registers (a segment register like mov: its base follows), the flags (defined bits) and memory', () => {
     const m = new Machine();

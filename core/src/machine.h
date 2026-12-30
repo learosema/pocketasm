@@ -69,6 +69,7 @@ public:
   uint32_t textBase() const;
   uint32_t attrDac(uint32_t c) const;
   void putPixel(uint32_t x, uint32_t y, uint32_t c);
+  bool hasPixel(uint32_t x, uint32_t y) const;
   uint32_t getPixel(uint32_t x, uint32_t y) const;
   void videoInfo(uint8_t *out) const;
   uint32_t frameW = 320, frameH = 200;

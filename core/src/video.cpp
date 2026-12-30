@@ -214,9 +214,16 @@ static inline uint32_t cgaAddr(uint32_t x, uint32_t y, uint32_t pixPerByte) {
   return TEXT_BASE + (y & 1) * 0x2000 + (y >> 1) * 80 + x / pixPerByte;
 }
 
+/** Is there a pixel (x, y)? With a byte per pixel, the BIOS doesn't check x: past the right edge it goes on in the next lines. */
+bool Machine::hasPixel(uint32_t x, uint32_t y) const {
+  if (vesaMode) return y * vesaPitch + x < SVGA_SIZE;
+  if (videoKind() == V_256) return y * 320 + x < 0x10000;
+  return x < gfxWidth() && y < gfxHeight();
+}
+
 /** Pixel (x, y) of the current graphics mode: colour c; bit 7 of c XORs it (not in mode 13h). */
 void Machine::putPixel(uint32_t x, uint32_t y, uint32_t c) {
-  if (vesaMode ? x >= vesaPitch || y * vesaPitch + x >= SVGA_SIZE : x >= gfxWidth() || y >= gfxHeight()) return; // (VESA: the logical line)
+  if (!hasPixel(x, y)) return;
   const bool xr = c & 0x80;
   switch (videoKind()) {
     case V_CGA4: {
@@ -250,7 +257,7 @@ void Machine::putPixel(uint32_t x, uint32_t y, uint32_t c) {
 }
 
 uint32_t Machine::getPixel(uint32_t x, uint32_t y) const {
-  if (vesaMode ? x >= vesaPitch || y * vesaPitch + x >= SVGA_SIZE : x >= gfxWidth() || y >= gfxHeight()) return 0;
+  if (!hasPixel(x, y)) return 0;
   switch (videoKind()) {
     case V_CGA4: return (mem[cgaAddr(x, y, 4)] >> (6 - 2 * (x & 3))) & 3;
     case V_CGA2: return (mem[cgaAddr(x, y, 8)] >> (7 - (x & 7))) & 1;
