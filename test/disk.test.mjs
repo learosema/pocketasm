@@ -309,22 +309,78 @@ buf rb 514`, folder({ 'big.dat': bytes(300_000) }));
   });
 });
 
-describe('a disk: batch files', () => {
-  const batch = (lines) => {
-    const m = new Machine();
-    m.dos.drives.C.put('START.BAT', Uint8Array.from(lines.join('\r\n') + '\r\n', (c) => c.charCodeAt(0)));
-    m.dos.mount('D', new DiskDrive(folder({ 'tool.com': ok('org 100h\n ret').bytes }), { readSync }));
-    m.load(null, 0, { batch: { path: 'C:\\START.BAT' } });
-    return m;
+describe('a disk: batch files and autoexec', () => {
+  const com = (src) => ok(`org 100h\n${src}`).bytes;
+  const say = (t) => com(` mov ah, 9\n mov dx, t\n int 21h\n mov ax, 4C03h\n int 21h\nt db '${t}', 13, 10, '$'`);
+  /** Runs a batch file (C:\START.BAT, or `path`) with `files` as disk D:. */
+  const batch = async (lines, files, { c = {}, path = 'C:\\START.BAT', ...options } = {}) => {
+    const dir = folder(files), m = new Machine();
+    if (lines) c['START.BAT'] = lines.join('\r\n') + '\r\n';
+    for (const [n, d] of Object.entries(c)) m.dos.drives.C.put(n, typeof d === 'string' ? Uint8Array.from(d, (x) => x.charCodeAt(0)) : d);
+    const drive = new DiskDrive(dir, { readSync });
+    m.dos.mount('D', drive);
+    m.dos.onChange = (letter, p) => { if (letter === 'D') drive.touched.add(p); };
+    await m.loadFromDisks(null, 0, { batch: { path }, ...options });
+    let res, waits = 0;
+    for (let n = 0; (res = m.run(200_000)) === 'ok' || (res === 'wait' && m.dos.waiting); n++) { assert.ok(n < 500, 'it ends'); if (res === 'wait') waits++; await m.dos.settled(); }
+    return { m, dir, drive, res, waits, out: m.output.replace(/\r/g, ''), text: async (p) => { const f = await drive.peek(p, 1e6); return f && text(f.data); } };
   };
-  it('end with a message when they need something from a disk (they can\'t wait yet)', () => {
-    for (const line of ['d:\\tool', 'if exist d:\\tool.com echo yes', 'copy d:\\tool.com c:\\', 'type d:\\x.txt']) {
-      const m = batch(['@echo off', 'echo first', line, 'echo last']);
-      assert.equal(m.run(1_000_000), 'exit', line);
-      assert.match(m.output, /^first\r\n[^]*can't use the disk D: yet/);
-      assert.doesNotMatch(m.output, /last/);
-      assert.match(m.stopReason, /disk D:/);
-    }
+
+  it('start programs on a disk: by path, in the current folder, along the PATH; nothing is printed twice', async () => {
+    const { out, res, waits, dir } = await batch(['d:\\tools\\one', 'path d:\\tools;d:\\more', 'two', 'if errorlevel 3 echo three', 'd:', 'cd \\games', 'racer', 'cd', 'c:', 'call d:\\sub.bat x', 'nothere'],
+      { 'tools/one.com': say('ONE'), 'more/two.exe': say('TWO'), 'games/racer.com': say('RACER'), 'sub.bat': '@echo sub %1\r\n', 'big/x.txt': 'x' });
+    assert.equal(res, 'exit');
+    assert.ok(waits > 3);
+    assert.equal(out, '\nC:\\>d:\\tools\\one\nONE\n\nC:\\>path d:\\tools;d:\\more\n\nC:\\>two\nTWO\n\nC:\\>if errorlevel 3 echo three\nthree\n\nC:\\>d:\n\nD:\\>cd \\games\n\nD:\\GAMES>racer\nRACER\n\nD:\\GAMES>cd\nD:\\GAMES\n\nD:\\GAMES>c:\n\nC:\\>call d:\\sub.bat x\nsub x\n\nC:\\>nothere\nBad command or file name\n');
+    assert.equal(dir.at('big').looks, 0, 'a folder that nobody named');
+  });
+
+  it('IF EXIST, FOR, COPY, TYPE, REN, DEL and redirection', async () => {
+    const { out, text, m, dir } = await batch(['@echo off', 'if exist d:\\src\\a.c echo a', 'if exist d:\\src\\*.h echo h', 'if not exist d:\\src\\z.c echo no z', 'if exist d:\\src\\nul echo dir',
+      'for %%f in (d:\\src\\*.c) do echo %%f', 'copy d:\\src c:\\ > nul', 'copy c:\\own.txt d:\\src\\new.txt > nul', 'type d:\\src\\a.c', 'ren d:\\src\\b.c b.old', 'del d:\\src\\t.h', 'echo more>> d:\\src\\a.c', 'd:\\say > d:\\log.txt', 'd:\\say >> d:\\log2.txt'],
+    { 'src/a.c': 'AA', 'src/b.c': 'BB', 'src/t.h': 'H', 'say.com': say('hi'), 'log2.txt': 'old\r\n' }, { c: { 'OWN.TXT': 'own' } });
+    assert.equal(out, 'a\nh\nno z\ndir\nd:\\src\\A.C\nd:\\src\\B.C\nAA');
+    assert.deepEqual(['A.C', 'B.C', 'T.H'].map((n) => String.fromCharCode(...m.dos.readFile('C', n))), ['AA', 'BB', 'H']);
+    assert.deepEqual(await Promise.all(['SRC\\NEW.TXT', 'SRC\\B.OLD', 'SRC\\B.C', 'SRC\\T.H', 'SRC\\A.C', 'LOG.TXT', 'LOG2.TXT'].map(text)), ['own', 'BB', null, null, 'AAmore\r\n', 'hi\r\n', 'old\r\nhi\r\n']);
+    assert.equal(dir.text('src/a.c'), 'AA', 'in the copy only');
+  });
+
+  it('can be on the disk themselves, and go on after a saved state in the middle', async () => {
+    const files = { 'make/build.bat': '@echo off\r\necho one\r\ntool\r\necho two\r\n', 'make/tool.com': say('TOOL') };
+    const { out } = await batch(null, files, { path: 'D:\\MAKE\\BUILD.BAT', cwd: 'D:\\MAKE' });
+    assert.equal(out, 'one\nTOOL\ntwo\n');
+    const at = (m) => m.dos.mount('D', new DiskDrive(folder(files), { readSync }));
+    const m = new Machine(); at(m);
+    await m.loadFromDisks(null, 0, { batch: { path: 'D:\\MAKE\\BUILD.BAT' }, cwd: 'D:\\MAKE' });
+    assert.equal(m.run(1000), 'wait', 'TOOL.COM\'s size isn\'t known yet');
+    const state = structuredClone(m.saveState()), other = new Machine(); at(other);
+    await other.dos.drives.D.ready('MAKE\\X');
+    other.loadState(state);
+    let res; while ((res = other.run(200_000)) === 'ok' || res === 'wait') await other.dos.settled();
+    assert.equal(res, 'exit');
+    assert.equal(other.output.replace(/\r/g, ''), 'one\nTOOL\ntwo\n');
+  });
+
+  it('a disk that can\'t be read: the command says so, the batch file goes on', async () => {
+    const dir = folder({ 'x.com': say('x') }); dir.broken = true;
+    const m = new Machine();
+    m.dos.drives.C.put('START.BAT', Uint8Array.from('@echo off\r\nif exist d:\\x.com echo there\r\necho end\r\n', (x) => x.charCodeAt(0)));
+    m.dos.mount('D', new DiskDrive(dir, { readSync }));
+    await m.loadFromDisks(null, 0, { batch: { path: 'C:\\START.BAT' } });
+    let res; for (let n = 0; n < 50 && ((res = m.run(200_000)) === 'ok' || res === 'wait'); n++) await m.dos.settled();
+    assert.equal(res, 'exit');
+    assert.doesNotMatch(m.output, /there/);
+  });
+
+  it('autoexec programs can read a disk before the program starts', async () => {
+    const reader = com(` mov ax, 3D00h\n mov dx, n\n int 21h\n jc .e\n mov bx, ax\n mov ah, 3Fh\n mov cx, 4\n mov dx, b\n int 21h\n mov ah, 9\n mov dx, b\n int 21h\n.e: ret\nn db 'D:\\CFG\\DRIVER.CFG', 0\nb db '    $'`);
+    const m = new Machine(), dir = folder({ 'cfg/driver.cfg': 'conf' });
+    m.dos.mount('D', new DiskDrive(dir, { readSync }));
+    const options = { autoexec: [{ bytes: reader, path: 'C:\\DRIVER.COM' }] };
+    assert.throws(() => m.load(say('main'), 0x100, options), /isn't read yet/);
+    await m.loadFromDisks(say('main'), 0x100, options);
+    assert.equal(m.run(100_000), 'exit');
+    assert.match(m.output, /^conf/); assert.match(m.output, /main/);
   });
 });
 

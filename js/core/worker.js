@@ -277,9 +277,7 @@ const COMMANDS = {
   async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false }) {
     running = false;
     COMMANDS.collectStop();
-    const at = /^([D-Z]):\\(.*)$/i.exec(cwd), disk = at && m.dos.drives[at[1].toUpperCase()];
-    if (disk?.lazy) await disk.ready(at[2] ? `${at[2].toUpperCase()}\\X` : 'X'); // (it starts in a folder of a disk)
-    m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
+    await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;

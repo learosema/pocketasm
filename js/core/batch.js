@@ -5,6 +5,9 @@
 // Variables live here; every program gets a copy in its environment block. A line can also name a source file
 // (DRIVERS\TSR.ASM): the app assembles those before the start and passes them as `sources`.
 //
+// A disk (diskdrive.js) is read bit by bit, and a command can't wait in the middle. So before a command starts, prepare()
+// looks for everything that its words could mean there; until that's known, next() says 'wait'.
+//
 // The state is plain data (save(), restore()), so a saved state can continue in the middle of a batch file.
 
 import { isDosName, NotReady, DiskError } from './dosfs.js';
@@ -64,16 +67,47 @@ export class Batch {
     this.s.frames.push({ file: file.path.slice(file.path.lastIndexOf('\\') + 1), lines, line: 0, params: [name, ...args.split(/[\s,;=]+/).filter(Boolean)], queue: [] });
   }
 
-  /** Runs lines until a program starts: 'started', 'done', or 'more' (call again). */
+  /** Runs lines until a program starts: 'started', 'done', 'more' (call again) or 'wait' (for a disk, then call again). */
   next() {
     try { return this.lines(); } catch (e) {
       if (!(e instanceof NotReady || e instanceof DiskError)) throw e;
-      // a disk (diskdrive.js) has to be read first, and a command can't wait for that
-      const at = Object.entries(this.m.dos.drives).find(([, d]) => d === e.drive)?.[0];
+      // (prepare() has seen it, but somebody else changed the file just now, or it can't be read)
       this.out = null;
       this.inputBack();
-      this.stop(at ? `Batch files can't use the disk ${at}: yet` : e.message);
+      this.stop(`Can't read ${e.drive ? `${e.path} on a disk` : 'the disk'}${e.message ? `: ${e.message}` : ''}`);
       return 'done';
+    }
+  }
+  /** Is everything there that a command needs from disks? If not, it's being read. */
+  prepared(line) {
+    const dos = this.m.dos;
+    if (dos.waiting?.drive.jobs.size) return false; // (still the same)
+    try { this.prepare(line); } catch (e) {
+      if (e instanceof NotReady) { dos.waitFor(e); return false; }
+      if (!(e instanceof DiskError)) throw e; // (the command itself finds out)
+    }
+    dos.waiting = null;
+    return true;
+  }
+  /** Looks for what the words of a command could mean on disks: files, folders, patterns, programs (also in the PATH). */
+  prepare(line) {
+    const dos = this.m.dos;
+    if (!Object.values(dos.drives).some((d) => d.lazy)) return;
+    const look = (name) => {
+      const p = dos.resolve(name);
+      if (p.error || p.device || !p.drive.lazy) return;
+      if (p.drive.files.has(p.path)) p.drive.get(p.path); else if (p.drive.dirs.has(p.path)) p.drive.children(p.path);
+    };
+    const path = (this.get('PATH') ?? '').split(';').map((d) => d.trim()).filter(Boolean).map((d) => (/[\\:]$/.test(d) ? d : d + '\\'));
+    const sizes = /\bcopy\b/i.test(line);
+    for (const word of line.split(/[\s,;=<>|+()"@]+/).filter((w) => w && !w.startsWith('/'))) {
+      const folder = word.replace(/[^\\/:]*$/, '');
+      if (folder) look(folder); // (GAMES\NUL asks for the folder)
+      const files = wild(word) ? dos.globFiles(word) : sizes && this.folder(word) ? dos.globFiles(Batch.allIn(word)) : [];
+      if (files.length) files[0].drive.stat(files.map((f) => f.path));
+      if (wild(word)) continue;
+      const ends = /\.[^.\\/]*$/.test(word) ? [''] : ['', '.COM', '.EXE', '.BAT'];
+      for (const dir of folder ? [''] : ['', ...path]) for (const e of ends) look(dir + word + e);
     }
   }
   lines() {
@@ -81,11 +115,17 @@ export class Batch {
       const f = this.s.frames.at(-1);
       if (!f) return 'done';
       // (the rest of a FOR comes before the next line)
-      if (f.queue.length) { if (this.command(f.queue.shift(), true)) return 'started'; continue; }
+      if (f.queue.length) {
+        if (!this.prepared(f.queue[0])) return 'wait';
+        if (this.command(f.queue.shift(), true)) return 'started';
+        continue;
+      }
       if (f.line >= f.lines.length) { this.s.frames.pop(); continue; }
-      const line = f.lines[f.line++];
-      if (/^\s*:/.test(line)) continue; // a label
-      if (this.command(this.expand(line, f), true)) return 'started';
+      if (/^\s*:/.test(f.lines[f.line])) { f.line++; continue; } // a label
+      const line = this.expand(f.lines[f.line], f);
+      if (!this.prepared(line)) return 'wait';
+      f.line++;
+      if (this.command(line, true)) return 'started';
     }
     return 'more';
   }
@@ -138,7 +178,9 @@ export class Batch {
     if (p.device) return { dev: p.device, refs: 1 };
     if (p.error || (!append || !p.drive.files.has(p.path)) && !dos.writeFile(p.letter, p.path, new Uint8Array(0))) return null;
     const e = dos.openFile(p.letter, p.drive, p.path, 2);
-    e.pos = p.drive.files.get(p.path).size;
+    const f = p.drive.get(p.path);
+    p.drive.own(f); // (a program's output comes character by character: that can't wait)
+    e.pos = f.size;
     return e;
   }
   /** < file: standard input comes from there; what it was before returns after the command (inputBack). */
@@ -480,7 +522,7 @@ export class Batch {
     for (const f of files) {
       const name = Batch.rename(to, f.name), path = f.path.slice(0, f.path.length - f.name.length) + name;
       if (!isDosName(name) || f.drive.exists(path)) { this.print('Duplicate file name or file not found\r\n'); return; }
-      f.drive.files.set(path, f.drive.files.get(f.path)); f.drive.files.delete(f.path);
+      f.drive.move(f.path, path);
       dos.changed(f.letter, f.path); dos.changed(f.letter, path);
     }
   }
