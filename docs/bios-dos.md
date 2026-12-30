@@ -216,7 +216,7 @@ output, error, AUX and PRN. Up to 20 handles can be open.
 
 | AH | Function | Input | Result |
 |----|----------|-------|--------|
-| 0Eh | select drive | DL = drive (2 = C:, 3 = D:) | AL = 5 (number of drive letters) |
+| 0Eh | select drive | DL = drive (2 = C:, 3 = D:) | AL = number of drive letters: 5 (up to E:), or more if there is a drive after E: |
 | 19h | current drive | | AL = drive (2 = C:) |
 | 1Ah | set the DTA | DS:DX = 43-byte buffer for find first/next | |
 | 2Fh | get the DTA | | ES:BX |
