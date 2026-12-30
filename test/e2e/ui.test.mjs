@@ -262,7 +262,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
       });
 
-      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h), 320x200 in 65,536 (10Eh) and 16.8 million colours (10Fh)', async () => {
+      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h), 320x200 in 65,536 (10Eh) and 16.8 million colours (10Fh), 8-bit palette', async () => {
         await runAndWait('org 100h\n  mov ax, 12h\n  int 10h\n  mov ax, 0C0Eh\n  mov cx, 639\n  mov dx, 479\n  int 10h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.canvas.width === 640 && window.__pocketasm.canvas.height === 480); // drawn by the next display frame
         const px = (x, y) => page.evaluate(([x, y]) => [...window.__pocketasm.canvas.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
@@ -282,6 +282,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 10Fh\n  int 10h\n  push 0A000h\n  pop es\n  mov dword [es:4], 0FF8123h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.machine.frame?.bits === 32 && window.__pocketasm.canvas.getContext('2d').getImageData(1, 0, 1, 1).data[2] === 0x23);
         assert.deepEqual(await px(1, 0), [0xff, 0x81, 0x23], 'a 32-bit pixel');
+        await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 101h\n  int 10h\n  mov ax, 4F08h\n  mov bx, 0800h\n  int 10h\n  mov ax, 1010h\n  mov bx, 9\n  mov dh, 0F1h\n  mov cx, 8123h\n  int 10h\n  mov ax, 0C09h\n  mov cx, 3\n  xor dx, dx\n  int 10h\n  xor ax, ax\n  int 16h\n');
+        await page.waitForFunction(() => window.__pocketasm.machine.frame?.palBits === 8 && window.__pocketasm.canvas.width === 640 && window.__pocketasm.canvas.getContext('2d').getImageData(3, 0, 1, 1).data[0] > 0);
+        assert.deepEqual(await px(3, 0), [0xf1, 0x81, 0x23], 'a palette colour with 8 bits each');
       });
     });
 
