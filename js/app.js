@@ -836,9 +836,12 @@ function updateTrustBar() {
   $('trustbar').hidden = !n;
   if (n) {
     const what = `${n} file${n === 1 ? '' : 's'} or folder${n === 1 ? '' : 's'}`;
-    $('trust-text').textContent = (barDisk ? `Programs changed ${what} on ${diskName(barDisk)}, in a copy (the folder itself is unchanged).`
+    const text = (barDisk ? `Programs changed ${what} on ${diskName(barDisk)}, in a copy (the folder itself is unchanged).`
       : `Programs changed ${what} in a copy of this folder (the folder itself is unchanged).`) + (more ? ` (${more} more)` : '');
-    $('trust-allow').textContent = barDisk ? 'Trust this disk' : 'Trust this folder';
+    // (only a new text: a program that writes all the time would have the browser draw the page again each time)
+    if ($('trust-text').textContent !== text) $('trust-text').textContent = text;
+    const allow = barDisk ? 'Trust this disk' : 'Trust this folder';
+    if ($('trust-allow').textContent !== allow) $('trust-allow').textContent = allow;
     $('trust-allow').title = `Let programs write to this ${barDisk ? 'disk' : 'folder'} directly from now on`;
     $('trust-allow').hidden = !!barDisk?.trusted;
   }
