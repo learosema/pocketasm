@@ -1514,7 +1514,8 @@ const batchLine = () => (machine.batch?.line && !machine.batch.done ? ` · ${mac
 const collectLine = () => (collecting && !collecting.ended ? ` · ${count(collecting.found, 'program')} collected` : '');
 const count = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
 const progressLine = () => batchLine() + collectLine();
-const runningText = () => withHint(`Running…${progressLine()}`);
+const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '');
+const runningText = () => withHint(`Running…${progressLine()}${readingLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
 function stopRun() {
@@ -1556,8 +1557,8 @@ function renderLoop() {
   if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); if ($('speed').value === 'max') showMaxSpeed(); }
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
-  if (machine.cpu.waiting !== waitShown || progressLine() !== progressShown) {
-    waitShown = machine.cpu.waiting; progressShown = progressLine();
+  if (machine.cpu.waiting !== waitShown || progressLine() + readingLine() !== progressShown) {
+    waitShown = machine.cpu.waiting; progressShown = progressLine() + readingLine();
     status(waitShown ? `Waiting for a key…${matchMedia('(pointer: coarse)').matches ? '' : ' (click the screen first)'}${progressShown}` : runningText());
   }
   rafId = raf(renderLoop);
@@ -1707,7 +1708,7 @@ function finishStep(res) {
   render();
   updateDebug(true, true);
   if (res === 'ok') status(`Step · ${hex4(machine.cpu.s[CS])}:${hex4(machine.cpu.ip)}`);
-  else if (res === 'wait') status('Waiting for a key (press one, then step again)');
+  else if (res === 'wait') status(machine.reading ? `Still reading ${machine.reading} (step again)` : 'Waiting for a key (press one, then step again)');
   else handleStop(res);
 }
 $('btn-step').addEventListener('click', stepInto);

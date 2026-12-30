@@ -13,6 +13,7 @@
 import { adaptIpf, AUTO_START, AUTO_WINDOW_MS } from './pace.js';
 import { Machine } from './machine.js';
 import { Drive, ATTR } from './dosfs.js';
+import { DiskDrive } from './diskdrive.js';
 import { MEM_SIZE } from '../x86.js';
 import { collectPrograms } from '../collect.js';
 
@@ -22,7 +23,9 @@ m.jitDeferred = true; // (compiled between frames, a few ms at a time: a burst o
 
 // DOS drives: the project's drives (C: and pasm.json "drives") come from the UI, which owns the project; what a program
 // changes on them goes back to the UI ({type: 'fs'}), which saves it.
+// Folders of the device (disks) are read here, when a program needs something (diskdrive.js).
 let fsVersion = 0;
+const disks = new Map(); // drive letter -> DiskDrive
 let uiChange = false; // changes the UI makes aren't reported back
 const pendingFs = new Map();
 const written = new Map(); // what the program changed since it was loaded (goes into a saved state)
@@ -43,7 +46,7 @@ function sendFsChanges() {
 /** A file or directory as it is now: { letter, path, data } / { dir: true } / { deleted: true }; null if the drive is gone. */
 function fileChange(letter, path) {
   const d = m.dos.drives[letter];
-  if (!d) return null;
+  if (!d || d.lazy) return null; // (what programs write to a disk stays in the worker's copy)
   const f = d.files.get(path);
   return f ? { letter, path, data: f.data.slice(0, f.size) } : d.dirs.has(path) ? { letter, path, dir: true } : { letter, path, deleted: true };
 }
@@ -75,6 +78,8 @@ const SILENCE_HOLD_MS = 1000;
 const MIDI_LATENCY_MS = 40; // external MIDI is sent this far ahead, so the bytes of a time slice keep their relative timing
 const PIT_HZ = 1193182; // keep streaming (silence too) this long after the last sound, so short gaps don't drain the worklet
 
+const STEP_WAIT_MS = 2000;
+const DISK_SHOWN_MS = 300; // the UI hears of a DOS call that waits for a disk after this long
 const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (pause, keys) get through
 
 let fontSent = -1; // font RAM version the UI has
@@ -104,6 +109,7 @@ function snapshot() {
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
       batch: m.batch?.info ?? null,
+      reading: m.dos.waiting && performance.now() - m.dos.waiting.since > DISK_SHOWN_MS ? m.dos.waiting.path : null,
       mouse: m.mouse, fpu: m.fpu, sse: m.sse, pm: m.pm,
       memWin: memWin ? { addr: memWin.addr, ...m.peekLinear(memWin.addr, memWin.len) } : null,
     },
@@ -285,6 +291,18 @@ const COMMANDS = {
       m.dos.mount(letter, d);
     }
     if (!m.dos.drives.C) m.dos.mount('C', new Drive());
+    for (const [letter, d] of disks) if (!m.dos.drives[letter]) m.dos.mount(letter, d); // (the project's own letters come first)
+    fsVersion++;
+  },
+  /** The folders of the device that are drives: { D: FileSystemDirectoryHandle, … } replaces all of them. */
+  setDisks({ handles }) {
+    for (const [l, d] of disks) if (m.dos.drives[l] === d) m.dos.unmount(l);
+    disks.clear();
+    for (const [letter, handle] of Object.entries(handles)) {
+      const d = new DiskDrive(handle);
+      disks.set(letter, d);
+      if (!m.dos.drives[letter]) m.dos.mount(letter, d);
+    }
     fsVersion++;
   },
   fsApply({ changes }) { uiChange = true; try { for (const c of changes) applyFs(c); } finally { uiChange = false; } fsVersion++; },
@@ -301,7 +319,15 @@ const COMMANDS = {
   },
   go() { startRunning(); },
   pause() { running = false; m.until = null; },
-  step() { running = false; const r = m.stepOne(); checkPrograms(); sendMidi(); return r; },
+  async step() {
+    running = false;
+    let r = m.stepOne();
+    // a DOS call that reads a disk is one step (if the disk doesn't answer for a while, the next step goes on waiting)
+    for (const end = performance.now() + STEP_WAIT_MS; r === 'wait' && m.dos.waiting && performance.now() < end; r = m.stepOne()) {
+      await Promise.race([m.dos.settled(), new Promise((resolve) => setTimeout(resolve, STEP_WAIT_MS))]);
+    }
+    checkPrograms(); sendMidi(); return r;
+  },
   stepOver({ nextAddr }) {
     running = false;
     const r = m.stepOver(nextAddr);

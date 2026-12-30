@@ -279,6 +279,7 @@ export class Machine {
       return { psp, resident: this._resident(psp) };
     }
     if (res === 'error') throw new Error(`${name}: ${this.cpu.error}`);
+    if (res === 'wait' && this.dos.waiting) throw new Error(`${name} needs ${this.dos.waiting.path}, which isn't read yet`);
     if (res === 'wait') throw new Error(`${name} waits for a key (autoexec programs must end or stay resident by themselves)`);
     throw new Error(`${name} is still running after ${this.autoexecBudget / 1e6} million instructions (autoexec programs must end or stay resident)`);
   }

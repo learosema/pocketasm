@@ -2617,6 +2617,59 @@ buf times 5 db 0`);
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
+  describe('a folder of the device as a disk', () => {
+    it('a program reads it in the worker, and what it writes stays in the copy', async () => {
+      const page = await openApp(browser, server.url);
+      const src = `org 100h
+  mov ax, 3D02h
+  mov dx, name
+  int 21h
+  jc done
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 5
+  mov dx, buf
+  int 21h
+  mov ah, 40h        ; (after the 5 bytes)
+  mov cx, 3
+  mov dx, new
+  int 21h
+  mov ax, 4200h
+  xor cx, cx
+  xor dx, dx
+  int 21h
+  mov ah, 3Fh
+  mov cx, 50
+  mov dx, buf
+  int 21h
+  mov cx, ax
+  mov bx, 1
+  mov ah, 40h
+  mov dx, buf
+  int 21h
+done:
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+new db 'NEW'
+buf rb 50`;
+      const r = await page.evaluate(async (src) => {
+        const root = await navigator.storage.getDirectory(), disk = await root.getDirectoryHandle('disk', { create: true });
+        const games = await disk.getDirectoryHandle('games', { create: true }), fh = await games.getFileHandle('track.dat', { create: true });
+        const w = await fh.createWritable(); await w.write('the track'); await w.close();
+        const { assemble } = await import('./js/asm.js'), { machine } = window.__pocketasm;
+        await machine.setDisks({ D: disk });
+        await machine.setDrives({ C: { files: [], dirs: [] } }); // (the project's drives are sent again when it changes)
+        await machine.load(assemble(src).bytes, 0x100);
+        const end = new Promise((ok) => { machine.onStop = ok; });
+        machine.go();
+        return { how: await end, output: machine.output, file: await (await fh.getFile()).text() };
+      }, src);
+      assert.deepEqual(r, { how: 'exit', output: 'the tNEWk', file: 'the track' });
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+  });
+
   describe('DOS files, standard input and the command line', () => {
     let page;
     before(async () => { page = await openApp(browser, server.url); });

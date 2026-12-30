@@ -2,53 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Project, FolderBackend, CONFIG_FILE, encodeText, decodeText } from '../js/project.js';
-
-const fail = (name) => { throw Object.assign(new Error(name), { name }); };
-
-/** A FileSystemDirectoryHandle in memory. `put` and `del` change it like another program would. */
-class Dir {
-  kind = 'directory';
-  items = new Map();
-  static clock = 1000;
-  async* entries() { if (this.broken) fail('NotAllowedError'); yield* [...this.items]; }
-  async getDirectoryHandle(name, { create = false } = {}) {
-    const h = this.items.get(name);
-    if (h && h.kind !== 'directory') fail('TypeMismatchError');
-    if (!h && !create) fail('NotFoundError');
-    if (!h) this.items.set(name, new Dir());
-    return this.items.get(name);
-  }
-  async getFileHandle(name, { create = false } = {}) {
-    const h = this.items.get(name);
-    if (h && h.kind !== 'file') fail('TypeMismatchError');
-    if (!h && !create) fail('NotFoundError');
-    if (!h) this.items.set(name, fileHandle(new Uint8Array(0)));
-    return this.items.get(name);
-  }
-  async removeEntry(name, { recursive = false } = {}) {
-    const h = this.items.get(name);
-    if (!h) fail('NotFoundError');
-    if (h.kind === 'directory' && h.items.size && !recursive) fail('InvalidModificationError');
-    this.items.delete(name);
-  }
-  at(path) { return path.split('/').reduce((d, part) => d?.items?.get(part), this); }
-  put(path, text) {
-    const parts = path.split('/'), name = parts.pop();
-    let d = this;
-    for (const part of parts) { if (!d.items.has(part)) d.items.set(part, new Dir()); d = d.items.get(part); }
-    d.items.set(name, fileHandle(encodeText(text)));
-  }
-  del(path) { const parts = path.split('/'), name = parts.pop(); (parts.length ? this.at(parts.join('/')) : this).items.delete(name); }
-  text(path) { const h = this.at(path); return h ? decodeText(h.data) : null; }
-}
-function fileHandle(data) {
-  const h = {
-    kind: 'file', data, time: ++Dir.clock, writes: 0,
-    async getFile() { const d = h.data; return { size: d.length, lastModified: h.time, arrayBuffer: async () => d.slice().buffer }; },
-    async createWritable() { let d; return { write: async (x) => { d = x; }, close: async () => { h.data = d; h.time = ++Dir.clock; h.writes++; } }; },
-  };
-  return h;
-}
+import { Dir } from './fake-folder.mjs';
 
 async function open(files, { trusted = false } = {}) {
   const dir = new Dir();

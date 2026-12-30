@@ -9,7 +9,7 @@
 extern "C" __attribute__((import_module("env"), import_name("host_time"))) void host_time(int32_t *out);
 // DOS file, directory and handle functions (INT 21h), implemented by the host (js/core/dosfs.js). The host reads and
 // writes the registers and memory directly. Returns 1 = done, 0 = unsupported function, 0x100 + n = do the I/O on
-// device n (0 stdin, 1 stdout, 2 stderr, 3 aux, 4 prn) here.
+// device n (0 stdin, 1 stdout, 2 stderr, 3 aux, 4 prn) here, Machine::HOST_WAIT = nothing done yet, call it again.
 extern "C" __attribute__((import_module("env"), import_name("host_dos"))) int32_t host_dos(int32_t ah);
 // the JIT (js/core/jit/): compile the code at cs:ip (returns a function table index, 0 if it can't); code made from
 // bytes in [lin, lin + len) is invalid now (the host drops those functions and clears their jitCode bits)
@@ -798,6 +798,7 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
     case 0x30: cpu.setReg(0, 2, 0x0005); cpu.setReg(3, 2, 0); cpu.setReg(1, 2, 0); break; // DOS 5.0
     default: {
       const int32_t res = host_dos(int32_t(ah));
+      if (res == HOST_WAIT) { cpu.waiting = 3; return false; } // (the folder behind the drive is being read)
       if (res >= 0x100) return deviceIo(ah, res - 0x100);
       // unsupported: CF and AX = 1; the long file name functions (71xxh) answer AX = 7100h like DOS without LFN support
       // (programs test for that and fall back to the short-name functions)
