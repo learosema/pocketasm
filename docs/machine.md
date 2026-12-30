@@ -75,7 +75,7 @@ shape, so 640 × 200 and 640 × 350 pixels are stretched like on a monitor.
   320 × 200 with 4 pages (Mode Y), 320 × 240 (Mode X), 320 × 400, 360 wide and other tweaked modes, page flipping,
   hardware scrolling, split screen, latch copies, write modes 0–3, read modes 0–1. The picture follows the CRTC
   registers, and a new start address takes effect at the next vertical retrace, so page flips don't tear.
-- **Palette (DAC):** port `3C8h` = index to write, then three writes to `3C9h` (red, green, blue, 0–63 each); `3C7h` =
+- **Palette (DAC):** port `3C8h` = index to write, then three writes to `3C9h` (red, green, blue, 0–63 each, or 0–255 after [4F08h](bios-dos.md#vesa-vbe)); `3C7h` =
   index to read, then three reads from `3C9h`. `3C6h` is the pixel mask. INT 10h/10xxh sets and reads the palette too.
 - **Retrace:** port `3DAh` bit 3 is 1 during the vertical retrace (the last 10% of each of the 70 frames per second).
   Wait for it to change the palette or the screen without flicker. Reading `3DAh` also resets the attribute

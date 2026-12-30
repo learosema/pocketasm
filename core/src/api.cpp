@@ -179,6 +179,7 @@ EXPORT(pa_render_frame) void pa_render_frame(int live) { M.renderFrame(live != 0
 EXPORT(pa_frame) uint8_t *pa_frame() { return M.frame; }
 EXPORT(pa_frame_size) uint32_t pa_frame_size() { return (M.frameW << 16) | M.frameH; }
 EXPORT(pa_frame_bits) uint32_t pa_frame_bits() { return M.frameBits; }
+EXPORT(pa_frame_pal_bits) uint32_t pa_frame_pal_bits() { return M.dac8 ? 8 : 6; }
 EXPORT(pa_frame_pal) uint8_t *pa_frame_pal() { return M.framePal; }
 static uint8_t videoInfoBuf[32];
 EXPORT(pa_video_info) uint8_t *pa_video_info() { M.videoInfo(videoInfoBuf); return videoInfoBuf; }

@@ -18,7 +18,7 @@ enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT,
 class Machine {
 public:
   uint8_t mem[MEM_TOTAL + SVGA_SIZE]; // RAM, then the VESA modes' video memory (svga)
-  uint8_t pal[768];
+  uint8_t pal[768]; // the DAC: red, green, blue with 6 bits each (8 with dac8)
   uint8_t bpMap[0x100000 / 8]; // breakpoints by linear address
   uint32_t bpCount = 0;
   CPU cpu;
@@ -53,7 +53,7 @@ public:
   static constexpr uint32_t FRAME_BYTES = 1024 * 768 * 4;
   static_assert(FRAME_BYTES >= FRAME_MAX * 2);
   alignas(4) uint8_t frame[FRAME_BYTES];
-  uint8_t framePal[768];     // the frame's colours (6-bit RGB): the DAC in 256-colour modes, else the 16 colours
+  uint8_t framePal[768];     // the frame's colours (6-bit RGB, 8-bit with dac8): the DAC in 256-colour modes, else the 16 colours
   // the kinds of video modes (by BIOS mode number, see video.cpp)
   enum VideoKind : uint8_t { V_TEXT = 0, V_CGA4 = 1, V_CGA2 = 2, V_PLANAR = 3, V_256 = 4, V_VESA = 5 };
   // VESA (VBE 2.0, 256 colours or 15/16/32 bits per pixel): 4 MB of video memory; the 64 KB window at A000:0000 is the
@@ -69,6 +69,11 @@ public:
   void vesaSync();
   bool vesaSetMode(uint32_t bx);
   void int10Vbe(uint32_t al);
+  uint8_t dac8 = 0;                        // 4F08h: the DAC has 8 bits per colour (only in VESA modes with 256 colours)
+  uint8_t dacMask() const { return dac8 ? 0xff : 0x3f; }
+  bool dac8Allowed() const { return vesaMode && vesaBytes() == 1; }
+  void setDac8(bool on);
+  uint32_t videoState(uint32_t parts, uint32_t at, int dir); // 4F04h
   uint32_t videoKind() const;
   uint32_t gfxWidth() const;
   uint32_t gfxHeight() const;

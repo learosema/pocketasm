@@ -451,7 +451,7 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
     case 0x3c7: dacReadIdx = v; dacReadPhase = 0; break;
     case 0x3c8: dacWriteIdx = v; dacPhase = 0; break;
     case 0x3c9:
-      pal[dacWriteIdx * 3 + dacPhase] = uint8_t(v & 63);
+      pal[dacWriteIdx * 3 + dacPhase] = uint8_t(v & dacMask());
       paletteVersion++;
       if (++dacPhase == 3) { dacPhase = 0; dacWriteIdx = (dacWriteIdx + 1) & 0xff; }
       break;
@@ -737,11 +737,11 @@ void Machine::int10Palette(uint32_t al) {
       paletteVersion++;
       break;
     case 0x1a: cpu.setReg(3, 1, (a[0x10] >> 7) & 1); cpu.setReg(7, 1, a[0x10] & 0x80 ? a[0x14] & 15 : (a[0x14] >> 2) & 3); break;
-    case 0x10: { uint32_t i = r[3] & 0xff; pal[i * 3] = (r[2] >> 8) & 63; pal[i * 3 + 1] = (r[1] >> 8) & 63; pal[i * 3 + 2] = r[1] & 63; paletteVersion++; break; }
+    case 0x10: { uint32_t i = r[3] & 0xff; pal[i * 3] = (r[2] >> 8) & dacMask(); pal[i * 3 + 1] = (r[1] >> 8) & dacMask(); pal[i * 3 + 2] = r[1] & dacMask(); paletteVersion++; break; }
     case 0x12: { // set block: BX=first, CX=count, ES:DX=table of RGB triplets
       uint32_t p = r[2] & 0xffff;
       uint32_t first = r[3] & 0xffff, cnt = r[1] & 0xffff;
-      for (uint32_t k = 0; k < cnt && first + k < 256; k++) for (int c = 0; c < 3; c++) pal[(first + k) * 3 + c] = cpu.rb(ES, p++) & 63;
+      for (uint32_t k = 0; k < cnt && first + k < 256; k++) for (int c = 0; c < 3; c++) pal[(first + k) * 3 + c] = cpu.rb(ES, p++) & dacMask();
       paletteVersion++;
       break;
     }

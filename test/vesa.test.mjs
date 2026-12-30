@@ -1,6 +1,6 @@
 // VESA BIOS extensions (round 6, phase 3): INT 10h AX=4F00h-4F09h, modes with 256 colours and 15, 16 and 32 bits
 // per pixel, 4 MB of video memory through a 64 KB window at A000:0000 (bank switching) and as a linear frame buffer,
-// logical line length and display start.
+// logical line length, display start, the 8-bit DAC and saving and restoring the state.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { run } from './helpers.mjs';
@@ -503,6 +503,285 @@ gdtr: dw 31
     const f = m.renderFrame(true), at = (x, y) => f.pixels[y * 640 + x];
     assert.deepEqual([at(0, 0), at(7, 0), at(8, 0), at(0, 300), at(1, 300), at(0, 479)], [0xffffff, 0xffffff, 0x102030, 0xabcdef, 0x102030, 0x102030]);
     assert.deepEqual([at(638, 479), at(639, 479)], [0x11, 0x22]);
+  });
+
+  it('AX=4F08h: 8 bits per colour in the 256-colour modes, through 4F09h, INT 10h/10h and the ports', () => {
+    const { m, r } = run(`org 100h
+  mov di, info
+  mov ax, 4F00h
+  int 10h
+  mov ax, 13h
+  int 10h
+  mov ax, 4F08h            ; mode 13h: stays at 6 bits
+  mov bx, 0800h
+  int 10h
+  mov [vga], bh
+  mov ax, 4F02h
+  mov bx, 101h
+  int 10h
+  mov dx, 3C8h             ; entry 1 with 6 bits
+  mov al, 1
+  out dx, al
+  inc dx
+  mov al, 0FFh
+  out dx, al
+  mov al, 20h
+  out dx, al
+  xor al, al
+  out dx, al
+  mov ax, 4F08h
+  mov bx, 0800h
+  int 10h
+  mov [res], ax
+  mov [now], bh
+  mov di, cols             ; entry 2: 4F09h
+  mov ax, 4F09h
+  xor bl, bl
+  mov cx, 1
+  mov dx, 2
+  int 10h
+  mov ax, 1010h            ; entry 3: INT 10h AX=1010h
+  mov bx, 3
+  mov dh, 0C1h
+  mov cx, 0C2C3h
+  int 10h
+  mov dx, 3C8h             ; entry 4: the ports
+  mov al, 4
+  out dx, al
+  inc dx
+  mov al, 0D1h
+  out dx, al
+  mov al, 0D2h
+  out dx, al
+  mov al, 0D3h
+  out dx, al
+${WAIT}  mov ax, 4F08h            ; back to 6 bits
+  mov bx, 0600h
+  int 10h
+  mov [six], bh
+  mov dx, 3C7h
+  mov al, 2
+  out dx, al
+  mov dx, 3C9h
+  in al, dx
+  mov [red], al
+  mov ax, 4F08h
+  mov bx, 0800h
+  int 10h
+  mov ax, 4F02h            ; a new mode: 6 bits again
+  mov bx, 103h
+  int 10h
+  mov ax, 4F08h
+  mov bl, 1
+  int 10h
+  mov [new], bh
+  mov ax, 4F02h            ; no palette, no DAC width
+  mov bx, 111h
+  int 10h
+  mov ax, 4F08h
+  mov bx, 0800h
+  int 10h
+  mov [high], ax
+${WAIT}res dw 0
+high dw 0
+vga db 0
+now db 0
+six db 0
+red db 0
+new db 0
+cols db 0A3h, 0A2h, 0A1h, 0
+info db 256 dup (0)`);
+    const b = (name) => m.mem[sym(m, r, name)];
+    assert.equal(word(m, sym(m, r, 'info') + 10) & 1, 1, 'the DAC can switch');
+    assert.deepEqual([b('vga'), word(m, sym(m, r, 'res')), b('now')], [6, 0x004f, 8]);
+    const f = m.renderFrame(true);
+    assert.equal(f.palBits, 8);
+    assert.deepEqual([...f.pal.subarray(3, 15)], [0xff, 0x82, 0, 0xa1, 0xa2, 0xa3, 0xc1, 0xc2, 0xc3, 0xd1, 0xd2, 0xd3], 'entry 1 keeps its colour');
+    m.keyRaw(0x1c, 13, true); m.run(200000);
+    assert.deepEqual([b('six'), b('red'), b('new'), word(m, sym(m, r, 'high'))], [6, 0xa1 >> 2, 6, 0x034f]);
+    assert.equal(m.renderFrame(true).palBits, 6);
+  });
+
+  it('AX=4F04h saves and restores the state: a VESA picture comes back after text mode, and the text screen with its font', () => {
+    const { m, r } = run(`org 100h
+  mov ax, 4F04h            ; the size of all parts
+  xor dl, dl
+  mov cx, 15
+  int 10h
+  mov [size], bx
+  mov ax, 1100h            ; the text screen: an own glyph for 'A', the cursor at (5, 3)
+  mov bx, 1000h
+  mov cx, 1
+  mov dx, 'A'
+  mov bp, glyph
+  int 10h
+  mov ah, 2
+  xor bh, bh
+  mov dx, 0305h
+  int 10h
+  mov bx, txt
+  mov dl, 1
+  call state
+  mov ax, 4F02h            ; a VESA mode with everything changed
+  mov bx, 4101h
+  int 10h
+  mov ax, 4F06h
+  xor bl, bl
+  mov cx, 1024
+  int 10h
+  mov ax, 4F07h
+  xor bx, bx
+  mov cx, 100
+  mov dx, 10
+  int 10h
+  mov ax, 4F08h
+  mov bx, 0800h
+  int 10h
+  mov ax, 1010h
+  mov bx, 9
+  mov dh, 0F1h
+  mov cx, 0F2F3h
+  int 10h
+  mov ax, 0C09h
+  mov cx, 300
+  mov dx, 200              ; byte 205100: bank 3
+  int 10h
+  mov ax, 4F05h
+  xor bx, bx
+  mov dx, 3
+  int 10h
+  push 0A000h
+  pop fs
+  mov byte [fs:205101 - 3 * 65536], 9
+  mov bx, svga
+  mov dl, 1
+  call state
+${WAIT}  mov bx, txt              ; the debugger's screen
+  mov dl, 2
+  call state
+  mov ax, 4F03h
+  int 10h
+  mov [mode1], bx
+${WAIT}  mov ax, 13h              ; another graphics mode
+  int 10h
+  mov byte [fs:205101 - 3 * 65536], 77h
+  mov bx, svga             ; the program's screen
+  mov dl, 2
+  call state
+  mov [res], ax
+  mov ax, 4F03h
+  int 10h
+  mov [mode2], bx
+  mov ax, 4F05h
+  mov bx, 0100h
+  int 10h
+  mov [bank], dx
+  mov al, [fs:205101 - 3 * 65536]
+  mov [pix], al
+${WAIT}  int 20h
+state: mov ax, 4F04h
+  mov cx, 15
+  int 10h
+  ret
+size dw 0
+res dw 0
+mode1 dw 0
+mode2 dw 0
+bank dw 0
+pix db 0
+glyph db 16 dup (0A5h)
+txt db 1088 dup (0)
+svga db 1088 dup (0)`);
+    const w = (name) => word(m, sym(m, r, name)), key = () => { m.keyRaw(0x1c, 13, true); m.keyRaw(0x1c, 13, false); m.run(300000); };
+    const picture = () => { const f = m.renderFrame(true); return { w: f.width, h: f.height, bits: f.palBits, pal: [...f.pal], px: Buffer.from(f.pixels).toString('latin1') }; };
+    assert.equal(w('size'), 17);
+    const before = picture();
+    assert.deepEqual([before.w, before.h, before.bits, before.pal.slice(27, 30)], [640, 480, 8, [0xf1, 0xf2, 0xf3]]);
+    assert.equal(before.px.charCodeAt((200 - 10) * 640 + 200), 9);
+    key();
+    assert.deepEqual([m.video.graphics, w('mode1'), m.cursorX, m.cursorY], [false, 3, 5, 3]);
+    assert.deepEqual([...m.fontRam.subarray(65 * 32, 65 * 32 + 16)], new Array(16).fill(0xa5), 'the glyph is still there');
+    assert.deepEqual([...m.pal.subarray(9, 12)], [0, 42, 42], 'the text palette, 6 bits again');
+    key();
+    assert.deepEqual([w('res'), w('mode2'), w('bank'), m.mem[sym(m, r, 'pix')]], [0x004f, 0x4101, 3, 9]);
+    assert.ok(JSON.stringify(picture()) === JSON.stringify(before), 'the same picture, colours, line length and start');
+  });
+
+  it('AX=4F04h: single parts and their sizes, Mode X, bad input, and a buffer full of garbage', () => {
+    const { m, r } = run(`org 100h
+  mov si, sizes
+  mov cx, 1
+next: mov ax, 4F04h
+  xor dl, dl
+  int 10h
+  mov [si], bx
+  add si, 2
+  shl cx, 1
+  cmp cx, 16
+  jb next
+  mov ax, 4F04h            ; no such subfunction
+  mov dl, 3
+  mov cx, 15
+  int 10h
+  mov [bad1], ax
+  mov ax, 4F04h            ; no parts
+  xor dx, dx
+  xor cx, cx
+  int 10h
+  mov [bad2], ax
+  mov ax, 13h              ; Mode X: chain-4 off
+  int 10h
+  mov dx, 3C4h
+  mov ax, 0604h
+  out dx, ax
+  push 0A000h
+  pop fs
+  mov ax, 0F02h
+  out dx, ax
+  mov byte [fs:7], 5       ; pixels 28-31
+  mov ax, 4F04h
+  mov dl, 1
+  mov cx, 1
+  mov bx, buf
+  int 10h
+  mov ax, 93h              ; mode 13h, the memory kept
+  int 10h
+  mov ax, 4F04h
+  mov dl, 2
+  mov cx, 1
+  mov bx, buf
+  int 10h
+  mov al, [fs:7]
+  mov [pix], al
+${WAIT}  mov di, buf
+  mov cx, 1088
+  mov al, 0FFh
+  rep stosb
+  mov ax, 4F04h
+  mov dl, 2
+  mov cx, 15
+  mov bx, buf
+  int 10h
+  mov ax, 3                ; and still alive
+  int 10h
+  mov ax, 0E42h
+  int 10h
+  mov byte [alive], 1
+${WAIT}sizes dw 4 dup (0)
+bad1 dw 0
+bad2 dw 0
+pix db 0
+alive db 0
+buf db 1088 dup (0)`);
+    const s = sym(m, r, 'sizes');
+    assert.deepEqual([0, 2, 4, 6].map((o) => word(m, s + o)), [2, 1, 13, 1]);
+    assert.deepEqual([word(m, sym(m, r, 'bad1')), word(m, sym(m, r, 'bad2'))], [0x014f, 0x014f]);
+    assert.equal(m.mem[sym(m, r, 'pix')], 5, "Mode X's pixels are in the planes again");
+    m.renderFrame(true);
+    m.keyRaw(0x1c, 13, true); m.run(300000);
+    m.renderFrame(true);
+    assert.equal(m.cpu.error, null);
+    assert.deepEqual([m.mem[sym(m, r, 'alive')], m.video.graphics, m.mem[0xb8000]], [1, false, 0x42]);
   });
 
   it('refuses a linear frame buffer for VGA modes, and unknown modes; AX=4F0Ah is not supported', () => {
