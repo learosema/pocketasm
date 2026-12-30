@@ -25,7 +25,7 @@ export function makeTool({ name, cmd, args, header, mineHeader, toRef = (s) => s
 }
 
 /**
- * Assemble every line with both assemblers (in chunks of 300 separated by a marker) and compare the bytes.
+ * Assemble every line with both assemblers (in chunks of 300, separated by a marker) and compare the bytes.
  * Returns { total, rejected, diffs: [{ line, mine, ref }] }. Lines the reference rejects are skipped.
  */
 export function compareLines(tool, lines, chunk = 300) {
@@ -52,11 +52,16 @@ export function compareLines(tool, lines, chunk = 300) {
     });
     return true;
   };
-  for (let off = 0; off < lines.length; off += chunk) {
-    const part = lines.slice(off, off + chunk);
-    // some line was rejected by the reference: retry line by line and skip the rejected ones
-    if (!runChunk(part)) for (const l of part) if (!runChunk([l])) out.rejected++;
-  }
+  // The reference rejected some line: halve the chunk until the rejected lines are alone, and skip those. (A process
+  // per line, for every line of a rejected chunk, was most of these tests' time.)
+  const run = (part) => {
+    if (runChunk(part)) return;
+    if (part.length === 1) { out.rejected++; return; }
+    const half = part.length >> 1;
+    run(part.slice(0, half));
+    run(part.slice(half));
+  };
+  for (let off = 0; off < lines.length; off += chunk) run(lines.slice(off, off + chunk));
   return out;
 }
 
