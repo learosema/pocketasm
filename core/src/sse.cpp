@@ -287,10 +287,7 @@ void CPU::fxrstor() {
     fst[p] = f80ToDouble(m[i], se[i]);
   }
   ftw = 0;
-  for (int p = 0; p < 8; p++) {
-    const double v = fst[p];
-    fsetTag(p, !((tags >> p) & 1) ? 3 : v == 0 ? 1 : std::isfinite(v) ? 0 : 2);
-  }
+  for (int p = 0; p < 8; p++) fsetTag(p, (tags >> p) & 1 ? 0 : 3);
   for (int i = 0; i < 8; i++) { xmm[i][0] = x[i][0]; xmm[i][1] = x[i][1]; }
   fpuUsed = 1;
 }

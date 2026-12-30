@@ -17,6 +17,10 @@
 // - in/out call the core (with the instruction count so far, so retrace and timer reads see the right time); if the
 //   machine needs the run loop afterwards (interrupts may be deliverable, the VGA went planar, the mode changed), the
 //   region ends after the instruction.
+// - The FPU: the registers stay in the core's memory (every write goes there at once), a block keeps the ones it used in
+//   locals too. TOP is a local, inside a block an offset to it known here; the tag word is kept rotated so that the
+//   block's first ST(0) is at bit 0. What's rare ends the region before the instruction, so the interpreter does it
+//   exactly: an empty or full register stack, a NaN, a zero divisor, a result that doesn't fit where it's stored.
 // - Divide errors and anything not compiled end the region before the instruction: the interpreter runs it.
 import { T, OP, module } from './wasm.js';
 import { CF, PF, AF, ZF, SF, IF, DF, OF, ARITH, ES, CS, SS, key } from './x86.js';
@@ -48,6 +52,7 @@ class Fn {
   set(l) { this.used[l] |= 2; this.byte(OP.local_set); return this.u(l); }
   tee(l) { this.used[l] |= 2; this.byte(OP.local_tee); return this.u(l); }
   k(v) { this.byte(OP.i32_const); return this.s(v | 0); }
+  f64(v) { this.byte(OP.f64_const); return this.e(...new Uint8Array(new Float64Array([v]).buffer)); }
   k64(v) {
     let n = BigInt(v);
     this.byte(OP.i64_const);
@@ -81,13 +86,16 @@ export function generate(reg, lay, { chain = false } = {}) {
   const N = reg.blocks.length;
   // params: 0 budget, 1 pc (the block to start at), 2 acc (instructions the regions before it in a chain ran);
   // locals (i32): 3..10 r0-r7; 11 fk 12 fr 13 fa 14 fb 15 fl; 16..21 segment bases; 22 t 23 ta 24 tb 25 addr 26 ipx 27 b0
-  // 28 t2 29 off 30 hit 31 ex 32 eo 33 dl 34 tv; (i64) 35 q 36 q2; (i32) 37 lo 38 hi
+  // 28 t2 29 off 30 hit 31 ex 32 eo 33 dl 34 tv; (i64) 35 q 36 q2; (i32) 37 lo 38 hi; the FPU: 39 ft (TOP) 40 tw (tags, twice,
+  // ST(0) lowest) 41 sw 42 fip 43 fop 44 fdp 45 fno (not here: #NM, or the first FPU instruction); (f64) 46..53 registers
+  // by number from TOP at the block's start, 54 xa 55 xb 56 xr
   const L = { budget: 0, pc: 1, acc: 2, r: (n) => 3 + n, fk: 11, fr: 12, fa: 13, fb: 14, fl: 15, sb: (s) => 16 + s, t: 22, ta: 23, tb: 24,
-    addr: 25, ipx: 26, b0: 27, t2: 28, off: 29, hit: 30, ex: 31, eo: 32, dl: 33, tv: 34, q: 35, q2: 36, lo: 37, hi: 38 };
+    addr: 25, ipx: 26, b0: 27, t2: 28, off: 29, hit: 30, ex: 31, eo: 32, dl: 33, tv: 34, q: 35, q2: 36, lo: 37, hi: 38,
+    ft: 39, tw: 40, sw: 41, fip: 42, fop: 43, fdp: 44, fno: 45, st: (k) => 46 + k, xa: 54, xb: 55, xr: 56 };
   const f = new Fn();
   let blockNo = 0;
   const toL = () => N - 1 - blockNo + f.depth, toExit = () => N - blockNo + f.depth;
-  const brL = () => f.br(toL()), brExit = () => f.br(toExit());
+  const brL = () => { fpSync(); f.br(toL()); }, brExit = () => { fpSync(); f.br(toExit()); };
   const exitTo = (ip) => { f.k(ip).set(L.ipx); brExit(); };
   /** on to an offset in the code segment `cs` (the block's own, or after a far transfer: CS is set by then) */
   const goTo = (target, cs = reg.blocks[blockNo].cs) => {
@@ -168,7 +176,7 @@ export function generate(reg, lay, { chain = false } = {}) {
   const smcExit = (x, after) => {
     f.get(L.hit);
     f.If(() => {
-      reportHit(() => f.k(x.op === 'pusha' ? 36 : 4));
+      reportHit(() => f.k(x.op === 'pusha' ? 36 : x.dst === 'f64' || x.dst === 'i64' ? 8 : 4));
       giveBack(x.rem);
       if (after) after(); else f.k((x.addr + x.len) & 0xffff);
       f.set(L.ipx); brExit();
@@ -271,6 +279,192 @@ export function generate(reg, lay, { chain = false } = {}) {
   /** the selected index register (SI 6 / DI 7) as an offset; advancing it by L.dl */
   const idx = (n, a32) => { if (a32) f.get(L.r(n)); else getR(n, 2); };
   const adv = (n, a32) => { if (a32) f.get(L.r(n)).get(L.dl).e(OP.i32_add).set(L.r(n)); else { f.get(L.r(n)).get(L.dl).e(OP.i32_add); setR(n, 2); } };
+
+  /*
+   * The FPU inside a block (registers by number k from TOP at the block's start): d: ST(0) now; val: which are in their
+   * locals; known/full: whether a register is empty, as far as it's known; chg: tags to write; raw: mmRaw is cleared;
+   * c1: C1 is 0; last: [address, opcode] of the last instruction; ok: fno was checked. A branch out writes what's
+   * pending (fpSync) and leaves this as it is: the code after it goes on from the same state.
+   */
+  let fp, fpuUsed = false;
+  const fpReset = () => { fp = { d: 0, val: 0, known: 0, full: 0, chg: 0, raw: 0, c1: false, last: null, ok: false }; };
+  const fpSync = () => {
+    const tags = (mask) => { let v = 0; for (let k = 0; k < 8; k++) if ((mask >> k) & 1) v |= 0x30003 << (2 * k); return v; };
+    const { d, chg, full, last } = fp;
+    if (chg) f.get(L.tw).k(tags(chg & ~full)).e(OP.i32_or).k(~tags(chg & full)).e(OP.i32_and).set(L.tw);
+    if (d) { f.get(L.tw).k(2 * d).e(OP.i32_rotr).set(L.tw); f.get(L.ft).k(d).e(OP.i32_add).k(7).e(OP.i32_and).set(L.ft); }
+    if (last) f.k(last[0]).set(L.fip).k(last[1]).set(L.fop);
+  };
+  const fpu = (x) => {
+    const { m, src, dst } = x, nr = (i) => (fp.d + i) & 7, bit = (mask, k) => (mask >> k) & 1;
+    const rare = () => f.If(() => exitBefore(x)); // (the condition on the stack; before anything changed)
+    const phys = (k) => { f.get(L.ft); if (k) f.k(k).e(OP.i32_add).k(7).e(OP.i32_and); };
+    const slot = (k) => { phys(k); f.k(3).e(OP.i32_shl); };
+    /** register k has to be full (or empty): what isn't known is checked */
+    const need = (k, full) => {
+      if (bit(fp.known, k)) { if (bit(fp.full, k) !== full) { f.k(1); rare(); } return; }
+      f.get(L.tw).k(3 << (2 * k)).e(OP.i32_and).k(3 << (2 * k)).e(full ? OP.i32_eq : OP.i32_ne); rare();
+      fp.known |= 1 << k; if (full) fp.full |= 1 << k;
+    };
+    /** ST(i)'s local, its value loaded */
+    const st = (i) => {
+      const k = nr(i);
+      need(k, 1);
+      if (!bit(fp.val, k)) { slot(k); f.mem(OP.f64_load, 3, lay.FST).set(L.st(k)); fp.val |= 1 << k; }
+      return L.st(k);
+    };
+    const tag = (k, full) => { // (known from here on)
+      if (bit(fp.known, k) && bit(fp.full, k) === full) return;
+      fp.known |= 1 << k; fp.chg |= 1 << k;
+      if (full) fp.full |= 1 << k; else fp.full &= ~(1 << k);
+    };
+    const write = (k, local) => { slot(k); f.get(local).mem(OP.f64_store, 3, lay.FST); };
+    const clearRaw = (k) => { phys(k); f.k(0).mem(OP.i32_store8, 0, lay.MMRAW); };
+    const put = (i, local) => {
+      const k = nr(i);
+      if (local !== L.st(k)) f.get(local).set(L.st(k));
+      write(k, L.st(k));
+      if (!bit(fp.raw, k)) { clearRaw(k); fp.raw |= 1 << k; }
+      fp.val |= 1 << k; tag(k, 1);
+    };
+    const pop = (n) => { for (; n > 0; n--) { tag(nr(0), 0); fp.d = (fp.d + 1) & 7; } };
+    const clearC1 = () => { if (!fp.c1) f.get(L.sw).k(~0x200).e(OP.i32_and).set(L.sw); fp.c1 = true; };
+    /** nothing ends the region before this instruction any more (a memory operand's address is in L.addr) */
+    const commit = () => {
+      if (x.ctl) return;
+      fp.last = [((reg.blocks[blockNo].cs << 4) + x.addr) & 0xfffff, x.fop];
+      if (m) f.get(L.addr).set(L.fdp);
+    };
+    const nan = (local) => f.get(local).get(local).e(OP.f64_ne);
+    const wide = () => { plain(8); f.e(OP.i32_eqz); rare(); }; // 8 bytes in one access, or the interpreter
+    /** the memory operand as a double into `local` */
+    const operand = (local) => {
+      ea(m);
+      if (src === 'f64' || src === 'i64') {
+        wide();
+        f.get(L.addr);
+        if (src === 'f64') f.mem(OP.f64_load, 0, M); else f.mem(OP.i64_load, 0, M).e(OP.f64_convert_i64_s);
+      } else {
+        load(src === 'i16' ? 2 : 4, m.seg);
+        if (src === 'f32') f.e(OP.f32_reinterpret_i32, OP.f64_promote_f32);
+        else { if (src === 'i16') sx(2); f.e(OP.f64_convert_i32_s); }
+      }
+      f.set(local);
+    };
+    /** `emit` pushes the bytes of a wide store's value */
+    const storeWide = (op, emit) => {
+      f.get(L.addr); emit(); f.mem(op, 0, M);
+      f.get(L.addr).k(3).e(OP.i32_shr_u).mem(OP.i32_load16_u, 0, CM).get(L.addr).k(7).e(OP.i32_and, OP.i32_shr_u).k(0xff).e(OP.i32_and);
+      f.If(() => f.get(L.addr).k(1).e(OP.i32_add).set(L.hit));
+    };
+    /** the double on the stack, rounded by the control word */
+    const round = () => {
+      f.set(L.xr);
+      f.k(lay.FCW).mem(OP.i32_load16_u, 1, 0).k(0xc00).e(OP.i32_and).tee(L.t).e(OP.i32_eqz);
+      const by = (op) => () => f.get(L.xr).e(op), is = (v) => f.get(L.t).k(v).e(OP.i32_eq);
+      f.If(by(OP.f64_nearest), () => {
+        is(0xc00); f.If(by(OP.f64_trunc), () => { is(0x400); f.If(by(OP.f64_floor), by(OP.f64_ceil), T.f64); }, T.f64);
+      }, T.f64);
+    };
+
+    fpuUsed = true;
+    if (!fp.ok) { f.get(L.fno); rare(); fp.ok = true; }
+    switch (x.f) {
+      case 'nop': commit(); return;
+      case 'arith': {
+        const a = st(x.i);
+        let b = L.xb;
+        if (m) operand(b); else b = st(x.j);
+        if (x.k >= 6) { f.get(x.k === 6 ? b : a).f64(0).e(OP.f64_eq); rare(); }
+        const rev = x.k === 5 || x.k === 7;
+        f.get(rev ? b : a).get(rev ? a : b).e(x.k === 0 ? OP.f64_add : x.k === 1 ? OP.f64_mul : x.k < 6 ? OP.f64_sub : OP.f64_div).set(L.xr);
+        nan(L.xr); rare(); // (a NaN operand gives a NaN too)
+        commit(); clearC1(); put(x.i, L.xr); pop(x.pop);
+        return;
+      }
+      case 'com': case 'comi': {
+        if (x.f === 'comi') mat();
+        const a = st(0);
+        let b = L.xb;
+        if (m) operand(b); else if (x.zero) f.f64(0).set(b); else b = st(x.i);
+        nan(a); nan(b); f.e(OP.i32_or); rare();
+        commit();
+        const less = () => f.get(a).get(b).e(OP.f64_lt), equal = () => f.get(a).get(b).e(OP.f64_eq);
+        if (x.f === 'comi') {
+          clearC1();
+          f.get(L.fl).k(~(ZF | PF | CF)).e(OP.i32_and); less(); f.e(OP.i32_or); equal(); f.k(6).e(OP.i32_shl, OP.i32_or).set(L.fl);
+        } else {
+          f.get(L.sw).k(~0x4700).e(OP.i32_and); less(); f.k(8).e(OP.i32_shl, OP.i32_or); equal(); f.k(14).e(OP.i32_shl, OP.i32_or).set(L.sw);
+          fp.c1 = true;
+        }
+        pop(x.pop);
+        return;
+      }
+      case 'ld': {
+        if (m) { operand(L.xr); if (src === 'f32') { nan(L.xr); rare(); } }
+        else if (x.c !== undefined) f.f64(x.c).set(L.xr);
+        else f.get(st(x.i)).set(L.xr);
+        need(nr(-1), 0);
+        commit(); if (x.c1) clearC1();
+        fp.d = nr(-1); put(0, L.xr);
+        return;
+      }
+      case 'st': {
+        const a = st(0);
+        if (!m) { commit(); put(x.i, a); pop(x.pop); return; }
+        if (dst === 'f32') {
+          f.get(a).e(OP.f32_demote_f64, OP.i32_reinterpret_f32).tee(L.t).k(0x7f800000).e(OP.i32_and).k(0x7f800000).e(OP.i32_eq); rare(); // (infinity, NaN)
+          ea(m); store(4, m.seg, L.t);
+        } else { ea(m); wide(); storeWide(OP.f64_store, () => f.get(a)); }
+        commit(); pop(x.pop); smcExit(x);
+        return;
+      }
+      case 'ist': {
+        const lim = dst === 'i16' ? 32768 : dst === 'i32' ? 2147483648 : 9223372036854775808;
+        f.get(st(0)); if (x.trunc) f.e(OP.f64_trunc); else round();
+        f.set(L.xr);
+        f.get(L.xr).f64(lim).e(OP.f64_lt).get(L.xr).f64(-lim).e(OP.f64_ge, OP.i32_and, OP.i32_eqz); rare(); // (a NaN too)
+        ea(m);
+        if (dst === 'i64') { wide(); storeWide(OP.i64_store, () => f.get(L.xr).e(OP.i64_trunc_f64_s)); }
+        else { f.get(L.xr).e(OP.i32_trunc_f64_s).set(L.t); store(dst === 'i16' ? 2 : 4, m.seg, L.t); }
+        commit(); pop(x.pop); smcExit(x);
+        return;
+      }
+      case 'xch': {
+        const a = st(0), b = st(x.i);
+        commit(); f.get(a).set(L.xa); put(0, b); put(x.i, L.xa); clearC1();
+        return;
+      }
+      case 'chs': case 'abs':
+        f.get(st(0)).e(x.f === 'chs' ? OP.f64_neg : OP.f64_abs).set(L.xr);
+        commit(); clearC1(); put(0, L.xr);
+        return;
+      case 'sqrt': case 'rnd':
+        f.get(st(0)); if (x.f === 'sqrt') f.e(OP.f64_sqrt); else round();
+        f.set(L.xr); nan(L.xr); rare();
+        commit(); put(0, L.xr);
+        return;
+      case 'cmov': {
+        cond(x.cc); f.set(L.t);
+        const a = st(0), b = st(x.i), k = nr(0);
+        commit();
+        f.get(L.t); f.If(() => { write(k, b); clearRaw(k); });
+        f.get(b).get(a).get(L.t).e(OP.select).set(a);
+        return;
+      }
+      case 'free': commit(); tag(nr(x.i), 0); return;
+      case 'rot': commit(); fp.d = nr(x.by); clearC1(); return;
+      case 'clex': f.get(L.sw).k(~0x80ff).e(OP.i32_and).set(L.sw); return;
+      case 'ldcw': readE(m, 2); f.set(L.t).k(lay.FCW).get(L.t).mem(OP.i32_store16, 1, 0); return;
+      case 'stcw': f.k(lay.FCW).mem(OP.i32_load16_u, 1, 0).set(L.t); ea(m); store(2, m.seg, L.t); smcExit(x); return;
+      case 'stsw':
+        f.get(L.sw).k(~0x3800).e(OP.i32_and); phys(fp.d); f.k(11).e(OP.i32_shl, OP.i32_or).set(L.t);
+        if (!m) { f.get(L.t); setR(0, 2); return; }
+        ea(m); store(2, m.seg, L.t); smcExit(x);
+        return;
+    }
+    throw new Error('no codegen for fpu ' + x.f);
+  };
 
   const gen = (x) => {
     const next = (x.addr + x.len) & 0xffff;
@@ -579,6 +773,7 @@ export function generate(reg, lay, { chain = false } = {}) {
         setSeg(x.sreg, L.tv);
         return;
       case 'str': return strOp(x);
+      case 'fpu': fpu(x); return;
       case 'in':
         if (x.port === 'dx') getR(2, 2); else f.k(x.port);
         f.k(sz); done(x); f.call(F_IN); setR(0, sz);
@@ -779,7 +974,7 @@ export function generate(reg, lay, { chain = false } = {}) {
   for (blockNo = 0; blockNo < N; blockNo++) {
     f.e(OP.end); // the block whose end leads here
     const bb = reg.blocks[blockNo];
-    known = null; // (a block can be reached from anywhere)
+    known = null; fpReset(); // (a block can be reached from anywhere)
     // budget: leave before the block if it doesn't fit
     if (bb.count) { f.get(L.budget).k(bb.count).e(OP.i32_lt_s); f.If(() => exitTo(bb.addr)); f.get(L.budget).k(bb.count).e(OP.i32_sub).set(L.budget); }
     for (const x of bb.list) gen(x);
@@ -790,6 +985,11 @@ export function generate(reg, lay, { chain = false } = {}) {
   for (let n = 0; n < 8; n++) if (wrote(n)) f.k(R + 4 * n).get(L.r(n)).mem(OP.i32_store, 2, 0);
   f.k(lay.IP).get(L.ipx).mem(OP.i32_store, 2, 0);
   mat(); f.k(lay.FL).get(L.fl).mem(OP.i32_store, 2, 0);
+  if (fpuUsed) {
+    f.k(lay.FSW).get(L.sw).k(~0x3800).e(OP.i32_and).get(L.ft).k(11).e(OP.i32_shl, OP.i32_or).mem(OP.i32_store16, 1, 0);
+    f.k(lay.FTW).get(L.tw).get(L.ft).k(1).e(OP.i32_shl, OP.i32_rotl).mem(OP.i32_store16, 1, 0);
+    f.k(lay.FIP).get(L.fip).mem(OP.i32_store, 2, 0).k(lay.FOP).get(L.fop).mem(OP.i32_store16, 1, 0).k(lay.FDP).get(L.fdp).mem(OP.i32_store, 2, 0);
+  }
   if (chain) chainExit();
   f.get(L.b0).get(L.budget).e(OP.i32_sub);
 
@@ -801,6 +1001,12 @@ export function generate(reg, lay, { chain = false } = {}) {
   pro.k(lay.VGAP).mem(OP.i32_load8_u, 0, 0);
   pro.If(() => { pro.k(lay.VGALO).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VLO).k(lay.VGALEN).mem(OP.i32_load, 2, 0).e(OP.global_set, G_VL); },
     () => { pro.k(NO_VGA).e(OP.global_set, G_VLO).k(0).e(OP.global_set, G_VL); });
+  if (fpuUsed) {
+    pro.k(lay.FSW).mem(OP.i32_load16_u, 1, 0).tee(L.sw).k(11).e(OP.i32_shr_u).k(7).e(OP.i32_and).set(L.ft);
+    pro.k(lay.FTW).mem(OP.i32_load16_u, 1, 0).k(0x10001).e(OP.i32_mul).get(L.ft).k(1).e(OP.i32_shl, OP.i32_rotr).set(L.tw);
+    pro.k(lay.FIP).mem(OP.i32_load, 2, 0).set(L.fip).k(lay.FOP).mem(OP.i32_load16_u, 1, 0).set(L.fop).k(lay.FDP).mem(OP.i32_load, 2, 0).set(L.fdp);
+    pro.k(lay.CR0).mem(OP.i32_load, 2, 0).k(0xc).e(OP.i32_and).k(lay.FPUUSED).mem(OP.i32_load8_u, 0, 0).e(OP.i32_eqz, OP.i32_or).set(L.fno);
+  }
   const body = new Uint8Array(pro.n + f.n);
   body.set(pro.c); body.set(f.c, pro.n);
 
@@ -812,7 +1018,7 @@ export function generate(reg, lay, { chain = false } = {}) {
     table: chain,
     globals: [[i32, 0], [i32, NO_VGA], [i32, 0]],
     funcs: [
-      { type: 0, locals: [[32, i32], [2, T.i64], [2, i32]], body },
+      { type: 0, locals: [[32, i32], [2, T.i64], [9, i32], [11, T.f64]], body },
       { type: 1, locals: [[3, i32]], body: matBody() },
       { type: 2, locals: [], body: ld16Body() },
       { type: 3, locals: [[3, i32]], body: st16Body() },

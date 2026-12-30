@@ -79,7 +79,7 @@ near), `loop`/`loopz`/`loopnz`/`jcxz`.
 - **A far transfer** (CS changes) ends the region.
 - **Flags and dynamic exits:** an instruction that can end the region (a store, `in`/`out`, `div`) counts as reading
   all flags, so the liveness pass never drops flag work that would be visible there.
-- **Not compiled** (the region ends there): FPU, MMX/SSE, `int`/`iret`/`hlt`, `popf`/`sti`, `ins`/`outs`, BCD
+- **Not compiled** (the region ends there): FPU (the common part since #218, see below), MMX/SSE, `int`/`iret`/`hlt`, `popf`/`sti`, `ins`/`outs`, BCD
   adjustments, `enter` with nesting, system instructions, `rdtsc`, `cpuid`, `cmpxchg8b`, invalid encodings.
 
 ## The machine (J3)
@@ -170,6 +170,36 @@ Results (Node, median of three alternating runs, two for the last row; CPU time 
 | Second Reality, after 1000M instructions | 3.55 | 3.7 | 6.6 | 4.6 |
 
 Identical to the interpreter over 630 to 980 million instructions of each program.
+
+## The FPU (#218)
+
+Compiled: loads and stores of 32- and 64-bit reals and 16-, 32- and 64-bit integers, the constants, `fadd`/`fsub`/`fmul`/
+`fdiv` in all forms, all compares, `fxch`, `fchs`, `fabs`, `fsqrt`, `frndint`, `fcmovcc`, `ffree`, `fincstp`/`fdecstp`,
+`fnclex`, `fldcw`, `fnstcw`, `fnstsw`, `fwait`. Everything else ends the region (sine, `fpatan` and the like, 80-bit and
+BCD operands, `fxam`, `fprem`, `fscale`, `fxtract`, `fninit`, the environment).
+
+- **Rare cases end the region before the instruction**, so the interpreter does them exactly: an empty or full register
+  stack, a NaN operand or result (wasm doesn't define a NaN's bits), a zero divisor, an integer store out of range, a
+  32-bit store that gives infinity, 8 bytes that wrap or touch a planar VGA window, `CR0.TS`/`EM`, and the first FPU
+  instruction after a reset (`fpuUsed`). Compiled code therefore never sets an exception flag. A program that keeps
+  calculating with NaNs or infinities it stores as 32 bits runs in the interpreter there.
+- **Registers** stay in the core's memory: a write goes there at once, and a block keeps the values it used in locals. TOP
+  is a local too; inside a block the code generator knows the offset to it.
+- **The tag word** only says empty (3) or not (0), in the interpreter too: programs see the classes from `fullTags()`. In
+  compiled code it's rotated so that ST(0) is at bit 0; a block checks each register once and writes its tags at the end.
+- **`fip`, `fop`** are constants, written when a block ends; `fdp` is the operand's address.
+- What's pending is written by `fpSync`, which every branch out of a block goes through.
+
+| Node, Lea's laptop | before | after |
+|---|---|---|
+| `himand64` (1280x1024 Mandelbrot, 750M instructions; three runs at once) | 16.8 s, 7% compiled | 4.65 s, 100% |
+| `fld`, `fmul`, `fadd`, `fcom`, `fnstsw`, `fstp` in a loop | 29 MIPS | 265 MIPS |
+| an integer loop | 312 MIPS | 311 MIPS |
+
+`himand64` stays identical to the interpreter (compared every 9,973 instructions, 60 million of them).
+
+**When testing it:** the exception flags are sticky, so clear them in the loop (`fnclex`), and compare after every slice
+(`twin`'s `fpu: true`), not only at the end. After a rare case the interpreter goes on until a jump of more than 15 bytes.
 
 ## Testing
 

@@ -26,6 +26,7 @@ int CPU::ftop() const { return (fsw >> 11) & 7; }
 void CPU::fsetTop(int t) { fsw = uint16_t((fsw & ~0x3800) | ((t & 7) << 11)); }
 int CPU::fphys(int i) const { return (ftop() + i) & 7; }
 bool CPU::fempty(int i) const { return ((ftw >> (fphys(i) * 2)) & 3) == 3; }
+/** The tag word (ftw) only keeps empty (3) or not (0); a program sees the class of a value from fullTags(). */
 static uint16_t tagOf(double v) { return v == 0 ? 1 : std::isfinite(v) ? 0 : 2; }
 void CPU::fsetTag(int phys, uint16_t t) { ftw = uint16_t((ftw & ~(3 << (phys * 2))) | (t << (phys * 2))); }
 
@@ -34,13 +35,13 @@ double CPU::fget(int i) {
   if (fempty(i)) { fsw = uint16_t((fsw | IE | SF_) & ~C1); return indefinite(); }
   return fst[fphys(i)];
 }
-void CPU::fput(int i, double v) { const int p = fphys(i); fst[p] = v; mmRaw[p] = 0; fsetTag(p, tagOf(v)); }
+void CPU::fput(int i, double v) { const int p = fphys(i); fst[p] = v; mmRaw[p] = 0; fsetTag(p, 0); }
 /** Pushes v; if ST(7) wasn't empty, a stack overflow (IE, SF, C1 = 1) pushes the indefinite value instead. */
 void CPU::fpush(double v) {
   const int t = (ftop() - 1) & 7;
   if (((ftw >> (t * 2)) & 3) != 3) { fsw |= IE | SF_ | C1; v = indefinite(); }
   fsetTop(t);
-  fst[t] = v; mmRaw[t] = 0; fsetTag(t, tagOf(v));
+  fst[t] = v; mmRaw[t] = 0; fsetTag(t, 0);
 }
 void CPU::fpop() { fsetTag(ftop(), 3); fsetTop(ftop() + 1); }
 
@@ -161,7 +162,7 @@ uint32_t CPU::floadEnv(int osz) {
   fcw = uint16_t(rw(eaSeg, o)); fsw = uint16_t(rw(eaSeg, o + step));
   const uint16_t t = uint16_t(rw(eaSeg, o + 2 * step));
   ftw = 0;
-  for (int p = 0; p < 8; p++) fsetTag(p, ((t >> (p * 2)) & 3) == 3 ? 3 : tagOf(fst[p]));
+  for (int p = 0; p < 8; p++) fsetTag(p, ((t >> (p * 2)) & 3) == 3 ? 3 : 0);
   return osz == 4 ? 28 : 14;
 }
 
@@ -242,7 +243,7 @@ void CPU::fpu(uint32_t op, int osz) {
               const int p = fphys(i);
               mm[p] = rq(eaSeg, a); mmE[p] = uint16_t(rw(eaSeg, a + 8)); mmRaw[p] = 1; // exactly (an MMX value too)
               fst[p] = f80ToDouble(mm[p], mmE[p]);
-              if (((ftw >> (p * 2)) & 3) != 3) fsetTag(p, tagOf(fst[p]));
+              if (((ftw >> (p * 2)) & 3) != 3) fsetTag(p, 0);
             }
             return;
           }
