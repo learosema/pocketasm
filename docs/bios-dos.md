@@ -33,21 +33,25 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 
 ## VESA (VBE)
 
-The video BIOS has the VESA BIOS extensions 2.0 for four 256-colour modes, with 1 MB of video memory seen through a
-64 KB window at `A000:0000` (no linear frame buffer yet):
+The video BIOS has the VESA BIOS extensions 2.0 for these modes, with 2 MB of video memory seen through a 64 KB
+window at `A000:0000` (no linear frame buffer yet):
 
-| Mode | Size | Pages |
-|------|------|-------|
-| 100h | 640 × 400 | 4 |
-| 101h | 640 × 480 | 3 |
-| 103h | 800 × 600 | 2 |
-| 105h | 1024 × 768 | 1 |
+| Mode | Size | Colours | Pages |
+|------|------|---------|-------|
+| 100h | 640 × 400 | 256 | 8 |
+| 101h | 640 × 480 | 256 | 6 |
+| 103h | 800 × 600 | 256 | 4 |
+| 105h | 1024 × 768 | 256 | 2 |
+| 107h | 1280 × 1024 | 256 | 1 |
+| 10Dh, 10Eh | 320 × 200 | 32,768 (15 bits), 65,536 (16 bits) | 16 |
+| 110h, 111h | 640 × 480 | 32,768, 65,536 | 3 |
+| 113h, 114h | 800 × 600 | 32,768, 65,536 | 2 |
 
 | AX | Function | Input | Result |
 |----|----------|-------|--------|
-| 4F00h | controller information | ES:DI = 256 bytes (512 with "VBE2" in the first 4) | "VESA", version 0200h, the mode list, 16 × 64 KB, OEM/vendor/product strings |
-| 4F01h | mode information | CX = mode, ES:DI = 256 bytes | attributes, window A (64 KB at A000h, 64 KB granularity, WinFuncPtr), bytes per line, size, 8 bits per pixel, packed pixels |
-| 4F02h | set mode | BX = mode (100h–105h, or a VGA mode below 100h); bit 15 = keep the memory | bit 14 (linear frame buffer) fails |
+| 4F00h | controller information | ES:DI = 256 bytes (512 with "VBE2" in the first 4) | "VESA", version 0200h, the mode list, 32 × 64 KB, OEM/vendor/product strings |
+| 4F01h | mode information | CX = mode, ES:DI = 256 bytes | attributes, window A (64 KB at A000h, 64 KB granularity, WinFuncPtr), bytes per line, size, bits per pixel (8, 15 or 16), packed pixels or direct colour with the positions of red, green and blue |
+| 4F02h | set mode | BX = mode (from the table, or a VGA mode below 100h); bit 15 = keep the memory | bit 14 (linear frame buffer) fails |
 | 4F03h | current mode | | BX = mode |
 | 4F05h | bank (window A) | BH = 0: set to DX (in 64 KB), BH = 1: get → DX | also as a far call: the mode information's WinFuncPtr |
 | 4F06h | logical line length | BL = 0: CX pixels, 1: get, 2: CX bytes, 3: get the maximum | BX = bytes, CX = pixels, DX = lines |
@@ -55,8 +59,12 @@ The video BIOS has the VESA BIOS extensions 2.0 for four 256-colour modes, with 
 | 4F08h | DAC width | | stays 6 bits (BH = 6) |
 | 4F09h | palette | BL = 00h/80h set, 01h get; CX = count, DX = first, ES:DI = entries of blue, green, red, 0 | |
 
-Pixels go through the window: pixel (x, y) is byte `n = y × bytes per line + x` of the video memory, in bank `n >> 16` at `A000:(n & FFFFh)`. INT 10h
-AH=0Ch/0Dh and text output (8×16 font) work in these modes too.
+Pixels go through the window: pixel (x, y) is byte `n = y × bytes per line + x` (high colour: `+ 2 × x`) of the video memory, in bank `n >> 16` at
+`A000:(n & FFFFh)`. INT 10h AH=0Ch/0Dh and text output (8×16 font, 8×8 with 200 lines) work in these modes too.
+
+**High colour:** a pixel is a word with its own colour, without a palette: 5 bits red, 5 green, 5 blue (15 bits, the
+top bit is unused) or 5 red, 6 green, 5 blue (16 bits), blue in the lowest bits. The BIOS's pixels and text take a colour
+number 0–255 and draw the colour the palette has for it; AH=0Dh returns the low byte of the pixel.
 
 **VGA detection:** the machine answers like an IBM VGA with 256 KB: 1Ah, 12h/10h and 1Bh above, the video BIOS ROM at
 C000:0000 (signature 55h AAh, " IBM VGA" at C000:001E) and the EGA/VGA bytes of the BIOS data area (0040:0087h–008Ah).

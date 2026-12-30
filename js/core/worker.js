@@ -118,7 +118,7 @@ function snapshot() {
   // graphics: the picture as the monitor shows it (while running: with the start address latched at the retrace)
   let frame = null;
   const video = m.video;
-  if (video.graphics) { const f = m.renderFrame(!running); frame = { width: f.width, height: f.height, pixels: f.pixels.slice(), pal: f.pal.slice() }; }
+  if (video.graphics) { const f = m.renderFrame(!running); frame = { width: f.width, height: f.height, bits: f.bits, pixels: f.pixels.slice(), pal: f.pal.slice() }; }
   const font = fontVersion !== fontSent ? m.fontRam.slice() : null; // only when it changed
   fontSent = fontVersion;
   outSent = m.output.length;

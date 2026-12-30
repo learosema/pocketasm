@@ -541,12 +541,13 @@ export class Machine {
   /**
    * Renders the graphics picture (any mode: CGA, EGA, VGA, Mode X …) from the VGA memory and registers. live: with the
    * start address as it is now (else as latched at the last vertical retrace). Returns { width, height, pixels, pal }
-   * (colour indices and their 6-bit RGB colours; views into the core's memory, valid until the next call).
+   * (colour indices and their 6-bit RGB colours; views into the core's memory, valid until the next call) and bits: 8,
+   * or 15 or 16 in VESA's high-colour modes, where `pixels` are 16-bit colours (5:5:5 or 5:6:5) and `pal` doesn't matter.
    */
   renderFrame(live = true) {
     this.x.pa_render_frame(live ? 1 : 0);
-    const s = this.x.pa_frame_size(), width = s >>> 16, height = s & 0xffff;
-    return { width, height, pixels: new Uint8Array(this.x.memory.buffer, this.x.pa_frame(), width * height),
+    const s = this.x.pa_frame_size(), width = s >>> 16, height = s & 0xffff, bits = this.x.pa_frame_bits();
+    return { width, height, bits, pixels: new (bits > 8 ? Uint16Array : Uint8Array)(this.x.memory.buffer, this.x.pa_frame(), width * height),
       pal: new Uint8Array(this.x.memory.buffer, this.x.pa_frame_pal(), 768) };
   }
   /**

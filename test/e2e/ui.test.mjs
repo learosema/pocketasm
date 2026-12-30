@@ -262,7 +262,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
       });
 
-      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h)', async () => {
+      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h), 320x200 in 65,536 colours (10Eh)', async () => {
         await runAndWait('org 100h\n  mov ax, 12h\n  int 10h\n  mov ax, 0C0Eh\n  mov cx, 639\n  mov dx, 479\n  int 10h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.canvas.width === 640 && window.__pocketasm.canvas.height === 480); // drawn by the next display frame
         const px = (x, y) => page.evaluate(([x, y]) => [...window.__pocketasm.canvas.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
@@ -276,6 +276,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 103h\n  int 10h\n  mov ax, 0C0Fh\n  mov cx, 799\n  mov dx, 599\n  int 10h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.canvas.width === 800 && window.__pocketasm.canvas.height === 600); // drawn by the next display frame
         assert.deepEqual(await px(799, 599), [255, 255, 255], 'colour 15 in the corner');
+        await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 10Eh\n  int 10h\n  push 0A000h\n  pop es\n  mov word [es:2], 0FC00h\n  xor ax, ax\n  int 16h\n');
+        await page.waitForFunction(() => window.__pocketasm.canvas.width === 320 && window.__pocketasm.canvas.height === 200); // drawn by the next display frame
+        assert.deepEqual(await px(1, 0), [255, 130, 0], 'orange: a 16-bit pixel');
       });
     });
 
