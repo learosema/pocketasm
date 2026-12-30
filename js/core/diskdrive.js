@@ -6,7 +6,9 @@
 // the emulated program then waits as it does for a key (time and interrupts go on), and the core tries the call again.
 // Reading from a file that was found is synchronous (FileReaderSync, only in workers).
 //
-// What programs write stays here, in memory: a file they change is copied first, and the folder doesn't change.
+// What programs write stays here, in memory: a file they change is copied first, and the folder doesn't change. `seen` is
+// what the folder has, `touched` the paths a program changed; apply() writes the difference to the folder, discard()
+// forgets it. A folder of the device can't be renamed: browsers can't do that, and copying it all could stop halfway.
 
 import { Drive, ATTR, ERR, NotReady, DiskError, isDosName } from './dosfs.js';
 
@@ -31,6 +33,11 @@ export class DiskDrive extends Drive {
     this.failed = null;      // why the last look at the folder failed: the next call gets it as its error
     this.chunks = new Map(); // `${file id}:${number}` -> bytes
     this.ids = 0;
+    /** What the folder has: DOS path -> { kind, name, handle, mtime, size (files, once looked at) }. */
+    this.seen = new Map();
+    /** Paths that programs changed (some may be as before again: see changes()). */
+    this.touched = new Set();
+    this.busy = Promise.resolve(); // apply() and discard() take turns
   }
 
   /* ------------------------------------------------------------ waiting */
@@ -89,6 +96,8 @@ export class DiskDrive extends Drive {
     // (names that differ only in case: the first one, as in a project)
     for (const [name, handle] of found.sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
       const path = at + name.toUpperCase();
+      if (this.seen.has(path)) { this.hidden.add(node.path); continue; }
+      this.seen.set(path, { kind: handle.kind, name, handle });
       if (this.exists(path)) continue;
       if (handle.kind === 'directory') { this.dirs.add(path); this.nodes.set(path, { path, handle, listed: false }); }
       else this.files.set(path, { data: null, size: 0, attr: ATTR.ARCHIVE, mtime: 0, handle, file: null, id: 0, failed: false });
@@ -97,10 +106,13 @@ export class DiskDrive extends Drive {
 
   look(path) { if (path) this.open(this.parent(path)); }
   children(dir) { this.open(dir); return super.children(dir); }
+  canMoveDir(path) { return this.seen.get(path)?.kind !== 'directory'; }
   move(from, to) {
-    const nodes = [...this.nodes.values()].filter((n) => n.path === from || n.path.startsWith(from + '\\'));
+    const f = this.get(from);
+    if (f) this.own(f);
+    const all = f ? [from] : [from, ...this.dirs, ...this.files.keys()].filter((p) => p === from || p.startsWith(from + '\\'));
     super.move(from, to);
-    for (const n of nodes) { this.nodes.delete(n.path); n.path = to + n.path.slice(from.length); this.nodes.set(n.path, n); }
+    for (const p of all) { this.touched.add(p); this.touched.add(to + p.slice(from.length)); }
   }
 
   /* ------------------------------------------------------------ files */
@@ -128,6 +140,8 @@ export class DiskDrive extends Drive {
       const file = await f.handle.getFile();
       if (f.data) return;
       f.size = file.size; f.mtime = file.lastModified; f.file = file; f.id = ++this.ids;
+      const was = this.seen.get(path);
+      if (was) { was.mtime = file.lastModified; was.size = file.size; }
     } catch (e) {
       if (e?.name === 'NotAllowedError') throw e;
       // deleted meanwhile, or nobody can read it (a file the system has locked): left out, as in an opened project
@@ -173,6 +187,117 @@ export class DiskDrive extends Drive {
     if (f.size > MAX_COPY) throw new DiskError(ERR.DENIED, 'The file is too big to change');
     f.data = f.size ? this.fromFile(f, 0, f.size) : new Uint8Array(0);
     f.file = f.handle = null;
+  }
+
+  /* ------------------------------------------------------------ what programs changed */
+
+  /** The differences to the folder: [{ path, was (in `seen`), now: 'file' | 'directory' | null }]. */
+  changes() {
+    const out = [];
+    for (const path of this.touched) {
+      const f = this.files.get(path), was = this.seen.get(path), now = f ? 'file' : this.dirs.has(path) ? 'directory' : null;
+      if (now === (was?.kind ?? null) && !f?.data) continue; // (only its time or attributes: a folder can't have those)
+      out.push({ path, was, now });
+    }
+    return out;
+  }
+  /** Makes sure a path is known: its folders, and a file's size and time. */
+  async ready(path) {
+    for (;;) {
+      try { this.look(path); this.get(path); return; } catch (e) {
+        if (!(e instanceof NotReady)) throw e;
+        await this.settled();
+      }
+    }
+  }
+  /** Forgets what programs changed: the folder is read again. */
+  discard() {
+    return (this.busy = this.busy.then(() => {
+      const { handle } = this.nodes.get('');
+      this.files.clear(); this.hidden.clear(); this.seen.clear(); this.touched.clear(); this.chunks.clear(); this.nodes.clear();
+      for (const d of [...this.dirs]) if (d) this.dirs.delete(d);
+      this.nodes.set('', { path: '', handle, listed: false });
+    }));
+  }
+  /**
+   * Writes the changes to the folder. A file that somebody else changed there since it was read stays as it is, unless
+   * `force`. Resolves to { written, conflicts: [path], errors: [text], denied }; what wasn't written is still a change.
+   */
+  apply({ force = false } = {}) {
+    const job = this.busy.then(() => this.write(force));
+    this.busy = job.catch(() => {});
+    return job;
+  }
+  async write(force) {
+    const out = { written: 0, conflicts: [], errors: [], denied: false };
+    const depth = (c) => c.path.split('\\').length, all = this.changes();
+    const swapped = all.filter((c) => c.was && c.now && c.was.kind !== c.now).map((c) => ({ ...c, now: null, first: true }));
+    const make = [...all.filter((c) => c.now === 'directory').sort((a, b) => depth(a) - depth(b)), ...all.filter((c) => c.now === 'file')];
+    const drop = [...all.filter((c) => !c.now), ...swapped].sort((a, b) => depth(b) - depth(a)); // what's in a folder before the folder
+    // new files first, so nothing is lost if it stops halfway (unless a file is a folder now, or the other way round)
+    const steps = swapped.length ? [...drop, ...make] : [...make, ...drop];
+    for (const c of steps) {
+      if (out.conflicts.includes(c.path)) continue;
+      this.touched.delete(c.path); // (a program that changes it meanwhile puts it back)
+      try {
+        if (!force && c.was?.kind !== 'directory' && !(await this.unchanged(c.path))) { this.touched.add(c.path); out.conflicts.push(c.path); continue; }
+        if (c.now === 'file') await this.writeFile(c.path);
+        else if (c.now) await this.dirHandle(c.path);
+        else await this.removeEntry(c.path);
+        if (c.first) this.touched.add(c.path); else out.written++;
+      } catch (e) {
+        this.touched.add(c.path);
+        if (e?.name === 'NotAllowedError') { out.denied = true; break; }
+        out.errors.push(`${c.path}: ${e.message}`);
+      }
+    }
+    return out;
+  }
+  /** Is a file in the folder as it was when it was read (or still not there)? */
+  async unchanged(path) {
+    const was = this.seen.get(path);
+    let file;
+    try {
+      if (was) file = await was.handle.getFile();
+      else {
+        const dir = this.seen.get(this.parent(path)) ?? (this.parent(path) ? null : { handle: this.nodes.get('').handle });
+        if (!dir) return true; // (its folder is new, too)
+        file = await (await dir.handle.getFileHandle(this.base(path))).getFile();
+      }
+    } catch (e) {
+      if (e?.name === 'NotFoundError') return true; // gone, or never there
+      if (e?.name === 'TypeMismatchError') return false;
+      throw e;
+    }
+    return !!was && (was.mtime === undefined || (file.lastModified === was.mtime && file.size === was.size));
+  }
+  /** The handle of a folder; makes the ones that a program made. */
+  async dirHandle(path) {
+    if (!path) return this.nodes.get('').handle;
+    const was = this.seen.get(path);
+    if (was?.kind === 'directory') return was.handle;
+    const handle = await (await this.dirHandle(this.parent(path))).getDirectoryHandle(this.base(path), { create: true });
+    this.seen.set(path, { kind: 'directory', name: this.base(path), handle });
+    return handle;
+  }
+  async writeFile(path) {
+    const f = this.files.get(path);
+    if (!f?.data) return;
+    const data = f.data.slice(0, f.size), was = this.seen.get(path), dir = await this.dirHandle(this.parent(path));
+    const name = was?.name ?? this.base(path), handle = await dir.getFileHandle(name, { create: true });
+    const w = await handle.createWritable();
+    try { await w.write(data); } catch (e) { await w.abort?.().catch(() => {}); throw e; }
+    await w.close();
+    const file = await handle.getFile();
+    this.seen.set(path, { kind: 'file', name, handle, mtime: file.lastModified, size: file.size });
+    if (this.touched.has(path) || this.files.get(path) !== f || file.size !== data.length) return; // (it goes on changing: stays in memory)
+    f.data = null; f.handle = handle; f.file = file; f.id = ++this.ids;
+  }
+  async removeEntry(path) {
+    const was = this.seen.get(path);
+    if (!was) return;
+    try { await (await this.dirHandle(this.parent(path))).removeEntry(was.name); } catch (e) { if (e?.name !== 'NotFoundError') throw e; }
+    this.seen.delete(path);
   }
 
   usedBytes() { return 0; } // (nobody knows without reading the whole folder: DOS sees an empty 62 MB disk)

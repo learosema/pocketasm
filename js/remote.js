@@ -117,6 +117,8 @@ export class RemoteMachine {
       if (msg.error) p?.reject(new Error(msg.error)); else p?.resolve(msg.result);
     } else if (msg.type === 'fs') {
       this.onFsChanges?.(msg.changes); // what the program changed on the project's drives
+    } else if (msg.type === 'disks') {
+      this.onDiskChanges?.(msg.changed); // { disk id: how many files and folders programs changed }
     } else if (msg.type === 'midi') {
       this.onMidi?.(msg.messages);
     } else if (msg.type === 'program') {
@@ -159,6 +161,10 @@ export class RemoteMachine {
   setDrives(letters) { return this._call('setDrives', { letters }); }
   /** Folders of the device as drives: [{ letter, id, handle (a FileSystemDirectoryHandle) }] replaces all of them. A project's drive with the same letter hides one. */
   setDisks(list) { return this._call('setDisks', { list }); }
+  /** Writes what programs changed on a disk to its folder: { written, conflicts, errors, denied } (see DiskDrive.apply). */
+  applyDisk(disk, force = false) { return this._call('applyDisk', { disk, force }); }
+  /** Forgets what programs changed on a disk. */
+  discardDisk(disk) { return this._call('discardDisk', { disk }); }
   /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true } | { letter, hidden: [path] }]. */
   fsApply(changes) { if (changes.length) this._post({ cmd: 'fsApply', changes }); }
 
