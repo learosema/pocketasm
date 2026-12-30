@@ -1,8 +1,9 @@
 // disks.js - folders of this device that a project uses as drives ("disks"), next to the project itself (C:).
 //
 // A disk belongs to this browser, not to pasm.json: a page can only open a folder that was picked here. So the project's
-// record (project.js, `meta`) has them: meta.disks = [{ id, letter, handle }]. The worker reads the folder when a program
-// needs something from it (core/diskdrive.js). Only the permission to read is asked for: programs write into a copy.
+// record (project.js, `meta`) has them: meta.disks = [{ id, letter, handle, trusted }]. The worker reads the folder when a program
+// needs something from it (core/diskdrive.js). Programs write into a copy, so at first only the permission to read is asked for; writing
+// it to the folder needs more (`trusted`: programs may change the folder, it's written without asking).
 
 const LETTERS = [...'DEFGHIJKLMNOPQRSTUVWXYZ'];
 
@@ -29,10 +30,10 @@ export function placeDisks(disks, taken) {
 export const freeLetter = (used) => LETTERS.find((l) => !used.has(l));
 
 /** May the folder be read now? After a restart the browser usually wants to be asked again. */
-export async function allowed(disk) {
-  try { return !disk.handle.queryPermission || (await disk.handle.queryPermission({ mode: 'read' })) === 'granted'; } catch { return false; }
+export async function allowed(disk, mode = 'read') {
+  try { return !disk.handle.queryPermission || (await disk.handle.queryPermission({ mode })) === 'granted'; } catch { return false; }
 }
 /** Asks for the permission (call it from a click). */
-export async function askFor(disk) {
-  try { return (await disk.handle.requestPermission({ mode: 'read' })) === 'granted'; } catch { return false; }
+export async function askFor(disk, mode = 'read') {
+  try { return !disk.handle.requestPermission || (await disk.handle.requestPermission({ mode })) === 'granted'; } catch { return false; }
 }

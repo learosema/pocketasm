@@ -147,13 +147,14 @@ describe('a disk: DOS calls on a folder that is read bit by bit', () => {
     assert.equal((await d.call(0x3a, { dx: 'D:\\A' })).error, 5);
   });
 
-  it('renames folders that nobody has looked into yet', async () => {
+  it('renames files and new folders, but not a folder of the device', async () => {
     const d = dosOn(folder({ 'a/b/c.txt': 'c', 'a/d.txt': 'd' }));
-    assert.ok(!(await d.call(0x56, { dx: 'D:\\A', di: 'D:\\Z' })).error);
-    assert.equal(text(await d.read('D:\\Z\\B\\C.TXT')), 'c');
-    assert.equal((await d.read('D:\\A\\D.TXT')).error, 3);
-    assert.ok(!(await d.call(0x39, { dx: 'D:\\A' })).error);
-    assert.deepEqual(await d.find('D:\\A\\*.*', 0), [], 'a new folder with the old name is empty');
+    assert.equal((await d.call(0x56, { dx: 'D:\\A', di: 'D:\\Z' })).error, 5);
+    assert.ok(!(await d.call(0x39, { dx: 'D:\\NEW' })).error);
+    assert.ok(!(await d.call(0x56, { dx: 'D:\\A\\D.TXT', di: 'D:\\NEW\\E.TXT' })).error);
+    assert.ok(!(await d.call(0x56, { dx: 'D:\\NEW', di: 'D:\\Z' })).error);
+    assert.equal(text(await d.read('D:\\Z\\E.TXT')), 'd');
+    assert.equal((await d.read('D:\\A\\D.TXT')).error, 2);
   });
 
   it('gives an error when the folder is not there or not allowed, and works again afterwards', async () => {
@@ -310,5 +311,97 @@ describe('a disk: batch files', () => {
       assert.doesNotMatch(m.output, /last/);
       assert.match(m.stopReason, /disk D:/);
     }
+  });
+});
+
+describe('a disk: writing what programs changed to the folder', () => {
+  const on = (files) => {
+    const dir = folder(files), d = dosOn(dir);
+    d.fs.onChange = (letter, path) => d.drive.touched.add(path);
+    const write = async (path, data) => {
+      const h = (await d.call(0x3c, { dx: path })).ax;
+      d.m.mem.set([...data].map((c) => c.charCodeAt(0)), 0x21000);
+      await d.call(0x40, { bx: h, cx: data.length, dx: 0x1000 });
+      await d.call(0x3e, { bx: h });
+    };
+    const all = (x = dir, at = '') => [...x.items].flatMap(([n, h]) => (h.kind === 'directory' ? [at + n + '/', ...all(h, at + n + '/')] : [`${at}${n}=${dir.text(at + n)}`])).sort();
+    return { dir, d, write, all, count: () => d.drive.changes().length };
+  };
+
+  it('writes, creates, renames and deletes; files keep their real names', async () => {
+    const { dir, d, write, all, count } = on({ 'Save/Score.dat': '0', 'Save/old.txt': 'old', 'Save/move.me': 'moved', 'gone/a.txt': 'a', 'Long file name.txt': 'long', 'other/x.txt': 'x' });
+    await write('D:\\SAVE\\SCORE.DAT', '99');
+    await d.call(0x39, { dx: 'D:\\NEW' }); await d.call(0x39, { dx: 'D:\\NEW\\SUB' });
+    await write('D:\\NEW\\SUB\\F.TXT', 'f');
+    await d.call(0x56, { dx: 'D:\\SAVE\\MOVE.ME', di: 'D:\\NEW\\MOVED.ME' });
+    await d.call(0x41, { dx: 'D:\\SAVE\\OLD.TXT' });
+    await d.call(0x41, { dx: 'D:\\GONE\\A.TXT' }); await d.call(0x3a, { dx: 'D:\\GONE' });
+    await write('D:\\TEMP.$$$', 'temp'); await d.call(0x41, { dx: 'D:\\TEMP.$$$' });
+    assert.equal(count(), 9, 'a file that came and went is no change');
+    const before = all();
+    assert.ok(before.includes('Save/Score.dat=0'));
+    assert.deepEqual(await d.drive.apply(), { written: 9, conflicts: [], errors: [], denied: false });
+    assert.deepEqual(all(), ['Long file name.txt=long', 'NEW/', 'NEW/MOVED.ME=moved', 'NEW/SUB/', 'NEW/SUB/F.TXT=f', 'Save/', 'Save/Score.dat=99', 'other/', 'other/x.txt=x']);
+    assert.equal(dir.at('other').looks, 0);
+    assert.equal(count(), 0);
+    assert.equal(text(await d.read('D:\\SAVE\\SCORE.DAT')), '99', 'read from the folder again');
+    assert.equal(d.drive.files.get('SAVE\\SCORE.DAT').data, null, 'not in memory any more');
+  });
+
+  it('discards: the folder as it is', async () => {
+    const { d, write, count } = on({ 'a.txt': 'a', 'b/c.txt': 'c' });
+    const open = (await d.call(0x3c, { dx: 'D:\\NEW.TXT' })).ax;
+    await write('D:\\A.TXT', 'changed'); await d.call(0x41, { dx: 'D:\\B\\C.TXT' });
+    await d.drive.discard();
+    assert.equal(count(), 0);
+    assert.equal(text(await d.read('D:\\A.TXT')), 'a');
+    assert.equal(text(await d.read('D:\\B\\C.TXT')), 'c');
+    // the program still has a file open that isn't there any more: errors, no crash
+    for (const [ah, regs] of [[0x3f, { cx: 1, dx: 0x1000 }], [0x40, { cx: 1, dx: 0x1000 }], [0x42, { al: 2 }], [0x57, {}]]) assert.equal((await d.call(ah, { bx: open, ...regs })).error, 6);
+  });
+
+  it('leaves files alone that changed in the folder meanwhile, unless it has to', async () => {
+    const { dir, d, write, all, count } = on({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' });
+    await write('D:\\A.TXT', 'mine'); await write('D:\\NEW.TXT', 'mine'); await write('D:\\C.TXT', 'mine'); await d.call(0x41, { dx: 'D:\\B.TXT' });
+    dir.put('a.txt', 'theirs'); dir.at('b.txt').data = bytes(5); dir.at('b.txt').time++; dir.put('NEW.TXT', 'theirs');
+    // (put() makes a new file: the handle the drive knows is the old one, as when an editor replaces a file)
+    d.drive.seen.get('A.TXT').handle = dir.at('a.txt');
+    const r = await d.drive.apply();
+    assert.deepEqual([r.written, r.conflicts.sort()], [1, ['A.TXT', 'B.TXT', 'NEW.TXT']]);
+    assert.equal(count(), 3);
+    assert.equal(dir.text('a.txt'), 'theirs'); assert.equal(dir.text('c.txt'), 'mine');
+    assert.equal((await d.drive.apply({ force: true })).written, 3);
+    assert.deepEqual(all(), ['NEW.TXT=mine', 'a.txt=mine', 'c.txt=mine']);
+    assert.equal(count(), 0);
+  });
+
+  it('a file that is a folder now, and the other way round', async () => {
+    const { d, write, all } = on({ 'x': 'file', 'y/in.txt': 'i' });
+    await d.call(0x41, { dx: 'D:\\X' }); await d.call(0x39, { dx: 'D:\\X' }); await write('D:\\X\\N.TXT', 'n');
+    await d.call(0x41, { dx: 'D:\\Y\\IN.TXT' }); await d.call(0x3a, { dx: 'D:\\Y' }); await write('D:\\Y', 'file');
+    const r = await d.drive.apply();
+    assert.deepEqual([r.errors, r.conflicts], [[], []]);
+    assert.deepEqual(all(), ['X/', 'X/N.TXT=n', 'Y=file']);
+  });
+
+  it('keeps what it couldn\'t write, and what a program changes while it writes', async () => {
+    const { dir, d, write, count } = on({ 'a.txt': 'a', 'b.txt': 'b' });
+    await write('D:\\A.TXT', '1'); await write('D:\\B.TXT', '1');
+    const a = dir.at('a.txt'), create = a.createWritable;
+    a.createWritable = async () => { throw Object.assign(new Error('disk full'), { name: 'QuotaExceededError' }); };
+    const r = await d.drive.apply();
+    assert.deepEqual([r.written, r.errors], [1, ['A.TXT: disk full']]);
+    assert.equal(count(), 1);
+    a.createWritable = async () => { const w = await create(); return { ...w, close: async () => { await write('D:\\A.TXT', '22'); await w.close(); } }; };
+    await d.drive.apply();
+    assert.equal(dir.text('a.txt'), '1');
+    assert.equal(count(), 1, 'the newer version is still to be written');
+    a.createWritable = create;
+    await d.drive.apply();
+    assert.equal(dir.text('a.txt'), '22');
+    a.createWritable = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
+    await write('D:\\A.TXT', '3');
+    assert.equal((await d.drive.apply()).denied, true);
+    assert.equal(count(), 1);
   });
 });

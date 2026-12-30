@@ -469,6 +469,8 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 .drive-kinds button { display: flex; align-items: center; gap: 10px; border: 0; background: none; color: var(--fg); text-align: left; }
 .drive-kinds button:hover:not(:disabled), .drive-kinds button:focus-visible { background: var(--hl); }
 .drive-kinds small { display: block; white-space: normal; }
+.drives .check { margin: 2px 0 6px; } .settings-body .form .drives .check input { width: 18px; min-height: 0; }
+.drives .check small { white-space: normal; }
 .drives .hint.err { color: var(--err); } .drives .hint:empty { display: none; }
 .drives .hint { font-size: 12px; }
 #set-autoexec { gap: 10px; }

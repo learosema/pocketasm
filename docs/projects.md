@@ -161,7 +161,12 @@ drive `D:`, or the next free letter; the project stays `C:`.
 
 - It can be any size: a folder is read when a program looks into it, a file when a program needs it. If that takes a moment,
   the status line says so.
-- Programs work on a copy. What they write to a disk isn't kept yet when you close the project; the folder never changes.
+- Programs work on a copy, as in an [opened folder](#folders-and-trust). When they changed something, the same bar shows up:
+  **Apply to folder** writes it to the folder, **Discard** forgets it, **Trust this disk** lets programs write to the
+  folder from now on (the settings have that, too). If a file was changed by something else meanwhile, it asks before
+  replacing it. The browser asks for the permission to write the first time.
+- A program can't rename a folder that is already on the disk (*access denied*): browsers can't do that. Files, and folders
+  that the program made itself, work.
 - Files need DOS 8.3 names, as in the project.
 - The disk belongs to this project in this browser. It isn't in `pasm.json`, so it's not there on another device.
 - After a restart, the browser wants your permission again: a bar asks for it. Until then the project runs without the disk.

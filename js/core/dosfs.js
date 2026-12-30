@@ -73,6 +73,8 @@ export class Drive {
     for (const k of [...this.hidden]) if (k === from || inside(k)) { this.hidden.delete(k); this.hidden.add(moved(k)); }
   }
   // What a drive that's read bit by bit does differently (diskdrive.js); each can throw NotReady there.
+  /** Can this folder be renamed? */
+  canMoveDir() { return true; }
   /** Makes sure `files` and `dirs` know whether `path` exists. */
   look() {}
   /** A file, with its size and time. */
@@ -367,7 +369,7 @@ export class DosFs {
       case 0x41: { // delete
         const p = this.resolve(str(DS, dx));
         if (p.error || p.device) return fail(p.error || ERR.DENIED);
-        const f = p.drive.files.get(p.path);
+        const f = p.drive.get(p.path);
         if (!f) return fail(p.drive.dirs.has(p.drive.parent(p.path)) ? ERR.NOT_FOUND : ERR.PATH);
         if (f.attr & ATTR.READONLY) return fail(ERR.DENIED);
         p.drive.files.delete(p.path); this.changed(p.letter, p.path);
@@ -378,6 +380,7 @@ export class DosFs {
         if (!e) return fail(ERR.HANDLE);
         if (e.dev) { set16(2, 0); return ok(0); }
         const f = e.drive.get(e.path);
+        if (!f) return fail(ERR.HANDLE);
         let off = ((cx << 16) | dx) >>> 0;
         if (al !== 0) off = off | 0; // signed for "from current" and "from end"
         const base = al === 1 ? e.pos : al === 2 ? f.size : 0;
@@ -445,6 +448,7 @@ export class DosFs {
         if (!a.path || !drive.exists(a.path)) return fail(ERR.NOT_FOUND);
         if (drive.dirs.has(a.path)) {
           if (b.path.startsWith(a.path + '\\')) return fail(ERR.DENIED); // into itself
+          if (!drive.canMoveDir(a.path)) return fail(ERR.DENIED);
           this.onRenameDir?.(a.letter, a.path, b.path);
         }
         drive.move(a.path, b.path);
@@ -455,6 +459,7 @@ export class DosFs {
         const e = this.entry(bx);
         if (!e || e.dev) return fail(ERR.HANDLE);
         const f = e.drive.get(e.path);
+        if (!f) return fail(ERR.HANDLE);
         if (al === 0) { const t = dosDateTime(f.mtime); set16(1, t.time); set16(2, t.date); return ok(); }
         if (al === 1) {
           const y = 1980 + (dx >> 9), mo = ((dx >> 5) & 15) - 1, d = dx & 31, h = cx >> 11, mi = (cx >> 5) & 63, s = (cx & 31) * 2;
@@ -515,7 +520,7 @@ export class DosFs {
     const { drive, path, letter } = p;
     if (!path || drive.dirs.has(path)) return fail(ERR.DENIED);
     if (!drive.dirs.has(drive.parent(path))) return fail(ERR.PATH);
-    const old = drive.files.get(path);
+    const old = drive.get(path);
     if (old && mustBeNew) return fail(ERR.EXISTS);
     if (old && (old.attr & ATTR.READONLY)) return fail(ERR.DENIED);
     const h = this.allocHandle(this.openFile(letter, drive, path, 2));

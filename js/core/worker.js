@@ -26,11 +26,14 @@ m.jitDeferred = true; // (compiled between frames, a few ms at a time: a burst o
 // Folders of the device (disks) are read here, when a program needs something (diskdrive.js).
 let fsVersion = 0;
 const disks = new Map(); // drive letter -> DiskDrive
+let disksChanged = false; // the UI doesn't know yet how many files programs changed on them
 let uiChange = false; // changes the UI makes aren't reported back
 const pendingFs = new Map();
 const written = new Map(); // what the program changed since it was loaded (goes into a saved state)
 m.dos.onChange = (letter, path) => {
   fsVersion++;
+  const d = m.dos.drives[letter];
+  if (d?.lazy) { d.touched.add(path); disksChanged = true; written.set(`${letter}:${path}`, { letter, path }); return; }
   if (!uiChange) { pendingFs.set(`${letter}:${path}`, { letter, path }); written.set(`${letter}:${path}`, { letter, path }); }
 };
 /**
@@ -39,13 +42,19 @@ m.dos.onChange = (letter, path) => {
  */
 m.dos.onRenameDir = (letter, from, to) => {
   const d = m.dos.drives[letter];
-  if (uiChange || d.lazy) return;
-  sendFsChanges();
-  postMessage({ type: 'fs', changes: [{ letter, path: to, from }] });
+  if (uiChange) return;
+  if (!d.lazy) {
+    sendFsChanges();
+    postMessage({ type: 'fs', changes: [{ letter, path: to, from }] });
+  }
   const inside = [...d.dirs, ...d.files.keys()].filter((p) => p.startsWith(from + '\\'));
   for (const p of [from, ...inside]) for (const path of [p, to + p.slice(from.length)]) written.set(`${letter}:${path}`, { letter, path });
 };
 function sendFsChanges() {
+  if (disksChanged) {
+    disksChanged = false;
+    postMessage({ type: 'disks', changed: Object.fromEntries([...disks.values()].map((d) => [d.id, d.changes().length])) });
+  }
   if (!pendingFs.size) return;
   const changes = [];
   for (const { letter, path } of pendingFs.values()) {
@@ -58,8 +67,9 @@ function sendFsChanges() {
 /** A file or directory as it is now: { letter, path, data } / { dir: true } / { deleted: true }; null if the drive is gone. */
 function fileChange(letter, path) {
   const d = m.dos.drives[letter];
-  if (!d || d.lazy) return null; // (what programs write to a disk stays in the worker's copy)
+  if (!d) return null;
   const f = d.files.get(path);
+  if (f && !f.data) return null; // (a file of a disk that only got another time)
   return f ? { letter, path, data: f.data.slice(0, f.size) } : d.dirs.has(path) ? { letter, path, dir: true } : { letter, path, deleted: true };
 }
 /** Applies a change from the UI: { letter, path, data } (write), { dir: true } (mkdir) or { deleted: true }; { letter, hidden }: see Drive.hidden. */
@@ -279,12 +289,18 @@ const COMMANDS = {
   saveState() {
     const st = m.saveState();
     const files = [...written.values()].map(({ letter, path }) => fileChange(letter, path)).filter(Boolean);
-    return { ...st, files };
+    // the disks it needs: with open files or its own changes, or where it is
+    const used = new Set([...files.map((c) => c.letter), ...st.dos.entries.map((e) => e.letter), st.dos.drive, ...Object.keys(st.dos.cwd).filter((l) => st.dos.cwd[l])]);
+    return { ...st, files, disks: Object.fromEntries([...disks].filter(([l, d]) => used.has(l) && m.dos.drives[l] === d).map(([l, d]) => [l, d.id])) };
   },
   /** Restores saveState()'s machine (paused); the files it wrote are written again (and reported to the UI like a program's writes). */
-  loadState({ state }) {
+  async loadState({ state }) {
     running = false;
     COMMANDS.collectStop();
+    // its folders and files on disks have to be known first
+    const lazy = (l) => (m.dos.drives[l]?.lazy ? m.dos.drives[l] : null);
+    for (const [l, dir] of Object.entries(state.dos.cwd)) await lazy(l)?.ready(dir ? dir + '\\X' : 'X');
+    for (const { letter, path } of state.files || []) await lazy(letter)?.ready(path);
     m.loadState(state);
     written.clear();
     for (const c of state.files || []) {
@@ -320,6 +336,15 @@ const COMMANDS = {
       if (!m.dos.drives[letter]) m.dos.mount(letter, d);
     }
     fsVersion++;
+  },
+  /** Writes what programs changed on a disk to its folder (see DiskDrive.apply). It doesn't hold up other commands. */
+  async applyDisk({ disk, force }) {
+    const d = [...disks.values()].find((x) => x.id === disk);
+    try { return await d?.apply({ force }); } finally { disksChanged = true; sendFsChanges(); }
+  },
+  async discardDisk({ disk }) {
+    await [...disks.values()].find((x) => x.id === disk)?.discard();
+    disksChanged = true; fsVersion++;
   },
   fsApply({ changes }) { uiChange = true; try { for (const c of changes) applyFs(c); } finally { uiChange = false; } fsVersion++; },
   speed({ ipf, frameDiv: fd, auto = false }) {
@@ -376,6 +401,10 @@ const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'sp
 let queue = Promise.resolve();
 onmessage = (e) => {
   const msg = e.data;
+  if (msg.cmd === 'applyDisk') { // (can take a while: the program and its keys go on)
+    COMMANDS.applyDisk(msg).then((result) => postMessage({ type: 'reply', id: msg.id, result, error: null }), (err) => postMessage({ type: 'reply', id: msg.id, error: err.message }));
+    return;
+  }
   queue = queue.then(async () => {
     const fn = COMMANDS[msg.cmd];
     let result, error = null;

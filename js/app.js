@@ -825,21 +825,89 @@ machine.onFsChanges = (changes) => {
 
 let opening = 0, started = false; // for the tests: the app is settled when started && !opening
 /* untrusted folders: programs work on a copy; the bar shows what they changed */
+let barDisk = null; // the bar is about this disk; null: the project's folder (it comes first)
 function updateTrustBar() {
-  const n = project?.untrusted ? project.overlay.size : 0;
+  const own = project?.untrusted ? project.overlay.size : 0;
+  const waiting = (project?.meta.disks ?? []).filter((d) => diskChanges[d.id] && (!d.trusted || diskStuck.has(d.id)));
+  barDisk = own ? null : waiting[0] ?? null;
+  const n = barDisk ? diskChanges[barDisk.id] : own, more = waiting.length - (barDisk ? 1 : 0);
   $('trustbar').hidden = !n;
-  if (n) $('trust-text').textContent = `Programs changed ${n} file${n === 1 ? '' : 's'} or folder${n === 1 ? '' : 's'} in a copy of this folder (the folder itself is unchanged).`;
+  if (n) {
+    const what = `${n} file${n === 1 ? '' : 's'} or folder${n === 1 ? '' : 's'}`;
+    $('trust-text').textContent = (barDisk ? `Programs changed ${what} on ${diskName(barDisk)}, in a copy (the folder itself is unchanged).`
+      : `Programs changed ${what} in a copy of this folder (the folder itself is unchanged).`) + (more ? ` (${more} more)` : '');
+    $('trust-allow').textContent = barDisk ? 'Trust this disk' : 'Trust this folder';
+    $('trust-allow').title = `Let programs write to this ${barDisk ? 'disk' : 'folder'} directly from now on`;
+    $('trust-allow').hidden = !!barDisk?.trusted;
+  }
   explorer.refreshSoon();
 }
-$('trust-apply').addEventListener('click', async () => { await project.applyOverlay(); updateTrustBar(); status('Changes written to the folder', 'ok'); });
-$('trust-discard').addEventListener('click', () => {
+
+/* what programs changed on disks: the worker has it (core/diskdrive.js) until it's applied or discarded */
+let diskChanges = {};         // disk id -> how many files and folders
+const diskStuck = new Set();  // trusted disks whose changes couldn't be written: the bar asks
+const diskTimers = new Map(); // trusted disks: written a moment after a change
+const diskName = (d) => `${diskLetters.get(d) ?? d.letter}: ${d.handle.name}`;
+machine.onDiskChanges = (changed) => {
+  diskChanges = project ? changed : {};
+  for (const d of project?.meta.disks ?? []) {
+    if (!changed[d.id]) { diskStuck.delete(d.id); continue; }
+    if (!d.trusted || diskStuck.has(d.id) || diskTimers.has(d.id)) continue;
+    diskTimers.set(d.id, setTimeout(() => { diskTimers.delete(d.id); applyDisk(d, { ask: false }); }, 300));
+  }
+  updateTrustBar();
+};
+/** Writes what programs changed on a disk to its folder. ask: after a click, so it may ask for the permission and about newer files. */
+async function applyDisk(disk, { ask = true } = {}) {
+  const name = diskName(disk), stuck = () => { if (disk.trusted) diskStuck.add(disk.id); updateTrustBar(); return false; };
+  if (!(await (ask ? askFor : allowed)(disk, 'readwrite'))) {
+    if (ask) status(`The browser may not write to ${name}: nothing was written`, 'err');
+    return stuck();
+  }
+  let r = await machine.applyDisk(disk.id);
+  if (!r) return false;
+  let { written } = r;
+  if (ask && r.conflicts.length) {
+    const n = r.conflicts.length;
+    if (confirm(`${n === 1 ? `${r.conflicts[0]} was` : `${n} files (${r.conflicts.slice(0, 3).join(', ')}${n > 3 ? ', …' : ''}) were`} changed on ${name} by something else meanwhile. Replace ${n === 1 ? 'it' : 'them'} with what your programs wrote?`)) {
+      r = await machine.applyDisk(disk.id, true);
+      written += r.written;
+    }
+  }
+  const left = r.conflicts.length + r.errors.length;
+  if (r.denied) status(`The browser may not write to ${name}`, 'err');
+  else if (r.errors.length) status(`${name}: couldn't write ${r.errors[0]}${r.errors.length > 1 ? ` (${r.errors.length - 1} more)` : ''}`, 'err');
+  else if (r.conflicts.length) status(`${name}: ${written} written, ${r.conflicts.length} left (changed in the folder, too)`);
+  else if (ask) status(`Changes written to ${name}`, 'ok');
+  if (r.denied || left) return stuck();
+  diskStuck.delete(disk.id);
+  updateTrustBar();
+  return true;
+}
+/** Lets programs change a disk's folder from now on (and writes what they changed so far), or not any more. */
+async function trustDisk(disk, on) {
+  if (on && !(await askFor(disk, 'readwrite'))) { status(`The browser may not write to ${diskName(disk)}`, 'err'); return; }
+  await changeDisks(project.meta.disks.map((d) => (d.id === disk.id ? { ...d, trusted: on } : d)));
+  if (!on) { updateTrustBar(); return; }
+  status(`Programs can now write to ${diskName(project.meta.disks.find((d) => d.id === disk.id))}`, 'ok');
+  if (diskChanges[disk.id]) await applyDisk(project.meta.disks.find((d) => d.id === disk.id));
+}
+/** Changes on disks that nobody applied: " 2 files on D: dos", or ''. */
+const unwritten = (disks) => disks.filter((d) => diskChanges[d.id]).map((d) => `${diskChanges[d.id]} on ${diskName(d)}`).join(', ');
+
+$('trust-apply').addEventListener('click', async () => {
+  if (barDisk) { await applyDisk(barDisk); return; }
+  await project.applyOverlay(); updateTrustBar(); status('Changes written to the folder', 'ok');
+});
+$('trust-discard').addEventListener('click', async () => {
+  if (barDisk) { const name = diskName(barDisk); await machine.discardDisk(barDisk.id); status(`Changes on ${name} discarded`); return; }
   project.discardOverlay();
   syncDrives(); // the emulated PC sees the folder as it is again
   if (activePath && project.files.has(activePath)) editor.value = project.readText(activePath);
   updateTrustBar();
   status('Changes discarded');
 });
-$('trust-allow').addEventListener('click', async () => { await project.trust(true); updateTrustBar(); status(`Programs can now write to ${project.name}`, 'ok'); });
+$('trust-allow').addEventListener('click', async () => { if (barDisk) { await trustDisk(barDisk, true); return; } await project.trust(true); updateTrustBar(); status(`Programs can now write to ${project.name}`, 'ok'); });
 
 /* an opened folder can change from outside (git, another editor): look at it when the app gets the focus, and when the
    browser reports a change */
@@ -947,6 +1015,9 @@ async function openProjectNow(meta, { ask = true } = {}) {
 }
 
 async function closeProject({ toLanding = true } = {}) {
+  for (const d of project?.meta.disks ?? []) if (d.trusted && diskChanges[d.id]) await applyDisk(d, { ask: false });
+  const lost = unwritten(project?.meta.disks ?? []);
+  if (lost && !confirm(`Programs changed files in a copy (${lost}). Close without writing them to the folder?`)) return false;
   if (project?.untrusted && project.overlay.size && !confirm(`Programs changed ${project.overlay.size} files in a copy of ${project.name}. Close without writing them to the folder?`)) return false;
   if (project) {
     commitEditor(); saveSession();
@@ -967,6 +1038,8 @@ async function closeProject({ toLanding = true } = {}) {
   if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
   $('trustbar').hidden = $('conflictbar').hidden = $('diskbar').hidden = true;
   lockedDisks = []; diskLetters = new Map(); disksLater = false;
+  for (const t of diskTimers.values()) clearTimeout(t);
+  diskChanges = {}; diskStuck.clear(); diskTimers.clear(); barDisk = null;
   machine.setDisks([]);
   $('proj-menu').hidden = true;
   $('win-title').textContent = '';
@@ -1831,13 +1904,25 @@ async function loadState(rec) {
   return true;
 }
 const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+/** The disks a saved state needs (open files, its own changes): there, at the same letter, and allowed? Asks for the permission. */
+async function disksFor(rec) {
+  await disksReady;
+  for (const [letter, id] of Object.entries(rec.state.disks ?? {})) {
+    const disk = project?.meta.disks?.find((d) => d.id === id);
+    if (!disk || diskLetters.get(disk) !== letter) return false;
+    if (!lockedDisks.includes(disk)) continue;
+    if (!(await askFor(disk))) return false;
+    await syncDisks();
+  }
+  return true;
+}
 /** Run after opening a project: continue where it was left, if the program is still the same. Returns true if it did. */
 async function resumeState() {
   const proj = project.id;
   pendingResume = null;
   const rec = await getState(proj, 'resume').catch(() => null);
   if (!rec || project?.id !== proj) return false;
-  if (!sameProgram(rec)) { deleteState(proj, 'resume').catch(() => {}); return false; }
+  if (!sameProgram(rec) || !(await disksFor(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
   showTab('run');
   if (!(await loadState(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
   await go();
@@ -1899,6 +1984,7 @@ $('states-list').addEventListener('click', async (e) => {
     const rec = await getState(proj, slot);
     if (!rec) { await renderStates(); return; }
     if (!sameProgram(rec)) { note('The program changed since this state was saved, so it can’t continue it. Undo the changes, or start the program and save a new state.'); return; }
+    if (!(await disksFor(rec))) { note(`The program used ${Object.keys(rec.state.disks).map((l) => `${l}:`).join(', ')}, which isn’t there now or not allowed. Add or allow the disk in the settings, with the same letter.`); return; }
     if (slot === 'resume') pendingResume = null;
     if (await loadState(rec)) {
       $('states').close();
@@ -3435,8 +3521,17 @@ function renderDrives() {
     what.append(iconEl('states', 14), b, small);
     row.append(ls, what);
     if (lockedDisks.includes(disk)) row.append(button('Allow…', `Allow ${letter}: ${name}`, () => allowDisk(disk)));
-    row.append(button('Remove', `Remove drive ${letter}:`, () => changeDisks(disks.filter((d) => d !== disk))));
+    row.append(button('Remove', `Remove drive ${letter}:`, () => {
+      if (diskChanges[disk.id] && !confirm(`Programs changed files in a copy (${unwritten([disk])}). Remove the disk without writing them to the folder?`)) return;
+      changeDisks(disks.filter((d) => d !== disk));
+    }));
     box.append(row);
+    const trust = document.createElement('label'), tick = document.createElement('input'), off = document.createElement('small');
+    trust.className = 'check'; tick.type = 'checkbox'; tick.checked = !!disk.trusted;
+    off.textContent = 'Off: programs work on a copy; you apply or discard their changes.';
+    trust.append(tick, ` Programs may change the files on ${letter}:`, off);
+    tick.addEventListener('change', async () => { await trustDisk(disk, tick.checked); renderDrives(); });
+    box.append(trust);
   }
   for (const [k, v] of Object.entries(drives)) {
     const letter = k.replace(/:$/, '').toUpperCase();
@@ -3489,7 +3584,7 @@ function renderDrives() {
   add.addEventListener('click', () => { kinds.hidden = !kinds.hidden; add.setAttribute('aria-expanded', String(!kinds.hidden)); });
   box.append(kinds);
   const problem = hint(''); problem.id = 'set-drive-problem'; problem.classList.add('err'); problem.setAttribute('role', 'status');
-  if (disks.length) hint('Folders of this device stay in this browser, not in pasm.json: other devices don’t have them. Programs work on a copy; what they write there isn’t kept yet when you close the project.');
+  if (disks.length) hint('Folders of this device stay in this browser, not in pasm.json: other devices don’t have them.');
 }
 
 /** pasm.json "gamepad": a key for each button of a game controller (only changes from the default are saved). */

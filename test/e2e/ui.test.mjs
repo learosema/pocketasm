@@ -2628,8 +2628,14 @@ buf times 5 db 0`);
         await w.write('the track'); await w.close();
         return disk;
       };
-      FileSystemHandle.prototype.queryPermission = async () => (localStorage.__locked ? 'prompt' : 'granted');
-      FileSystemHandle.prototype.requestPermission = async () => { delete localStorage.__locked; return 'granted'; };
+      // (localStorage.__locked: not allowed to read; __write: allowed to write; __no: the user says no)
+      const now = (mode) => !localStorage.__locked && (mode !== 'readwrite' || localStorage.__write);
+      FileSystemHandle.prototype.queryPermission = async ({ mode }) => (now(mode) ? 'granted' : 'prompt');
+      FileSystemHandle.prototype.requestPermission = async ({ mode }) => {
+        if (localStorage.__no) return 'denied';
+        delete localStorage.__locked; if (mode === 'readwrite') localStorage.__write = '1';
+        return 'granted';
+      };
     };
     const show = (letter) => `org 100h
   mov ax, 3D00h
@@ -2723,6 +2729,147 @@ text db 'changed'`, '');
       await prints(page, show('E'), 'changed');
       await app(page, (p) => p.project.setConfig({ drives: undefined }));
       await prints(page, show('D'), 'changed');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    const onHost = (page, text) => page.waitForFunction(async (t) => {
+      const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('games');
+      return (await (await (await dir.getFileHandle('track.dat')).getFile()).text()) === t;
+    }, text);
+    const writes = (text) => `org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, ${text.length}
+  mov dx, text
+  int 21h
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+text db '${text}'`;
+
+    it('changes by programs: Apply, Discard, Trust this disk', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      await prints(page, writes('one'), '');
+      await page.waitForSelector('#trustbar:not([hidden])');
+      assert.match(await page.textContent('#trust-text'), /changed 1 file or folder on D: dos, in a copy/);
+      await onHost(page, 'the track');
+      // the browser's question is answered with no: nothing is written, the bar stays
+      await page.evaluate(() => { localStorage.__no = '1'; });
+      await page.click('#trust-apply');
+      await page.waitForFunction(() => /may not write to D: dos/.test(document.getElementById('status').textContent));
+      assert.ok(await page.isVisible('#trustbar'));
+      await page.evaluate(() => { delete localStorage.__no; });
+      await page.click('#trust-apply');
+      await onHost(page, 'one');
+      await page.waitForSelector('#trustbar', { state: 'hidden' });
+      await prints(page, show('D'), 'one');
+
+      await prints(page, writes('two'), '');
+      await page.click('#trust-discard');
+      await page.waitForSelector('#trustbar', { state: 'hidden' });
+      await prints(page, show('D'), 'one');
+
+      // something else changes the file, too: it asks
+      await prints(page, writes('three'), '');
+      await page.evaluate(async () => {
+        const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('games');
+        const w = await (await dir.getFileHandle('track.dat')).createWritable(); await w.write('from outside'); await w.close();
+      });
+      page.once('dialog', (d) => { assert.match(d.message(), /TRACK\.DAT was changed on D: dos/); d.dismiss(); });
+      await page.click('#trust-apply');
+      await page.waitForFunction(() => /1 left/.test(document.getElementById('status').textContent));
+      await onHost(page, 'from outside');
+      page.once('dialog', (d) => d.accept());
+      await page.click('#trust-apply');
+      await onHost(page, 'three');
+
+      await prints(page, writes('four'), '');
+      await page.click('#trust-allow');
+      await onHost(page, 'four');
+      await prints(page, writes('five'), '');
+      await onHost(page, 'five');
+      await page.waitForSelector('#trustbar', { state: 'hidden' });
+      await page.click('#btn-settings');
+      assert.ok(await page.isChecked('#set-drives .check input'));
+      await page.uncheck('#set-drives .check input');
+      await page.click('#settings-close');
+      await prints(page, writes('six'), '');
+      await page.waitForSelector('#trustbar:not([hidden])');
+      await onHost(page, 'five');
+      // closing the project would lose it: it asks
+      let asked = '';
+      page.once('dialog', (d) => { asked = d.message(); d.dismiss(); });
+      await page.click('#menubar > button:has-text("File")');
+      await page.click('.menu-drop button:has-text("Close project")');
+      await page.waitForFunction(() => !document.querySelector('.menu-drop'));
+      assert.match(asked, /1 on D: dos/);
+      assert.ok(await app(page, (p) => !!p.project));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('a saved program with an open file on the disk goes on after a restart, if the disk is allowed', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      // reads 4 characters, waits for a key, reads the rest
+      const src = `org 100h
+  mov ax, 3D00h
+  mov dx, name
+  int 21h
+  mov bp, ax
+  mov cx, 4
+  call part
+  mov ah, 0
+  int 16h
+  mov cx, 50
+  call part
+  mov ah, 0
+  int 16h
+  ret
+part:
+  mov bx, bp
+  mov ah, 3Fh
+  mov dx, buf
+  int 21h
+  mov cx, ax
+  jnc .ok
+  mov cx, 0
+.ok:
+  mov bx, 1
+  mov ah, 40h
+  mov dx, buf
+  int 21h
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+buf times 51 db 0`;
+      const output = (t) => page.waitForFunction((t) => window.__pocketasm.machine.output === t, t);
+      const restart = async (no) => {
+        await page.evaluate((no) => { localStorage.__locked = '1'; if (no) localStorage.__no = '1'; else delete localStorage.__no; }, no);
+        await page.reload(); await ready(page);
+        await page.waitForFunction(() => window.__pocketasm.pendingResume);
+        await run(page);
+      };
+      await app(page, (p) => p.openFile('main.asm'));
+      await setSource(page, src);
+      await run(page);
+      await output('the ');
+      await app(page, (p) => p.saveResume());
+      await restart(false);
+      await page.waitForFunction(() => /Continued where you left off/.test(document.getElementById('status').textContent) || window.__pocketasm.machine.coreRunning);
+      await app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+      await page.waitForFunction(() => /track$/.test(window.__pocketasm.machine.output));
+      await app(page, (p) => p.saveResume());
+      // not allowed: it starts from the beginning, without the disk
+      await restart(true);
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning && window.__pocketasm.machine.cpu.waiting);
+      assert.equal(await app(page, (p) => p.machine.output), '');
       assert.deepEqual(page.errors, []);
       await page.context().close();
     });
