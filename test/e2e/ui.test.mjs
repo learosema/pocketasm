@@ -2734,8 +2734,10 @@ text db 'changed'`, '');
     });
 
     const onHost = (page, text) => page.waitForFunction(async (t) => {
-      const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('games');
-      return (await (await (await dir.getFileHandle('track.dat')).getFile()).text()) === t;
+      try {
+        const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('games');
+        return (await (await (await dir.getFileHandle('track.dat')).getFile()).text()) === t;
+      } catch { return false; } // (it's being written right now: look again)
     }, text);
     const writes = (text) => `org 100h
   mov ah, 3Ch
@@ -2747,15 +2749,19 @@ text db 'changed'`, '');
   mov cx, ${text.length}
   mov dx, text
   int 21h
+  mov ah, 9          ; (says what it wrote, so the test knows that this program ended, not the one before)
+  mov dx, said
+  int 21h
   ret
 name db 'D:\\GAMES\\TRACK.DAT', 0
-text db '${text}'`;
+said db 'wrote '
+text db '${text}$'`;
 
     it('changes by programs: Apply, Discard, Trust this disk', async () => {
       const page = await openApp(browser, server.url, { init });
       await addDisk(page);
       await page.click('#settings-close');
-      await prints(page, writes('one'), '');
+      await prints(page, writes('one'), 'wrote one');
       await page.waitForSelector('#trustbar:not([hidden])');
       assert.match(await page.textContent('#trust-text'), /changed 1 file or folder on D: dos, in a copy/);
       await onHost(page, 'the track');
@@ -2770,13 +2776,13 @@ text db '${text}'`;
       await page.waitForSelector('#trustbar', { state: 'hidden' });
       await prints(page, show('D'), 'one');
 
-      await prints(page, writes('two'), '');
+      await prints(page, writes('two'), 'wrote two');
       await page.click('#trust-discard');
       await page.waitForSelector('#trustbar', { state: 'hidden' });
       await prints(page, show('D'), 'one');
 
       // something else changes the file, too: it asks
-      await prints(page, writes('three'), '');
+      await prints(page, writes('three'), 'wrote three');
       await page.evaluate(async () => {
         const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('games');
         const w = await (await dir.getFileHandle('track.dat')).createWritable(); await w.write('from outside'); await w.close();
@@ -2789,26 +2795,24 @@ text db '${text}'`;
       await page.click('#trust-apply');
       await onHost(page, 'three');
 
-      await prints(page, writes('four'), '');
+      await prints(page, writes('four'), 'wrote four');
       await page.click('#trust-allow');
       await onHost(page, 'four');
-      await prints(page, writes('five'), '');
+      await prints(page, writes('five'), 'wrote five');
       await onHost(page, 'five');
       await page.waitForSelector('#trustbar', { state: 'hidden' });
       await page.click('#btn-settings');
       assert.ok(await page.isChecked('#set-drives .check input'));
       await page.uncheck('#set-drives .check input');
       await page.click('#settings-close');
-      await prints(page, writes('six'), '');
+      await prints(page, writes('six'), 'wrote six');
       await page.waitForSelector('#trustbar:not([hidden])');
       await onHost(page, 'five');
       // closing the project would lose it: it asks
-      let asked = '';
-      page.once('dialog', (d) => { asked = d.message(); d.dismiss(); });
+      const asked = new Promise((resolve) => page.once('dialog', async (d) => { await d.dismiss(); resolve(d.message()); }));
       await page.click('#menubar > button:has-text("File")');
       await page.click('.menu-drop button:has-text("Close project")');
-      await page.waitForFunction(() => !document.querySelector('.menu-drop'));
-      assert.match(asked, /1 on D: dos/);
+      assert.match(await asked, /1 on D: dos/);
       assert.ok(await app(page, (p) => !!p.project));
       assert.deepEqual(page.errors, []);
       await page.context().close();
