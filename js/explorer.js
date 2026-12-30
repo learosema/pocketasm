@@ -1,6 +1,6 @@
 // explorer.js - the project's file tree (VS Code style): open files, create, rename, delete, upload, download. Below it, the
-// project's disks (folders of this device, js/disks.js): their folders are read when they're opened. Files there can be
-// looked at, downloaded and run.
+// project's disks (folders of this device, js/disks.js): their folders are read when they're opened. Everything works there,
+// too, except that the main file belongs to the project; what is changed goes straight to the folder.
 
 import { baseOf, parentOf, joinPath, isValidName, isTextFile, CONFIG_FILE } from './project.js';
 import { isDosName } from './core/dosfs.js';
@@ -23,6 +23,7 @@ function hexDump(data, total) {
 
 /**
  * host: { canAddDisks, disks(), listDisk(id, path), readDisk(id, path, max), openDiskProgram(id, path), runDisk(id, path), allowDisk(id), addDisk(), diskSettings(),
+ *         openDiskText(id, path), diskTextOpen(id, path), isActiveOnDisk(id, path), changeOnDisk(id, what, path, ...), countOnDisk(id, path),
  *         project(), activePath(), mainPath(), openFile(path), openExe(path), setMain(path), download(name, data), status(msg, cls) }
  */
 export class Explorer {
@@ -71,7 +72,7 @@ export class Explorer {
     const active = this.host.activePath(), main = this.host.mainPath(), disks = this.host.disks();
     // with disks, each drive has a heading
     const top = disks.length ? 1 : 0, closed = top && this.open.has('-C');
-    if (top) ul.append(this.driveRow({ letter: 'C', name: p.name, note: 'project', icon: 'files', open: !closed, toggle: () => this.toggle('-C') }));
+    if (top) ul.append(this.driveRow({ letter: 'C', name: p.name, note: 'project', icon: 'files', open: !closed, toggle: () => { this.disk = null; this.toggle('-C'); } }));
     const add = (dir, depth, dosOk) => {
       for (const e of p.list(dir)) {
         const li = document.createElement('li');
@@ -120,10 +121,10 @@ export class Explorer {
   toggle(key) { if (!this.open.delete(key)) this.open.add(key); this.render(); }
 
   /** A drive's heading: C: (the project) or a disk. */
-  driveRow({ letter, name, note, icon, open, toggle, disk = null }) {
+  driveRow({ letter, name, note, icon, open, toggle, sel = false, disk = null }) {
     const li = document.createElement('li'), b = document.createElement('button');
     li.className = 'drive'; li.setAttribute('role', 'treeitem'); li.setAttribute('aria-expanded', String(open));
-    b.type = 'button'; b.className = 'dr'; b.title = `Drive ${letter}: ${name}`;
+    b.type = 'button'; b.className = sel ? 'dr sel' : 'dr'; b.title = `Drive ${letter}: ${name}`;
     const l = document.createElement('b'), n = document.createElement('span'), s = document.createElement('small');
     l.textContent = `${letter}:`; n.className = 'fn'; n.textContent = name; s.textContent = note;
     b.append(iconEl(open ? 'chevronDown' : 'chevronRight', 12), iconEl(icon, 14), l, n, s);
@@ -142,7 +143,14 @@ export class Explorer {
   renderDisk(ul, d) {
     const root = `-${d.id}`, open = !d.locked && !this.open.has(root);
     ul.append(this.driveRow({ letter: d.letter, name: d.name, note: d.locked ? 'needs permission' : 'this device', icon: 'states', open, disk: d,
-      toggle: () => (d.locked ? this.host.allowDisk(d.id) : this.toggle(root)) }));
+      sel: this.disk?.id === d.id && this.disk.root,
+      toggle: () => {
+        if (d.locked) { this.host.allowDisk(d.id); return; }
+        // the first click selects it (new files go there), the next one closes it
+        const again = this.disk?.id === d.id && this.disk.root;
+        this.sel = null; this.disk = { id: d.id, letter: d.letter, path: '', dir: true, root: true };
+        if (again || !open) this.toggle(root); else this.render();
+      } }));
     const note = (depth, text, cls = '') => { const li = document.createElement('li'); li.className = `empty ${cls}`; li.style.paddingLeft = `${26 + depth * 14}px`; li.textContent = text; ul.append(li); };
     const add = (dir, depth) => {
       const got = this.list(d.id, dir);
@@ -154,7 +162,7 @@ export class Explorer {
         li.setAttribute('role', 'treeitem');
         b.type = 'button'; b.style.paddingLeft = `${8 + depth * 14}px`;
         const sel = !e.hidden && this.disk?.id === d.id && this.disk.path === e.path;
-        b.className = `${sel ? 'sel ' : ''}${e.hidden ? 'nodos ' : ''}${e.changed ? 'changed' : ''}`;
+        b.className = `${sel ? 'sel ' : ''}${e.hidden ? 'nodos ' : ''}${e.changed ? 'changed ' : ''}${!e.hidden && this.host.isActiveOnDisk(d.id, e.path) ? 'open' : ''}`;
         const tw = document.createElement('span'); tw.className = 'tw'; tw.setAttribute('aria-hidden', 'true');
         if (e.dir && !e.hidden) { tw.append(iconEl(isOpen ? 'chevronDown' : 'chevronRight', 12)); li.setAttribute('aria-expanded', String(isOpen)); }
         const fn = document.createElement('span'); fn.className = 'fn'; fn.textContent = e.name;
@@ -199,6 +207,7 @@ export class Explorer {
       const key = `${d.id}|${e.path}`;
       if (this.open.has(key) && again) this.open.delete(key); else this.open.add(key);
     } else if (PROGRAM.test(e.path)) this.host.openDiskProgram(d.id, e.path); // its disassembly, in a tab of its own
+    else if (isTextFile(e.path, null)) this.host.openDiskText(d.id, e.path).then(() => this.render());
     this.render();
   }
   async downloadFromDisk() {
@@ -207,21 +216,26 @@ export class Explorer {
   }
   /** The panel below the tree, for a file or folder on a disk. */
   async renderDiskSelection() {
-    const s = this.disk, now = this.lists.get(`${s.id}|${s.path.includes('\\') ? s.path.slice(0, s.path.lastIndexOf('\\')) : ''}`)?.items;
-    const e = now ? now.find((x) => x.path === s.path) : s; // (its size can be another one now)
+    const s = this.disk;
+    if (s.root) { $('ex-sel').hidden = true; return; }
+    const list = this.lists.get(`${s.id}|${s.path.includes('\\') ? s.path.slice(0, s.path.lastIndexOf('\\')) : ''}`);
+    const now = list?.items?.find((x) => x.path === s.path); // (its size can be another one now)
+    const e = now ?? (!list?.items || list.old || list.reading ? s : null); // (just made: the list is still being read)
     $('ex-sel').hidden = !e;
     if (!e) { this.disk = null; return; }
     const program = !s.dir && PROGRAM.test(s.path);
     $('ex-name').textContent = `${s.letter}:\\${s.path}` + (s.dir ? '\\' : ` · ${size(e.size)}`);
-    $('ex-main').hidden = $('ex-rename').hidden = $('ex-delete').hidden = true;
+    $('ex-main').hidden = true;
+    $('ex-delete').hidden = false;
+    $('ex-rename').hidden = s.dir; // (browsers can't rename a folder of the device)
     $('ex-download').hidden = s.dir;
     $('ex-run').hidden = !program && (s.dir || !BATCH.test(s.path));
     $('ex-run').title = 'Run this program (the main file stays)';
     const pre = $('ex-preview');
-    if (s.dir || program) { pre.hidden = true; return; }
+    if (s.dir || program || this.host.diskTextOpen(s.id, s.path)) { pre.hidden = true; return; }
     const f = await this.host.readDisk(s.id, s.path, PREVIEW).catch(() => null);
     if (this.disk !== s) return; // (something else is selected now)
-    pre.hidden = !f;
+    pre.hidden = !f || this.host.diskTextOpen(s.id, s.path);
     if (f) pre.textContent = isTextFile(s.path, f.data) ? new TextDecoder().decode(f.data) + (f.size > PREVIEW ? '\n…' : '') : hexDump(f.data, f.size);
   }
 
@@ -261,9 +275,52 @@ export class Explorer {
     pre.hidden = false;
   }
 
+  /** The folder on a disk that new files go to (nothing of the project is selected). */
+  diskDir() { const { path, dir } = this.disk; return dir ? path : path.slice(0, Math.max(0, path.lastIndexOf('\\'))); }
+  /** Selects a file or folder on the disk that was just made. */
+  selectOnDisk({ id, letter }, path, name, dir) {
+    this.sel = null; this.disk = { id, letter, path, name, dir, size: 0 };
+    this.open.delete(`-${id}`);
+    for (let i = path.lastIndexOf('\\'); i > 0; i = path.lastIndexOf('\\', i - 1)) this.open.add(`${id}|${path.slice(0, i)}`);
+    this.disksChanged();
+    this.render();
+  }
+  async createOnDisk(dir) {
+    const d = this.disk, where = this.diskDir();
+    const name = (prompt(`${dir ? 'Folder' : 'File'} name (in ${d.letter}:\\${where}):`, dir ? '' : 'new.asm') || '').trim();
+    if (!name || !this.dosName(name)) return;
+    const done = await this.host.changeOnDisk(d.id, 'make', where, name, { folder: dir });
+    if (!done) return;
+    this.selectOnDisk(d, done.r, name, dir);
+    if (!dir && isTextFile(name, null) && await this.host.openDiskText(d.id, done.r)) this.render();
+  }
+  async renameOnDisk() {
+    const d = this.disk, name = (prompt('New name:', d.name) || '').trim();
+    if (!name || name === d.name || !this.dosName(name)) return;
+    const done = await this.host.changeOnDisk(d.id, 'rename', d.path, name);
+    if (done) this.selectOnDisk(d, done.r, name, false);
+  }
+  async removeFromDisk() {
+    const d = this.disk, what = `${d.letter}:\\${d.path}`;
+    let inside = '';
+    if (d.dir) {
+      let n;
+      try { n = await this.host.countOnDisk(d.id, d.path); } catch (e) { this.host.status(`${what}: ${e.message}`, 'err'); return; }
+      if (n) inside = ` and everything in it (${n > 1000 ? 'over 1,000 files and folders' : `${n} ${n === 1 ? 'file or folder' : 'files and folders'}`})`;
+    }
+    if (!confirm(`Delete ${what}${inside}? It's deleted from the folder on this device; this can't be undone.`)) return;
+    if (await this.host.changeOnDisk(d.id, 'remove', d.path)) { if (this.disk === d) this.disk = null; this.disksChanged(); }
+  }
+  dosName(name) {
+    if (isDosName(name)) return true;
+    this.host.status(`“${name}” isn't an 8.3 name (like GAME.ASM): DOS programs couldn't see it`, 'err');
+    return false;
+  }
+
   create(dir) {
     const p = this.host.project();
     if (!p) return;
+    if (this.disk) { this.createOnDisk(dir); return; }
     const where = this.targetDir();
     const name = (prompt(`${dir ? 'Folder' : 'File'} name${where ? ` (in ${where})` : ''}:`, dir ? '' : 'new.asm') || '').trim();
     if (!name) return;
@@ -276,6 +333,7 @@ export class Explorer {
   }
 
   rename() {
+    if (this.disk) { this.renameOnDisk(); return; }
     const p = this.host.project();
     if (!p || !this.sel) return;
     const name = (prompt('New name:', baseOf(this.sel)) || '').trim();
@@ -289,6 +347,7 @@ export class Explorer {
   }
 
   remove() {
+    if (this.disk) { this.removeFromDisk(); return; }
     const p = this.host.project();
     if (!p || !this.sel) return;
     if (this.sel === CONFIG_FILE ? !confirm(`Delete ${CONFIG_FILE}? The project's settings go back to the defaults.`) : !confirm(`Delete ${this.sel}${p.dirs.has(this.sel) ? ' and everything in it' : ''}?`)) return;
@@ -300,6 +359,7 @@ export class Explorer {
   async upload(files) {
     const p = this.host.project();
     if (!p || !files.length) return;
+    if (this.disk) { await this.uploadToDisk(files); return; }
     const where = this.targetDir();
     let n = 0;
     for (const f of files) {
@@ -310,5 +370,16 @@ export class Explorer {
     if (where) this.expanded.add(where);
     if (n) this.host.status(`Added ${n} file${n === 1 ? '' : 's'}${where ? ` to ${where}` : ''}`, 'ok');
     this.render();
+  }
+  async uploadToDisk(files) {
+    const d = this.disk, where = this.diskDir();
+    let n = 0;
+    for (const f of files) {
+      if (!this.dosName(f.name)) continue;
+      if (await this.host.changeOnDisk(d.id, 'make', where, f.name, { data: new Uint8Array(await f.arrayBuffer()) })) n++;
+    }
+    if (n && n === files.length) this.host.status(`Added ${n} file${n === 1 ? '' : 's'} to ${d.letter}:\\${where}`, 'ok');
+    if (n && where) this.open.add(`${d.id}|${where}`);
+    this.disksChanged();
   }
 }

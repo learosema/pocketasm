@@ -504,7 +504,7 @@ const TEMPLATE = 'bits 16\norg 100h\n\nstart:\n        \n        ret\n';
 
 /** The open file as the editor has it now. The editor works with \n; a file with Windows line ends (\r\n) keeps them. */
 function editorText() {
-  const saved = project.readText(activePath) ?? '', text = editor.value;
+  const saved = textOf(activePath) ?? '', text = editor.value;
   if (saved === text || !saved.includes('\r')) return text;
   if (saved.replace(/\r\n?/g, '\n') === text) return saved; // not edited
   return /^[^\n]*\r\n/.test(saved) ? text.replace(/\n/g, '\r\n') : text;
@@ -513,8 +513,9 @@ function editorText() {
 /** Writes the editor's text into the project (autosave). */
 function commitEditor() {
   clearTimeout(saveTimer);
-  if (!project || !activePath || !project.files.has(activePath)) return;
+  if (!project || !activePath || !hasText(activePath)) return;
   const path = activePath, text = editorText();
+  if (diskTexts.has(path)) { if (textOf(path) !== text) { diskTexts.get(path).text = text; saveDiskText(path); } return; }
   if (project.readText(path) === text) return;
   // the project is saved asynchronously (IndexedDB, the folder); a synchronous draft covers the app closing meanwhile
   const p = project, key = 'draft.' + p.id;
@@ -542,7 +543,8 @@ function saveSession() {
   if (!project) return;
   const bps = {};
   for (const [p, set] of bpsByFile) if (set.size && project.files.has(p)) bps[p] = [...set];
-  store.set('session.' + project.id, JSON.stringify({ tabs: openTabs, active: activePath, bps }));
+  // (files on disks aren't opened again: the browser may have to ask for the disk first)
+  store.set('session.' + project.id, JSON.stringify({ tabs: openTabs.filter((p) => !diskTexts.has(p)), active: diskTexts.has(activePath) ? null : activePath, bps }));
 }
 
 function bpsOf(path) {
@@ -552,9 +554,9 @@ function bpsOf(path) {
 
 /** Shows a file in the editor (opening a tab for it). Non-text files are shown in the explorer instead. */
 function openFile(path, { line = 0 } = {}) {
-  if (!project?.files.has(path)) return;
+  if (!hasText(path)) return;
   if (BINARY_RE.test(path)) { showDisasmPane(path); return; } // an executable: its disassembly
-  if (!isTextFile(path, project.read(path))) { showTab('files'); explorer.select(path); return; }
+  if (!diskTexts.has(path) && !isTextFile(path, project.read(path))) { showTab('files'); explorer.select(path); return; }
   showEditorPane();
   if (path !== activePath) {
     commitEditor();
@@ -562,7 +564,7 @@ function openFile(path, { line = 0 } = {}) {
     activePath = path;
     if (!openTabs.includes(path)) openTabs.push(path);
     editor.breakpoints = bpsOf(path);
-    editor.value = project.readText(path) ?? '';
+    editor.value = textOf(path) ?? '';
     editor.setCurrent(0);
     const st = editorState.get(path);
     if (st) { editor.select(st.sel); editor.top = st.top; }
@@ -587,6 +589,7 @@ function closeTab(path) {
     if (next) openFile(next);
     else { editor.value = ''; renderTabs(); doAssemble(false); }
   } else renderTabs();
+  if (diskTexts.has(path)) diskSaved.then(() => forgetDiskText(path));
   saveSession();
 }
 
@@ -600,7 +603,7 @@ function renderTabs() {
     tab.className = 'edtab' + (path === activePath && $('codemain').dataset.pane === 'editor' ? ' active' : '');
     const b = document.createElement('button');
     b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', path === activePath ? 'true' : 'false');
-    b.title = path;
+    b.title = diskTexts.has(path) ? dosKey(path) : path;
     if (path === main) { const m = document.createElement('span'); m.className = 'main'; m.title = 'Run assembles this file'; m.append(iconEl('play', 10)); b.append(m); }
     b.append(baseOf(path));
     b.addEventListener('click', () => openFile(path));
@@ -711,6 +714,7 @@ function syncDisks() {
     updateDiskBar();
     for (const [key, { id }] of diskFiles) if (!key.startsWith(`${diskLetters.get(p?.meta.disks?.find((d) => d.id === id))}:`)) { diskFiles.delete(key); if (exeTabs.includes(key)) closeDisasmTab(key); }
     if ($('settings').open) renderDrives();
+    moveDiskTexts();
     for (const { disk, letter } of moved) status(letter ? `The project uses ${disk.letter}: itself, so the disk ${disk.handle.name} is ${letter}: now` : `No drive letter is free for the disk ${disk.handle.name}`, letter ? '' : 'err');
     await machine.setDisks(placed.filter(({ letter }, i) => letter && open[i]).map(({ disk: { id, handle }, letter }) => ({ letter, id, handle })));
     explorer.disksChanged();
@@ -751,6 +755,8 @@ async function useAsDisk(handle) {
 }
 /** The project's disks are these now: remembered in this browser. */
 async function changeDisks(disks) {
+  commitEditor();
+  await diskSaved;
   project.meta.disks = disks;
   await saveMeta(project.meta).catch((e) => status(`Couldn't remember the disks: ${e.message}`, 'err'));
   await syncDisks();
@@ -796,7 +802,7 @@ function projectChanged(path, source) {
 /** The open file changed on disk: show its new text, at the same place. */
 function showNewText() {
   const sel = editor.selection.start, top = editor.top;
-  editor.value = project.readText(activePath);
+  editor.value = textOf(activePath);
   editor.select(Math.min(sel, editor.value.length)); editor.top = top;
   sectionsSoon(0);
 }
@@ -871,6 +877,7 @@ machine.onDiskChanges = (changed) => {
     }, 300));
   }
   updateTrustBar();
+  if (diskTexts.size) { clearTimeout(textsTimer); textsTimer = setTimeout(updateDiskTexts, 200); }
 };
 /** Writes what programs changed on a disk to its folder. ask: after a click, so it may ask for the permission and about newer files. */
 async function applyDisk(disk, { ask = true } = {}) {
@@ -949,24 +956,39 @@ async function syncFolder() {
   const names = changed.slice(0, 3).join(', ') + (changed.length > 3 ? ', …' : '');
   status(p.configError || `${changed.length} file${changed.length === 1 ? '' : 's'} changed in the folder: ${names}`, p.configError ? 'err' : 'ok');
 }
-addEventListener('focus', () => syncSoon());
-document.addEventListener('visibilitychange', () => syncSoon());
+/** The same for the disks, as far as they were read (when the app gets the focus). */
+let lastLook = 0;
+async function lookAtDisks() {
+  if (document.visibilityState === 'hidden' || performance.now() - lastLook < 1000) return;
+  lastLook = performance.now();
+  await disksReady;
+  // (a folder that can't be read now: the explorer and programs say so when they need it)
+  for (const d of project?.meta.disks ?? []) if (diskLetters.get(d) && !lockedDisks.includes(d)) machine.editDisk(d.id, 'refresh').catch(() => {});
+}
+for (const [target, event] of [[window, 'focus'], [document, 'visibilitychange']]) target.addEventListener(event, () => { syncSoon(); lookAtDisks(); });
 
 /* changed here and in the folder: the bar asks which version to keep, one file at a time */
 function updateConflictBar() {
-  const [path] = project?.conflicts ?? [], n = project?.conflicts.size ?? 0;
+  const onDisks = [...diskTexts].filter(([, e]) => e.conflict).map(([key]) => key);
+  const [path = onDisks[0]] = project?.conflicts ?? [], n = (project?.conflicts.size ?? 0) + onDisks.length;
   $('conflictbar').hidden = !n;
   if (!n) return;
+  $('conflictbar').dataset.path = path;
+  if (path === onDisks[0]) {
+    $('conflict-text').textContent = `${dosKey(path)} was changed here and in the folder.${n > 1 ? ` (${n - 1} more)` : ''}`;
+    $('conflict-mine').textContent = 'Keep mine'; $('conflict-folder').textContent = 'Take the one from the folder';
+    return;
+  }
   const here = !!project.own(path)?.file, there = project.disk.has(path);
   $('conflict-text').textContent = (!there ? `${path} was deleted in the folder, but changed here.`
     : !here ? `${path} was deleted here, but changed in the folder.`
       : `${path} was changed here and in the folder.`) + (n > 1 ? ` (${n - 1} more)` : '');
   $('conflict-mine').textContent = here ? 'Keep mine' : 'Delete it';
   $('conflict-folder').textContent = there ? 'Take the one from the folder' : 'Delete it';
-  $('conflictbar').dataset.path = path;
 }
 function resolveConflict(mine) {
   const p = project, { path } = $('conflictbar').dataset;
+  if (diskTexts.get(path)?.conflict) { resolveDiskConflict(path, mine); return; }
   if (!p?.conflicts.has(path)) return;
   if (mine) commitEditor(); else if (path === activePath) clearTimeout(saveTimer);
   p.resolve(path, mine);
@@ -977,7 +999,7 @@ function resolveConflict(mine) {
 }
 $('conflict-mine').addEventListener('click', () => resolveConflict(true));
 $('conflict-folder').addEventListener('click', () => resolveConflict(false));
-addEventListener('beforeunload', (e) => { if (project?.conflicts.size) e.preventDefault(); });
+addEventListener('beforeunload', (e) => { commitEditor(); if (project?.conflicts.size || unsavedTexts().length) e.preventDefault(); });
 
 /** Round 3 replaced the standard input box with a file (pasm.json "run.stdin"): an old box's text becomes STDIN.TXT. */
 function migrateStdin() {
@@ -1039,6 +1061,12 @@ async function openProjectNow(meta, { ask = true } = {}) {
 }
 
 async function closeProject({ toLanding = true } = {}) {
+  if (diskTexts.size) {
+    commitEditor();
+    await diskSaved;
+    const left = unsavedTexts();
+    if (left.length && !confirm(`${left.map(dosKey).join(', ')}: your changes couldn't be saved. Close without them?`)) return false;
+  }
   for (const d of project?.meta.disks ?? []) if (d.trusted && diskChanges[d.id]) await applyDisk(d, { ask: false });
   const lost = unwritten(project?.meta.disks ?? []);
   if (lost && !confirm(`Programs changed files in a copy (${lost}). Close without writing them to the folder?`)) return false;
@@ -1063,7 +1091,7 @@ async function closeProject({ toLanding = true } = {}) {
   $('trustbar').hidden = $('conflictbar').hidden = $('diskbar').hidden = true;
   lockedDisks = []; diskLetters = new Map(); disksLater = false;
   for (const t of diskTimers.values()) clearTimeout(t);
-  diskRun = null; diskFiles.clear();
+  diskRun = null; diskFiles.clear(); diskTexts.clear(); clearTimeout(textsTimer);
   diskChanges = {}; diskStuck.clear(); diskTimers.clear(); barDisk = null;
   machine.setDisks([]);
   $('proj-menu').hidden = true;
@@ -1369,6 +1397,134 @@ async function readDiskProgram(id, path) {
   } catch (e) { status(`${key ? dosKey(key) : path}: ${e.message}`, 'err'); }
   return null;
 }
+
+/* text files on disks, in the editor: saved to the folder (the worker writes them, core/diskdrive.js) */
+/** 'D:/SRC/MAIN.C' -> { id: the disk, path: DOS path on it, saved: the text there, base: the version it's from, text: a newer one that isn't there yet, or null, conflict } */
+const diskTexts = new Map();
+const TEXT_MAX = 4 << 20;
+let diskSaved = Promise.resolve(); // everything is written, or its status says why not
+let textsTimer = 0;
+const hasText = (path) => !!project?.files.has(path) || diskTexts.has(path);
+const textOf = (path) => { const e = diskTexts.get(path); return e ? e.text ?? e.saved : project?.readText(path); };
+const unsavedTexts = () => [...diskTexts].filter(([, e]) => e.text !== null).map(([key]) => key);
+/** The text of a file; null if it isn't UTF-8 (old DOS texts often have other characters: the editor would destroy them). */
+function strictText(data) { try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); } catch { return null; } }
+
+/** Opens a text file on a disk in the editor. Resolves to false if it can't be edited (the explorer shows its start). */
+async function openDiskText(id, path) {
+  const key = diskKey(id, path), p = project;
+  if (!key) return false;
+  if (!diskTexts.has(key)) {
+    let f;
+    try { f = await machine.editDisk(id, 'edit', path, TEXT_MAX); } catch (e) { status(`${dosKey(key)}: ${e.message}`, 'err'); return false; }
+    if (project !== p) return false;
+    if (!f) { status(`${dosKey(key)} isn’t there any more`, 'err'); return false; }
+    if (!f.data) { status(`${dosKey(key)} is too big for the editor`); return false; }
+    if (!isTextFile(path, f.data)) return false;
+    const saved = strictText(f.data);
+    if (saved === null) { status(`${dosKey(key)} has characters that the editor can’t save (it isn’t UTF-8): it’s only shown`); return false; }
+    if (!diskTexts.has(key)) diskTexts.set(key, { id, path, saved, base: f.base, text: null, conflict: false });
+  }
+  openFile(key);
+  return true;
+}
+/** Writes the text of a file on a disk that isn't there yet. ask: the browser may ask for the permission (once, then only for Ctrl+S). */
+function saveDiskText(key, { ask = null, force = false } = {}) {
+  const entry = diskTexts.get(key);
+  // (asked for right away: the browser only does that shortly after a key or a click)
+  const disk = project?.meta.disks?.find((d) => d.id === entry?.id), may = disk && (ask ?? !entry.denied ? askFor : allowed)(disk, 'readwrite');
+  return (diskSaved = diskSaved.then(async () => {
+    if (!entry || entry.text === null || (entry.conflict && !force)) return;
+    const { text } = entry, name = dosKey(key);
+    if (!(await may)) { entry.denied = true; status(`The browser may not write to ${disk ? diskName(disk) : 'the disk'}: ${name} isn’t saved. Ctrl+S asks again`, 'err'); return; }
+    entry.denied = false;
+    const r = await machine.editDisk(entry.id, 'save', entry.path, new TextEncoder().encode(text), { base: entry.base, force });
+    entry.conflict = !!r.conflict;
+    if (!r.conflict) { entry.saved = text; entry.base = r.base; if (entry.text === text) entry.text = null; }
+    updateConflictBar();
+  }).catch((e) => status(`${dosKey(key)} isn’t saved: ${e.message}`, 'err')));
+}
+/** A file whose tab was closed; one that couldn't be saved stays, with the text, until it's opened again. */
+function forgetDiskText(key) { const e = diskTexts.get(key); if (e?.text === null && !openTabs.includes(key)) diskTexts.delete(key); }
+/** Changed here and in the folder: keeps this one, or takes the folder's. */
+async function resolveDiskConflict(key, mine) {
+  const e = diskTexts.get(key);
+  if (mine) { if (key === activePath) commitEditor(); await saveDiskText(key, { ask: true, force: true }); } else {
+    if (key === activePath) clearTimeout(saveTimer);
+    let f;
+    try { f = await machine.editDisk(e.id, 'edit', e.path, TEXT_MAX); } catch (err) { status(`${dosKey(key)}: ${err.message}`, 'err'); return; }
+    const saved = f?.data && strictText(f.data);
+    e.text = null; e.conflict = false;
+    if (typeof saved === 'string') { e.saved = saved; e.base = f.base; if (key === activePath) showNewText(); } else dropDiskText(key);
+  }
+  updateConflictBar();
+  if (!e.conflict && e.text === null) status(mine ? `${dosKey(key)}: kept your version` : `${dosKey(key)}: took the version from the folder`, 'ok');
+}
+/** A file is gone, or can't be shown any more: its tab, too. Its text isn't saved. */
+function dropDiskText(key) {
+  const e = diskTexts.get(key);
+  if (e) { e.text = null; e.conflict = false; }
+  if (key === activePath) { clearTimeout(saveTimer); editor.value = textOf(key) ?? ''; } // (so closing it saves nothing)
+  if (openTabs.includes(key)) closeTab(key);
+  diskTexts.delete(key);
+  updateConflictBar();
+}
+/** Programs, or something else, changed files on disks: the open ones show their new text, unless there's an unsaved one here. */
+async function updateDiskTexts() {
+  if (diskTexts.has(activePath)) commitEditor();
+  await diskSaved;
+  for (const [key, e] of [...diskTexts]) {
+    if (e.text !== null) continue;
+    let f;
+    try { f = await machine.editDisk(e.id, 'edit', e.path, TEXT_MAX); } catch { continue; } // (the disk is gone or locked: syncDisks() closes it)
+    if (diskTexts.get(key) !== e || e.text !== null || (key === activePath && editorText() !== e.saved)) continue; // (edited meanwhile: saving finds out)
+    const saved = f?.data ? strictText(f.data) : null;
+    if (saved === null) { status(f ? `${dosKey(key)} can’t be shown in the editor any more` : `${dosKey(key)} was deleted`); dropDiskText(key); continue; }
+    e.base = f.base;
+    if (saved === e.saved) continue;
+    e.saved = saved;
+    if (key === activePath) showNewText();
+  }
+}
+/** Gives an open file on a disk another name: its tab stays. */
+function renameDiskText(from, to, path) {
+  const e = diskTexts.get(from);
+  if (!e || from === to) return;
+  diskTexts.delete(from); diskTexts.set(to, Object.assign(e, { path }));
+  openTabs = openTabs.map((p) => (p === from ? to : p));
+  if (activePath === from) activePath = to;
+  for (const map of [editorState, bpsByFile]) if (map.has(from)) { map.set(to, map.get(from)); map.delete(from); }
+}
+/** The disks have other letters, or one is gone. */
+function moveDiskTexts() {
+  const all = [...diskTexts], now = new Map(all.map(([key, e]) => [key, diskKey(e.id, e.path)]));
+  if (all.every(([key]) => now.get(key) === key)) return;
+  for (const [key] of all) if (!now.get(key)) dropDiskText(key);
+  // (two disks can swap their letters: through names that nobody has)
+  for (const [key, e] of all) if (now.get(key)) renameDiskText(key, `#${key}`, e.path);
+  for (const [key, e] of all) if (now.get(key)) renameDiskText(`#${key}`, now.get(key), e.path);
+  renderTabs();
+}
+/** The explorer changes something on a disk ('make', 'rename', 'remove'). Resolves to { r }, or null (the status says why). */
+async function changeOnDisk(id, what, path, ...args) {
+  const disk = project?.meta.disks?.find((d) => d.id === id);
+  if (!disk) return null;
+  if (!(await askFor(disk, 'readwrite'))) { status(`The browser may not write to ${diskName(disk)}`, 'err'); return null; }
+  commitEditor();
+  await diskSaved;
+  const key = diskKey(id, path);
+  try {
+    const r = await machine.editDisk(id, what, path, ...args);
+    if (what === 'rename' && !BINARY_RE.test(r)) renameDiskText(key, diskKey(id, r), r);
+    if (what !== 'make') {
+      for (const k of [...diskTexts.keys()]) if (k === key || k.startsWith(key + '/')) dropDiskText(k);
+      for (const k of [...diskFiles.keys()]) if (k === key || k.startsWith(key + '/')) { if (exeTabs.includes(k)) closeDisasmTab(k); if (diskRun?.id !== id) diskFiles.delete(k); }
+      renderTabs();
+    }
+    return { r };
+  } catch (e) { status(`${dosKey(key)}: ${e.message}`, 'err'); return null; }
+}
+
 /** Starts a program on a disk. */
 async function runDisk(id, path) {
   pendingResume = null;
@@ -1619,6 +1775,7 @@ async function start({ collect = false } = {}) {
   commitEditor();
   flushSettings();
   await disksReady;
+  await diskSaved; // (programs find what the editor has)
   if (diskRun && !(await readDiskProgram(diskRun.id, diskRun.path))) { diskRun = null; return false; }
   const r = doAssemble();
   if (diskRun && !r.ok) { status(`${dosKey(r.main)}: ${r.errors[0].msg}`, 'err'); return false; }
@@ -3816,6 +3973,11 @@ const explorer = new Explorer({
   listDisk: (id, path) => machine.listDisk(id, path),
   readDisk: (id, path, max) => machine.readDisk(id, path, max),
   openDiskProgram: async (id, path) => { const key = await readDiskProgram(id, path); if (key) showDisasmPane(key); },
+  openDiskText: async (id, path) => { const yes = await openDiskText(id, path); if (yes && !wide()) showTab('code'); return yes; },
+  diskTextOpen: (id, path) => openTabs.includes(diskKey(id, path)),
+  isActiveOnDisk: (id, path) => !!activePath && activePath === diskKey(id, path),
+  changeOnDisk,
+  countOnDisk: (id, path) => machine.editDisk(id, 'count', path),
   runDisk,
   allowDisk: (id) => allowDisk(project.meta.disks.find((d) => d.id === id)),
   addDisk: async () => { const problem = await addDisk(); if (problem) status(problem, 'err'); },
@@ -3851,7 +4013,8 @@ function writeBuilt(path, bytes) {
 /** The source file that Build takes: the open one (of an executable's tab: its source), or the main file when the open one is a part of that. */
 function buildSource() {
   const pane = $('codemain').dataset.pane, main = ownResult?.main && SOURCE_RE.test(ownResult.main) ? ownResult.main : null;
-  const open = pane === 'disasm' && project.files.has(disasmKey) ? sourceFor(disasmKey) : activePath && SOURCE_RE.test(activePath) ? activePath : null;
+  // (a source on a disk isn't built: the program would have to go there, too)
+  const open = pane === 'disasm' && project.files.has(disasmKey) ? sourceFor(disasmKey) : project.files.has(activePath) && SOURCE_RE.test(activePath) ? activePath : null;
   return !open || ownResult?.stmts?.some((st) => st.file === open) ? main : open;
 }
 /** MODE13.COM for mode13.asm: a DOS name, by what the source makes; the main file's is pasm.json's "output" if there is one. */
@@ -3894,6 +4057,9 @@ $('btn-build-file').addEventListener('click', build);
 async function saveNow() {
   if (!project) return;
   commitEditor();
+  for (const key of unsavedTexts()) saveDiskText(key, { ask: true });
+  await diskSaved;
+  if (diskTexts.has(activePath)) { if (textOf(activePath) === diskTexts.get(activePath).saved) status(`Saved ${dosKey(activePath)}`, 'ok'); await project.flush(); return; }
   await project.flush();
   status(project.kind === 'folder' ? `Saved to the folder ${project.name}` : `Saved ${project.name} in this browser`, 'ok');
 }
