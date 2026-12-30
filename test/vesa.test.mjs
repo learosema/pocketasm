@@ -1,8 +1,9 @@
-// VESA BIOS extensions (round 6, phase 3): INT 10h AX=4F00h-4F09h, the 256-colour modes 100h-105h with 1 MB of video
+// VESA BIOS extensions (round 6, phase 3): INT 10h AX=4F00h-4F09h, 256-colour and high-colour modes with 2 MB of video
 // memory seen through a 64 KB window at A000:0000 (bank switching), logical line length and display start.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { run } from './helpers.mjs';
+import { drawHighColour, drawGraphicsCursor } from '../js/screen.js';
 
 const WAIT = '  xor ax, ax\n  int 16h\n'; // keeps the program alive, so the state can be inspected
 const sym = (m, r, name) => (m.loadSeg << 4) + r.symbols.get(name).v;
@@ -10,7 +11,7 @@ const word = (m, a) => m.mem[a] | (m.mem[a + 1] << 8);
 const str = (m, seg, off) => { let s = ''; for (let a = (seg << 4) + off; m.mem[a]; a++) s += String.fromCharCode(m.mem[a]); return s; };
 
 describe('VESA (VBE 2.0)', () => {
-  it('AX=4F00h: "VESA", version 2.0, 1 MB, the modes 100h/101h/103h/105h and the strings', () => {
+  it('AX=4F00h: "VESA", version 2.0, 2 MB, the modes and the strings', () => {
     const { m, r } = run(`org 100h
   push cs
   pop es
@@ -25,10 +26,10 @@ info db 'VBE2'
     assert.equal(word(m, sym(m, r, 'res')), 0x004f);
     assert.equal(String.fromCharCode(...m.mem.subarray(a, a + 4)), 'VESA');
     assert.equal(word(m, a + 4), 0x0200);
-    assert.equal(word(m, a + 18), 16, '16 × 64 KB');
+    assert.equal(word(m, a + 18), 32, '32 × 64 KB');
     const modes = [];
     for (let p = (word(m, a + 16) << 4) + word(m, a + 14); word(m, p) !== 0xffff; p += 2) modes.push(word(m, p));
-    assert.deepEqual(modes, [0x100, 0x101, 0x103, 0x105]);
+    assert.deepEqual(modes, [0x100, 0x101, 0x103, 0x105, 0x107, 0x10d, 0x10e, 0x110, 0x111, 0x113, 0x114]);
     assert.match(str(m, word(m, a + 8), word(m, a + 6)), /VGA/, 'OEM string');
     assert.ok(str(m, word(m, a + 24), word(m, a + 22)).length > 0, 'vendor (VBE 2.0 part)');
   });
@@ -172,6 +173,127 @@ back db 4 dup (0FFh)`);
     const { m: t } = run(`org 100h\n  mov ax, 4F02h\n  mov bx, 105h\n  int 10h\n  mov ax, 3\n  int 10h\n${WAIT}`);
     assert.equal(t.video.graphics, false);
     assert.equal(t.vesaMode ?? 0, 0);
+  });
+
+  it('107h: 1280×1024 in 256 colours, up to the last pixel (bank 19)', () => {
+    const { m } = run(`org 100h
+  mov ax, 4F02h
+  mov bx, 107h
+  int 10h
+  mov ax, 0C09h
+  mov cx, 1279
+  mov dx, 1023
+  int 10h
+  mov ax, 4F05h
+  xor bx, bx
+  mov dx, 19
+  int 10h
+  push 0A000h
+  pop es
+  mov byte [es:0FFFEh], 7
+${WAIT}`);
+    const f = m.renderFrame(true);
+    assert.deepEqual([f.width, f.height, f.bits], [1280, 1024, 8]);
+    assert.deepEqual([...f.pixels.subarray(-3)], [0, 7, 9]);
+  });
+
+  it('high colour: AX=4F01h describes direct colour with 5:5:5 (10Dh) and 5:6:5 (10Eh, 114h) bits', () => {
+    for (const [mode, w, h, bits, masks] of [[0x10d, 320, 200, 15, [5, 10, 5, 5, 5, 0, 1, 15]], [0x10e, 320, 200, 16, [5, 11, 6, 5, 5, 0, 0, 0]], [0x114, 800, 600, 16, [5, 11, 6, 5, 5, 0, 0, 0]]]) {
+      const { m, r } = run(`org 100h\n  mov di, info\n  mov ax, 4F01h\n  mov cx, ${mode}\n  int 10h\n${WAIT}info db 256 dup (0)`);
+      const a = sym(m, r, 'info');
+      assert.deepEqual([word(m, a + 16), word(m, a + 18), word(m, a + 20), m.mem[a + 25], m.mem[a + 27]], [w * 2, w, h, bits, 6]);
+      assert.deepEqual([...m.mem.subarray(a + 31, a + 39)], masks);
+    }
+  });
+
+  it('10Eh: 16-bit pixels through both banks, BIOS pixels and text in the palette colours, a longer line and the start', () => {
+    const { m, r } = run(`org 100h
+  mov ax, 4F02h
+  mov bx, 10Eh
+  int 10h
+  push 0A000h
+  pop es
+  mov word [es:0], 0F800h  ; (0, 0) red
+  mov ax, 4F05h            ; bank 1: (319, 199) is at byte 127998
+  xor bx, bx
+  mov dx, 1
+  int 10h
+  mov word [es:127998 - 65536], 07E0h
+  mov ax, 0C0Fh            ; BIOS pixels in white: (2, 1) in bank 0, (318, 199) in the window's bank
+  mov cx, 2
+  mov dx, 1
+  int 10h
+  mov cx, 318
+  mov dx, 199
+  int 10h
+  mov ah, 0Dh              ; (reads the low byte)
+  int 10h
+  mov [got], al
+  mov ah, 2                ; 'A' at column 1, row 1 in the 8x8 font
+  xor bx, bx
+  mov dx, 0101h
+  int 10h
+  mov ax, 0E41h
+  mov bl, 15
+  int 10h
+${WAIT}  mov ax, 4F06h            ; 400 pixels per line
+  xor bl, bl
+  mov cx, 400
+  int 10h
+  mov [bytes], bx
+  mov [pixels], cx
+  mov ax, 4F07h            ; from pixel (80, 1): byte 960, so (2, 1) of before (byte 644) is gone
+  xor bx, bx
+  mov cx, 80
+  mov dx, 1
+  int 10h
+${WAIT}got db 0
+bytes dw 0
+pixels dw 0`);
+    const f = m.renderFrame(true), at = (x, y) => f.pixels[y * 320 + x];
+    assert.deepEqual([f.width, f.height, f.bits, f.pixels.length], [320, 200, 16, 64000]);
+    assert.deepEqual([at(0, 0), at(319, 199), at(2, 1), at(318, 199)], [0xf800, 0x07e0, 0xffff, 0xffff]);
+    assert.equal(m.mem[sym(m, r, 'got')], 0xff);
+    assert.deepEqual([...f.pixels.subarray(8 * 320 + 8, 8 * 320 + 16)].map((p) => (p ? '#' : '.')).join(''), '..##....');
+    const byte = 960 + 2 * 4, before = at((byte / 2) % 320, Math.floor(byte / 640));
+    m.keyRaw(0x1c, 13, true); m.run(100000);
+    assert.deepEqual([word(m, sym(m, r, 'bytes')), word(m, sym(m, r, 'pixels'))], [800, 400]);
+    const g = m.renderFrame(true);
+    assert.equal(g.pixels[4], before);
+    assert.equal(g.pixels[(127998 - 960) / 2 % 400 + 320 * Math.floor((127998 - 960) / 800)], 0x07e0);
+  });
+
+  it('high colour: scrolling moves the text and fills with the palette colour', () => {
+    const { m } = run(`org 100h
+  mov ax, 4F02h
+  mov bx, 111h
+  int 10h
+  mov ax, 0C0Fh
+  mov cx, 100
+  mov dx, 20
+  int 10h
+  mov ax, 0601h            ; everything up by a row of 16 lines, blank lines in blue (1)
+  mov bh, 1
+  xor cx, cx
+  mov dx, 1D4Fh
+  int 10h
+${WAIT}`);
+    const f = m.renderFrame(true);
+    assert.equal(f.pixels[4 * 640 + 100], 0xffff);
+    assert.equal(f.pixels[20 * 640 + 100], 0);
+    assert.equal(f.pixels[463 * 640 + 639], 0);
+    assert.deepEqual([f.pixels[464 * 640], f.pixels[479 * 640 + 639]], [0x0015, 0x0015]);
+  });
+
+  it('high-colour pixels become RGBA; the mouse cursor inverts them', () => {
+    const d = new Uint32Array(4);
+    drawHighColour(d, Uint16Array.of(0xf800, 0x07e0, 0x001f, 0x8410), 16);
+    assert.deepEqual([...d], [0xff0000ff, 0xff00ff00, 0xffff0000, 0xff848284]);
+    drawHighColour(d, Uint16Array.of(0x7c00, 0x03e0, 0x001f, 0xffff), 15);
+    assert.deepEqual([...d], [0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff]);
+    const masks = new Array(32).fill(0); masks[0] = 0xc000; masks[16] = 0x6000; // kept, inverted, white, black
+    drawGraphicsCursor({ data: { buffer: d.buffer } }, null, 4, 1, null, { x: 0, y: 0, hotX: 0, hotY: 0, width: 640, masks });
+    assert.deepEqual([...d], [0xff0000ff, 0xffff00ff, 0xffffffff, 0xff000000]);
   });
 
   it('refuses a linear frame buffer (bit 14) and unknown modes; AX=4F0Ah is not supported', () => {

@@ -2311,7 +2311,7 @@ function render() {
     }
     machine.renderMode13(img13);
     const ms = machine.mouse;
-    if (ms?.visible && loaded && !machine.exited) drawGraphicsCursor(img13, machine.frame.pixels, width, height, machine.pal32, ms);
+    if (ms?.visible && loaded && !machine.exited) drawGraphicsCursor(img13, machine.frame.pixels, width, height, machine.frame.bits > 8 ? null : machine.pal32, ms);
     display.present(img13);
   } else {
     const { width, height } = machine.size(); // 720 or 360 (9-dot cells; 8-dot: 640, 320) by 400

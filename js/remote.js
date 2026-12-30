@@ -6,6 +6,7 @@
 // (breakpoint, exit, halt, error, end of a step over); `onSnapshot()` after every snapshot.
 
 import { MEM_SIZE, keyToScancode, keyToAscii } from './x86.js';
+import { drawHighColour } from './screen.js';
 
 class RemoteCPU {
   constructor() {
@@ -274,6 +275,7 @@ export class RemoteMachine {
   /** Draws the graphics picture (any mode and size: 320x200, 640x480, Mode X …) into `img` (ImageData of size()). */
   renderMode13(img) {
     const d = new Uint32Array(img.data.buffer);
+    if (this.frame.bits > 8) { drawHighColour(d, this.frame.pixels, this.frame.bits); return; }
     const pal = this.frame.pal || this.pal;
     if (pal !== this.lastPal || !this.pal32) {
       this.pal32 = new Uint32Array(256);
