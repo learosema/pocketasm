@@ -815,11 +815,11 @@ const landingActions = {
     if (p === project) commitEditor();
     download(`${meta.name.replace(/[^\w.-]+/g, '_') || 'project'}.zip`, makeZip(p.allFiles().map((f) => ({ path: f, data: p.read(f), mtime: p.files.get(f).mtime }))), 'application/zip');
   },
-  async forget(meta) { await removeProject(meta.id); store.del('session.' + meta.id); await deleteProjectStates(meta.id).catch(() => {}); showLanding(); },
+  async forget(meta) { await removeProject(meta.id); store.del('session.' + meta.id); store.del('built.' + meta.id); await deleteProjectStates(meta.id).catch(() => {}); showLanding(); },
   async remove(meta) {
     if (!confirm(`Delete the project “${meta.name}” and all its files from this browser?`)) return;
     if (project?.id === meta.id) await closeProject({ toLanding: false });
-    await removeProject(meta.id); store.del('session.' + meta.id); await deleteProjectStates(meta.id).catch(() => {});
+    await removeProject(meta.id); store.del('session.' + meta.id); store.del('built.' + meta.id); await deleteProjectStates(meta.id).catch(() => {});
     showLanding();
   },
 };
@@ -1819,6 +1819,7 @@ function onKeyDown(e) {
   if (action) { e.preventDefault(); action(); return; }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyF') editor.foldAll(false); // (the browser's search finds only what is in the text field)
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runFresh(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === 'KeyB') { e.preventDefault(); build(); return; }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); saveNow(); return; }
   guestKey(e, true);
 }
@@ -2763,7 +2764,7 @@ $('pairbar').addEventListener('click', (e) => {
     case 'openexe': showDisasmPane(exe); return;
     case 'build':
       if (!c.r?.ok) return;
-      project.write(exe, c.r.bytes, 'ui');
+      writeBuilt(exe, c.r.bytes);
       status(`${baseOf(exe)} built from ${baseOf(c.src)}`, 'ok');
       break;
     case 'runexe': project.setConfig({ main: exe }); explorer.render(); renderTabs(); runFresh(); return;
@@ -3329,10 +3330,61 @@ function writeOutput(r) {
   if (!out) return;
   const path = project.findPath(out) ?? normalize(out.replace(/\\/g, '/'));
   if (!path || project.dirs.has(path)) { status(`Output file: “${out}” is not a file name`, 'err'); return; }
-  const old = project.read(path);
-  if (old && old.length === r.bytes.length && old.every((b, i) => b === r.bytes[i])) return;
-  project.write(path, r.bytes, 'ui');
+  writeBuilt(path, r.bytes);
 }
+
+/* Build: the open source file's program goes into the project, next to it, without running it. */
+const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+// what was built in this browser ({ path: checksum }): such a file is replaced without asking, any other one isn't
+const builtKey = () => 'built.' + project.id;
+const builtFiles = () => { try { return JSON.parse(store.get(builtKey(), '{}')); } catch { return {}; } };
+const checksum = (bytes) => { let h = 0x811c9dc5; for (const b of bytes) h = Math.imul(h ^ b, 0x01000193); return `${bytes.length}-${(h >>> 0).toString(16)}`; };
+function writeBuilt(path, bytes) {
+  const old = project.read(path);
+  if (!old || !sameBytes(old, bytes)) project.write(path, bytes, 'ui');
+  store.set(builtKey(), JSON.stringify({ ...builtFiles(), [path]: checksum(bytes) }));
+}
+/** The source file that Build takes: the open one (of an executable's tab: its source), or the main file when the open one is a part of that. */
+function buildSource() {
+  const pane = $('codemain').dataset.pane, main = result?.main && SOURCE_RE.test(result.main) ? result.main : null;
+  const open = pane === 'disasm' && project.files.has(disasmKey) ? sourceFor(disasmKey) : activePath && SOURCE_RE.test(activePath) ? activePath : null;
+  return !open || result?.stmts?.some((st) => st.file === open) ? main : open;
+}
+/** MODE13.COM for mode13.asm: a DOS name, by what the source makes; the main file's is pasm.json's "output" if there is one. */
+function buildTarget(src, r) {
+  const out = src === result?.main ? String(project.config.output || '').trim() : '';
+  const stem = stemOf(src).toUpperCase().replace(/[^A-Z0-9_$~!#%&\-{}()@'`^]/g, '').slice(0, 8) || 'PROGRAM';
+  const want = out ? normalize(out.replace(/\\/g, '/')) : joinPath(parentOf(src), `${stem}.${r.format === 'mz' ? 'EXE' : r.org === 0x100 ? 'COM' : r.org === 0x7c00 ? 'IMG' : 'BIN'}`);
+  return { path: want && (project.findPath(want) ?? want), chosen: !!out };
+}
+function build() {
+  if (!project) return;
+  commitEditor();
+  flushSettings();
+  doAssemble(false);
+  const src = buildSource();
+  if (!src) { status('Open a source file (.asm) to build it', 'err'); return; }
+  const r = assembleFile(src);
+  if (!r.ok) {
+    const e = r.errors[0], file = e.file || src;
+    showTab('code');
+    openFile(file, { line: e.line });
+    status(`${baseOf(src)} not built: ${file === src ? '' : `${file}, `}line ${e.line}: ${e.msg}`, 'err');
+    return;
+  }
+  if (!r.bytes.length) { status(`${baseOf(src)} makes no bytes: nothing to build`, 'err'); return; }
+  const { path, chosen } = buildTarget(src, r);
+  if (!path || project.dirs.has(path)) { status(`Can’t write ${path || 'the output file'}: it’s a folder or not a file name`, 'err'); return; }
+  const old = project.read(path);
+  if (old && !chosen && !sameBytes(old, r.bytes) && builtFiles()[path] !== checksum(old)
+    && !confirm(`There is a ${baseOf(path)} already, and Build didn’t write it (${old.length.toLocaleString('en')} bytes). Replace it with the program from ${baseOf(src)}?`)) { status(`${baseOf(path)} kept as it is`); return; }
+  writeBuilt(path, r.bytes);
+  explorer.render();
+  renderPairBar();
+  status(`${baseOf(path)} built, ${r.bytes.length.toLocaleString('en')} byte${r.bytes.length === 1 ? '' : 's'}`, 'ok');
+}
+$('btn-build').addEventListener('click', build);
+$('btn-build-file').addEventListener('click', build);
 
 /** Ctrl+S: everything is saved automatically; this writes the pending changes right away. */
 async function saveNow() {
@@ -3351,7 +3403,9 @@ $('fmt').addEventListener('change', () => { store.set('fmt', $('fmt').value); re
 
 function refreshExport() {
   const r = doAssemble(false, false);
-  const out = $('exportout');
+  const out = $('exportout'), src = project && buildSource();
+  $('btn-build-file').disabled = !src;
+  $('btn-build-file').textContent = src ? `Build ${baseOf(src)} into the project` : 'Build into the project';
   if (!r.ok) { out.value = r.errors.map((e) => `Line ${e.line}: ${e.msg}`).join('\n'); $('exportinfo').textContent = 'Fix the errors first.'; return; }
   $('btn-dl-bin').disabled = !!r.batch;
   if (r.batch) { out.value = ''; $('exportinfo').textContent = 'The main file is a batch file: there is no program to export.'; return; }
@@ -3422,6 +3476,7 @@ menuBar($('menubar'), [
   ] },
   { label: 'Run', items: () => [
     { label: 'Run', kbd: 'Ctrl+Enter', action: runFresh, disabled: noProject() },
+    { label: 'Build', kbd: 'Ctrl+Shift+B', action: build, disabled: noProject() },
     { label: running ? 'Pause' : 'Continue', kbd: 'F9', action: toggleRun, disabled: noProject() },
     { label: 'Step into', kbd: 'F7', action: stepInto, disabled: noProject() },
     { label: 'Step over', kbd: 'F8', action: stepOver, disabled: noProject() },

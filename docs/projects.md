@@ -69,6 +69,18 @@ explorer (and in the folder).
 `pasm.json`. The main file can also be a program: a `.COM`, an `.EXE` or a boot sector (`.IMG`) runs as it is, without
 assembling (see [Programs without source](debugger.md#programs-without-source)).
 
+## Build
+
+**Build** (next to Run, **Ctrl+Shift+B**; on a phone in the Export tab) assembles the source file you have open and writes
+the program next to it, without running it: `mode13.asm` becomes `MODE13.COM`. It doesn't have to be the main file. If
+the open file is included by the main file, or isn't source, the main file is built.
+
+- `org 100h` makes a `.COM`, [the MZ format](assembler.md#exe-files-mz) an `.EXE`, `org 7C00h` (a boot sector) an `.IMG`,
+  anything else a `.BIN`.
+- The name is the source's, as a DOS name of up to 8 characters. The main file's program gets the name in `output`
+  ([pasm.json](#pasmjson)) if there is one.
+- If a file of that name is there and Build didn't write it, it asks before replacing it.
+
 ## Batch files
 
 A `.bat` file can be the main file: **Run** then works through its lines as DOS does, each program until it ends. The

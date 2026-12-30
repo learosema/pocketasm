@@ -263,9 +263,10 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   .bplist .bpx { color: var(--dim); }
   .bplist .empty { color: var(--dim); padding: 2px 4px; }
 }
-/* narrow desktops and phones in landscape: Step, Over and Screen show only their icons (the words stay for screen readers) */
-@media (min-width: 900px) and (max-width: 1099px) {
-  #btn-step, #btn-over, #btn-screen { font-size: 0; padding-inline: 7px; }
+/* narrow desktops and phones in landscape: Build, Step, Over and Screen show only their icons (the words stay for screen readers) */
+@media (min-width: 900px) and (max-width: 1179px) {
+  .menubar > button { padding-inline: 7px; }
+  #btn-build, #btn-step, #btn-over, #btn-screen { font-size: 0; padding-inline: 7px; }
 }
 /* drag and drop: a frame over the whole window while files are dragged over it */
 .dropzone { position: fixed; inset: 8px; z-index: 200; display: flex; align-items: center; justify-content: center; gap: 10px; border: 3px dashed var(--accent); border-radius: calc(var(--radius) * 2); background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--fg); font-size: 18px; font-weight: 600; pointer-events: none; }
