@@ -7,7 +7,7 @@
 //
 // The state is plain data (save(), restore()), so a saved state can continue in the middle of a batch file.
 
-import { isDosName } from './dosfs.js';
+import { isDosName, NotReady, DiskError } from './dosfs.js';
 
 const MAX_LINES = 1000;   // lines per next()
 const MAX_CALLS = 32;     // nested call
@@ -66,6 +66,17 @@ export class Batch {
 
   /** Runs lines until a program starts: 'started', 'done', or 'more' (call again). */
   next() {
+    try { return this.lines(); } catch (e) {
+      if (!(e instanceof NotReady || e instanceof DiskError)) throw e;
+      // a disk (diskdrive.js) has to be read first, and a command can't wait for that
+      const at = Object.entries(this.m.dos.drives).find(([, d]) => d === e.drive)?.[0];
+      this.out = null;
+      this.inputBack();
+      this.stop(at ? `Batch files can't use the disk ${at}: yet` : e.message);
+      return 'done';
+    }
+  }
+  lines() {
     for (let n = 0; n < MAX_LINES; n++) {
       const f = this.s.frames.at(-1);
       if (!f) return 'done';
