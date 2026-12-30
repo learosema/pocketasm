@@ -68,6 +68,12 @@ assuming one. Trying real DOS programs locally to find emulator bugs is fine; no
   reference). Without the tools they skip, they don't fail. Without root: `apt-get download nasm fasm && dpkg -x
   <deb> root/`, then `root/usr/bin` on the PATH; Unicorn via `uv venv <dir> && uv pip install -p <dir> unicorn`, run
   with `PYTHON=<dir>/bin/python npm test`.
+- **On Windows** everything runs, too: the tests in Git Bash, the core with emsdk (it gives the same bytes as on Linux).
+  Get [nasm 2.16.03](https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/) and
+  [fasm 1.73.32](https://flatassembler.net/fasmw17332.zip), and Unicorn with pip into a venv. Then put the folders of nasm
+  and fasm first on the `PATH`, and set `FASM=<dir>/FASM.EXE`, `PYTHON=<venv>/Scripts/python.exe` and
+  `CHROMIUM="C:/Program Files/Google/Chrome/Application/chrome.exe"`. With NASM 3 the comparisons are skipped. Git Bash
+  takes a pattern like `/^UI …/` for a path: `MSYS_NO_PATHCONV=1`.
 - `npm run test:e2e`: the browser tests (`test/e2e/`, `playwright-core` + a Chromium at `/usr/bin/chromium` or
   `CHROMIUM=`). They drive the app through `window.__pocketasm`. The machine runs in a Worker and the page sees
   snapshots, so **wait on state** (`waitForFunction`, `waitForStop`), never on fixed timeouts or `#status` text (the

@@ -7,14 +7,17 @@ import assert from 'node:assert/strict';
 import { assemble } from '../js/asm.js';
 import { Machine } from '../js/core/machine.js';
 
-/** True if `cmd` can be started (it may still exit with an error code, e.g. fasm without arguments). */
+/**
+ * True if `cmd` can be started (it may still exit with an error code, e.g. fasm without arguments). nasm and ndisasm have
+ * to be a 2.x: NASM 3 encodes and names instructions differently (docs/dev/workflow.md).
+ */
 export function hasCommand(cmd, args = []) {
-  const r = spawnSync(cmd, args, { stdio: 'ignore' });
-  return !r.error;
+  const r = spawnSync(cmd, args, { encoding: 'utf8' });
+  return !r.error && !(/^n(disasm|asm)$/.test(cmd) && !/\b2\.\d/.test(/version\s+\S+|ndisasm\s+\d\S+/i.exec(r.stdout + r.stderr)?.[0] ?? '2.0'));
 }
 
 /** `skip` option for describe/it: a reason string when the tool is missing, false otherwise. */
-export const skipUnless = (cmd, args = []) => (hasCommand(cmd, args) ? false : `${cmd} is not installed`);
+export const skipUnless = (cmd, args = []) => (hasCommand(cmd, args) ? false : `${cmd} is not installed${/^n(disasm|asm)$/.test(cmd) ? ' (or not a 2.x, see docs/dev/workflow.md)' : ''}`);
 
 export const FASM = process.env.FASM || 'fasm';
 
