@@ -2839,6 +2839,122 @@ text db '${text}$'`;
       await page.context().close();
     });
 
+    describe('in the explorer', () => {
+      let page;
+      const row = (name) => page.locator(`#ex-tree li > button:has(.fn:text-is("${name}"))`);
+      const names = () => page.$$eval('#ex-tree li > button:first-child .fn', (f) => f.map((x) => x.textContent));
+      const output = (t) => page.waitForFunction((t) => window.__pocketasm.machine.output === t, t);
+      const statusSays = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      before(async () => {
+        page = await openApp(browser, server.url, { init });
+        // tool.com: prints the start of a file next to it, writes another one, waits for a key
+        await page.evaluate(async (src) => {
+          const { assemble } = await import('./js/asm.js'), r = assemble(src, { syntax: 'nasm' });
+          if (!r.ok) throw new Error(JSON.stringify(r.errors));
+          const disk = await window.showDirectoryPicker(), games = await disk.getDirectoryHandle('games');
+          const put = async (d, name, data) => { const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(data); await w.close(); };
+          await put(games, 'Tool.com', r.bytes); await put(games, 'A long name.txt', 'x'); await put(disk, 'readme.txt', 'read me');
+        }, `org 100h
+  mov ax, 3D00h
+  mov dx, name
+  int 21h
+  jc wait
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 9
+  mov dx, buf
+  int 21h
+  mov dx, buf
+  mov ah, 9
+  int 21h
+wait:
+  mov ah, 0
+  int 16h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, new
+  int 21h
+  mov ah, 0
+  int 16h
+  ret
+name db 'TRACK.DAT', 0
+new db 'NEW.DAT', 0
+buf times 10 db '$'`);
+        await page.click('#ex-adddisk');
+        await page.waitForFunction(() => /readme\.txt/.test(document.getElementById('ex-tree').textContent));
+      });
+      after(async () => { assert.deepEqual(page.errors, []); await page.context().close(); });
+
+      it('shows it below the project; folders are read when they\'re opened', async () => {
+        assert.deepEqual((await names()).slice(-3), ['dos', 'games', 'readme.txt']);
+        assert.match(await page.textContent('#ex-tree li.drive'), /C:.*project/);
+        await row('games').click();
+        await page.waitForFunction(() => /Tool\.com/.test(document.getElementById('ex-tree').textContent));
+        assert.deepEqual((await names()).slice(-5), ['games', 'A long name.txt', 'Tool.com', 'track.dat', 'readme.txt']);
+        assert.ok(await row('A long name.txt').isDisabled(), 'DOS can\'t see it');
+        await row('readme.txt').click();
+        await page.waitForFunction(() => document.getElementById('ex-preview').textContent === 'read me');
+        assert.match(await page.textContent('#ex-name'), /^D:\\README\.TXT · 7 B$/);
+        assert.ok(await page.isHidden('#ex-run') && await page.isHidden('#ex-delete') && await page.isHidden('#ex-main'));
+        const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#ex-download')]);
+        assert.equal(dl.suggestedFilename(), 'readme.txt');
+      });
+
+      it('runs a program there; the main file stays; Restart starts it again, Run the main file', async () => {
+        await app(page, (p) => p.openFile('main.asm'));
+        await setSource(page, 'org 100h\n mov ah, 9\n mov dx, t\n int 21h\n ret\nt db "mine$"\n');
+        const main = await app(page, (p) => p.project.config.main);
+        await row('Tool.com').click();
+        await page.waitForSelector('.edtab.exe:has-text("Tool.com"), .edtab.exe:has-text("TOOL.COM")');
+        assert.match(await page.textContent('#disasmview'), /not running/);
+        await page.click('#ex-run');
+        await output('the track'); // (it starts in its own folder)
+        await statusSays(/D:\\GAMES\\TOOL\.COM|Waiting for a key/);
+        assert.equal(await app(page, (p) => p.project.config.main), main);
+        // the editor goes on with the main file: its errors show, Build takes it
+        await app(page, (p) => p.openFile('main.asm'));
+        await setSource(page, 'org 100h\n bogus\n');
+        await page.waitForFunction(() => /1 problem/.test(document.getElementById('sb-problems').textContent));
+        await setSource(page, 'org 100h\n mov ah, 9\n mov dx, t\n int 21h\n ret\nt db "mine$"\n');
+        await page.waitForFunction(() => /No problems/.test(document.getElementById('sb-problems').textContent));
+        assert.equal(await app(page, (p) => p.result.main), 'D:/GAMES/TOOL.COM');
+        await page.click('#btn-reset');
+        await output('');
+        await page.click('#btn-pause');
+        await output('the track');
+        await run(page);
+        await output('mine');
+        assert.equal(await app(page, (p) => p.result.main), 'main.asm');
+      });
+
+      it('marks what programs changed', async () => {
+        await row('Tool.com').click();
+        await page.click('#ex-run');
+        await output('the track');
+        await app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+        await page.waitForSelector('#ex-tree button.changed:has-text("NEW.DAT")');
+        assert.ok(await page.locator('#ex-tree button.changed:has-text("games")').count());
+        await page.click('#trust-discard');
+        await page.waitForFunction(() => !/NEW\.DAT/.test(document.getElementById('ex-tree').textContent));
+      });
+
+      it('goes on with the program on the disk after a restart', async () => {
+        await row('Tool.com').click();
+        await page.click('#ex-run');
+        await output('the track');
+        await app(page, (p) => p.saveResume());
+        await page.evaluate(() => { localStorage.__locked = '1'; });
+        await page.reload(); await ready(page);
+        await page.waitForFunction(() => /needs permission/.test(document.getElementById('ex-tree').textContent));
+        await page.waitForFunction(() => window.__pocketasm.pendingResume);
+        await run(page);
+        await page.waitForFunction(() => window.__pocketasm.machine.coreRunning && window.__pocketasm.result?.main === 'D:/GAMES/TOOL.COM');
+        await app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+        await page.waitForFunction(() => /NEW\.DAT/.test(document.getElementById('ex-tree').textContent) || !document.getElementById('trustbar').hidden);
+        await page.click('#trust-discard');
+      });
+    });
+
     it('a saved program with an open file on the disk goes on after a restart, if the disk is allowed', async () => {
       const page = await openApp(browser, server.url, { init });
       await addDisk(page);

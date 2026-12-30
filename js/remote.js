@@ -163,6 +163,10 @@ export class RemoteMachine {
   setDisks(list) { return this._call('setDisks', { list }); }
   /** Writes what programs changed on a disk to its folder: { written, conflicts, errors, denied } (see DiskDrive.apply). */
   applyDisk(disk, force = false) { return this._call('applyDisk', { disk, force }); }
+  /** A folder of a disk (a DOS path, '' = the root): [{ name, path, dir, size, changed } | { name, dir, hidden: true }]. */
+  listDisk(disk, path) { return this._call('listDisk', { disk, path }); }
+  /** The first `max` bytes of a file on a disk: { data, size }, or null. */
+  readDisk(disk, path, max) { return this._call('readDisk', { disk, path, max }); }
   /** Forgets what programs changed on a disk. */
   discardDisk(disk) { return this._call('discardDisk', { disk }); }
   /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true } | { letter, hidden: [path] }]. */

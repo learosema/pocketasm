@@ -156,9 +156,14 @@ devices, speed) are not part of a project.
 ## Disks
 
 A big folder of your device, such as `C:\dos` with your games and compilers, doesn't have to be a project. Your project can
-use it as a **disk**: **⚙ Settings** → *Drives* → **Add drive** → **A folder of this device…** (Chrome and Edge). It becomes
+use it as a **disk**: **+ Add a disk…** in the explorer, or **⚙ Settings** → *Drives* → **Add drive** → **A folder of
+this device…** (Chrome and Edge). It becomes
 drive `D:`, or the next free letter; the project stays `C:`.
 
+- The explorer shows it below the project, and **+ Add a disk…** adds another one. Folders are read when you open them. Click
+  a program (`.COM`, `.EXE`, `.IMG`) to see its disassembly, **Run** starts it, in its own folder. It doesn't become the
+  main file: **Restart** starts it again, **Run** at the top starts your main file. Other files show a preview;
+  **Download** saves a copy. **⋯** next to the drive opens its settings.
 - It can be any size: a folder is read when a program looks into it, a file when a program needs it. If that takes a moment,
   the status line says so.
 - Programs work on a copy, as in an [opened folder](#folders-and-trust). When they changed something, the same bar shows up:

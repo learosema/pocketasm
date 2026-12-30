@@ -709,9 +709,11 @@ function syncDisks() {
     diskLetters = new Map(placed.map(({ disk, letter }) => [disk, letter]));
     lockedDisks = placed.filter((_, i) => !open[i]).map(({ disk }) => disk);
     updateDiskBar();
+    for (const [key, { id }] of diskFiles) if (!key.startsWith(`${diskLetters.get(p?.meta.disks?.find((d) => d.id === id))}:`)) { diskFiles.delete(key); if (exeTabs.includes(key)) closeDisasmTab(key); }
     if ($('settings').open) renderDrives();
     for (const { disk, letter } of moved) status(letter ? `The project uses ${disk.letter}: itself, so the disk ${disk.handle.name} is ${letter}: now` : `No drive letter is free for the disk ${disk.handle.name}`, letter ? '' : 'err');
     await machine.setDisks(placed.filter(({ letter }, i) => letter && open[i]).map(({ disk: { id, handle }, letter }) => ({ letter, id, handle })));
+    explorer.disksChanged();
   }).catch((e) => status(`Disks: ${e.message}`, 'err'));
   return disksReady;
 }
@@ -850,6 +852,7 @@ const diskTimers = new Map(); // trusted disks: written a moment after a change
 const diskName = (d) => `${diskLetters.get(d) ?? d.letter}: ${d.handle.name}`;
 machine.onDiskChanges = (changed) => {
   diskChanges = project ? changed : {};
+  explorer.disksChanged();
   for (const d of project?.meta.disks ?? []) {
     if (!changed[d.id]) { diskStuck.delete(d.id); continue; }
     if (!d.trusted || diskStuck.has(d.id) || diskTimers.has(d.id)) continue;
@@ -1044,6 +1047,7 @@ async function closeProject({ toLanding = true } = {}) {
   $('trustbar').hidden = $('conflictbar').hidden = $('diskbar').hidden = true;
   lockedDisks = []; diskLetters = new Map(); disksLater = false;
   for (const t of diskTimers.values()) clearTimeout(t);
+  diskRun = null; diskFiles.clear();
   diskChanges = {}; diskStuck.clear(); diskTimers.clear(); barDisk = null;
   machine.setDisks([]);
   $('proj-menu').hidden = true;
@@ -1270,7 +1274,7 @@ function mainSource() {
 const BINARY_RE = /\.(com|exe|img)$/i;
 const BATCH_RE = /\.bat$/i; // (its programs run one after the other: js/core/batch.js)
 function binaryResult(path) {
-  const bytes = project.read(path) || new Uint8Array(0);
+  const bytes = programBytes(path) || new Uint8Array(0);
   const exe = bytes.length >= 2 && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d));
   const boot = !exe && /\.img$/i.test(path);
   const r = { ...EMPTY, ok: true, bytes, org: exe ? 0 : boot ? 0x7c00 : 0x100, main: path, binary: true };
@@ -1283,7 +1287,41 @@ function binaryResult(path) {
 const fileOf = (s) => s.file || result?.main;
 const EMPTY = { ok: false, errors: [], org: 0, bytes: new Uint8Array(0), stmts: [], symbols: new Map(), addrLine: new Map(), listing: '' };
 
-function doAssemble(toast = true, refresh = true) {
+/**
+ * A program on a disk that was started instead of the main file ({ id: the disk, path: DOS path on it }), until Run
+ * starts the main file. The main file stays what it is: the editor, Build and Export go on with it (`ownResult`).
+ */
+let diskRun = null;
+let ownResult = null; // what the main file makes, while `result` is what runs
+const diskFiles = new Map(); // 'D:/GAMES/RACER.EXE' -> { id, data (its start), size }: programs on disks that were opened
+const PROGRAM_MAX = 1 << 20; // (as much of a program as DOS could load)
+const diskKey = (id, path) => { const d = project?.meta.disks?.find((x) => x.id === id), l = d && diskLetters.get(d); return l ? `${l}:/${path.replace(/\\/g, '/')}` : null; };
+const dosKey = (key) => key.replace(/\//g, '\\');
+const programBytes = (path) => diskFiles.get(path)?.data ?? project?.read(path);
+/** Reads a program on a disk (again). Resolves to its key, or null (the status says why). */
+async function readDiskProgram(id, path) {
+  const key = diskKey(id, path);
+  try {
+    const f = key && await machine.readDisk(id, path, PROGRAM_MAX);
+    if (f) { diskFiles.set(key, { id, ...f }); return key; }
+    status(`${key ? dosKey(key) : path} isn’t there any more`, 'err');
+  } catch (e) { status(`${key ? dosKey(key) : path}: ${e.message}`, 'err'); }
+  return null;
+}
+/** Starts a program on a disk. */
+async function runDisk(id, path) {
+  pendingResume = null;
+  await stopRun();
+  loaded = false;
+  diskRun = { id, path };
+  if (!(await start())) return;
+  renderTabs();
+  showTab('run');
+  await go();
+}
+
+/** Assembles the main file; `result` is what runs (a program on a disk, or that). own: returns the main file's in any case. */
+function doAssemble(toast = true, refresh = true, own = false) {
   const src = mainSource();
   let r;
   if (!src) r = { ...EMPTY, main: null };
@@ -1298,9 +1336,11 @@ function doAssemble(toast = true, refresh = true) {
     try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
     r.main = src.main;
   }
-  result = r;
+  ownResult = r;
+  const key = diskRun && diskKey(diskRun.id, diskRun.path);
+  result = key && diskFiles.has(key) ? binaryResult(key) : r;
   if (refresh) renderPairBar(); // the source changed: does it still build its executable?
-  $('run-file').textContent = r.main ? baseOf(r.main) : '';
+  $('run-file').textContent = result.main ? baseOf(result.main) : '';
   const where = (er) => er.file || r.main;
   editor.setErrors(r.errors.filter((er) => where(er) === activePath));
   const ul = $('errors');
@@ -1317,13 +1357,14 @@ function doAssemble(toast = true, refresh = true) {
   sp.textContent = n ? `${n} problem${n > 1 ? 's' : ''}` : 'No problems';
   sp.disabled = !n;
   sp.onclick = n ? () => openFile(where(r.errors[0]), { line: r.errors[0].line }) : null;
-  if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
+  if (result !== r) { /* (the status is about the program on the disk) */ }
+  else if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
   else if (r.ok && r.binary) status(`${baseOf(r.main)} · ${r.bytes.length} bytes · ${r.format === 'mz' ? '.EXE' : r.org === 0x7c00 ? 'boot sector' : '.COM'}, no source: the debugger shows the disassembly`, 'ok');
   else if (r.batch) status(`${baseOf(r.main)}: a batch file`, 'ok');
   else if (r.ok) status(`OK · ${baseOf(r.main)} · ${r.bytes.length} bytes · org 0x${hex(r.org, 4)}`, 'ok');
   else status(`${r.errors.length} error${r.errors.length > 1 ? 's' : ''} — ${label(r.errors[0]).toLowerCase()}: ${r.errors[0].msg}`, 'err');
   if (refresh && (wide() ? $('codemain').dataset.pane === 'export' : document.querySelector('.panel.active')?.dataset.panel === 'export')) refreshExport();
-  return r;
+  return own ? r : result;
 }
 
 /** Status bar: line and column; on a line with an error, its message. */
@@ -1514,13 +1555,15 @@ async function start({ collect = false } = {}) {
   commitEditor();
   flushSettings();
   await disksReady;
+  if (diskRun && !(await readDiskProgram(diskRun.id, diskRun.path))) { diskRun = null; return false; }
   const r = doAssemble();
+  if (diskRun && !r.ok) { status(`${dosKey(r.main)}: ${r.errors[0].msg}`, 'err'); return false; }
   if (!r.main) return false;
   if (!r.ok) { showTab('code'); openFile(r.errors[0].file || r.main, { line: r.errors[0].line }); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   stopRun();
   if (!r.binary && !r.batch) writeOutput(r);
-  const run = project.config.run || {};
+  const run = diskRun ? {} : project.config.run || {}; // (the command line and so on are the main file's)
   let stdin = null;
   if (run.stdin) {
     const f = project.findPath(String(run.stdin));
@@ -1567,6 +1610,7 @@ async function start({ collect = false } = {}) {
  * the assembled main file's name with .COM/.EXE), { cwd } the folder it starts in (pasm.json run.cwd, else its own folder).
  */
 function programLocation(r) {
+  if (diskRun) return { path: dosKey(r.main), cwd: dosKey(r.main).replace(/[^\\]*$/, '').replace(/([^:])\\$/, '$1') };
   const out = String(project.config.output || '').trim();
   let file = r.main;
   if (!r.binary && !r.batch) {
@@ -1589,7 +1633,7 @@ function programLocation(r) {
 
 /** A program without source that DOS can't see (its name or a folder isn't 8.3) runs, but often fails: says why, or ''. */
 function hiddenFromDos(r) {
-  if (!r.binary || project.dosPathOf(r.main) !== null) return '';
+  if (diskRun || !r.binary || project.dosPathOf(r.main) !== null) return '';
   const folder = parentOf(r.main) || '';
   if (project.dosPathOf(folder) !== null) return `DOS can't see “${baseOf(r.main)}” (not an 8.3 name). Rename it if the program fails`;
   const name = folder.split('/').find((x) => !isDosName(x)) ?? folder;
@@ -1668,7 +1712,7 @@ const collectLine = () => (collecting && !collecting.ended ? ` · ${count(collec
 const count = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
 const progressLine = () => batchLine() + collectLine();
 const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '');
-const runningText = () => withHint(`Running…${progressLine()}${readingLine()}`);
+const runningText = () => withHint(`Running${diskRun && result?.main ? ` ${dosKey(result.main)}` : '…'}${progressLine()}${readingLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
 function stopRun() {
@@ -1750,6 +1794,7 @@ async function runFresh() {
   if (pendingResume && (await resumeState())) return;
   await stopRun();
   loaded = false;
+  if (diskRun) { diskRun = null; explorer.render(); } // Run is the main file, Restart the program that ran
   if (!(await start())) return;
   showTab('run');
   await go();
@@ -1870,8 +1915,15 @@ $('btn-over').addEventListener('click', stepOver);
 /* ------------------------------------------------------------------ saved states */
 
 /** Is the program as it is now (assembled, or the executable) the one a saved state ran? */
-function sameProgram(rec) {
-  const r = doAssemble(false), p = rec.program;
+async function sameProgram(rec) {
+  const p = rec.program, before = diskRun;
+  diskRun = p.disk ?? null;
+  if (!p.disk || ((await disksFor(rec)) && (await readDiskProgram(p.disk.id, p.disk.path)))) { if (same(doAssemble(false), p)) return true; }
+  diskRun = before;
+  doAssemble(false);
+  return false;
+}
+function same(r, p) {
   return !!r.ok && r.main === p.main && r.org === p.org && (r.format || null) === (p.format || null) && r.bytes.length === p.bytes.length && r.bytes.every((b, i) => b === p.bytes[i]);
 }
 /** Saves the machine into `slot` of the project (it keeps running if it ran). Returns true if it saved. */
@@ -1879,7 +1931,7 @@ let saving = null; // the save in progress (one at a time)
 async function saveState(slot) {
   if (!project || !loaded || machine.exited || machine.cpu.error) return false;
   await saving;
-  const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes,
+  const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes, disk: diskRun,
     autoexec: autoexecProgs.map(({ file, base }) => ({ file, base })), batch: [...batchSources.keys()] };
   const job = (async () => {
     // the worker copies the machine between two time slices (a running program goes on); compressed here
@@ -1912,9 +1964,11 @@ const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium',
 /** The disks a saved state needs (open files, its own changes): there, at the same letter, and allowed? Asks for the permission. */
 async function disksFor(rec) {
   await disksReady;
-  for (const [letter, id] of Object.entries(rec.state.disks ?? {})) {
+  const own = rec.program.disk?.id, need = Object.entries(rec.state.disks ?? {});
+  if (own && !need.some(([, id]) => id === own)) need.push([null, own]);
+  for (const [letter, id] of need) {
     const disk = project?.meta.disks?.find((d) => d.id === id);
-    if (!disk || diskLetters.get(disk) !== letter) return false;
+    if (!disk || (letter && diskLetters.get(disk) !== letter)) return false;
     if (!lockedDisks.includes(disk)) continue;
     if (!(await askFor(disk))) return false;
     await syncDisks();
@@ -1927,7 +1981,7 @@ async function resumeState() {
   pendingResume = null;
   const rec = await getState(proj, 'resume').catch(() => null);
   if (!rec || project?.id !== proj) return false;
-  if (!sameProgram(rec) || !(await disksFor(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
+  if (!(await sameProgram(rec)) || !(await disksFor(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
   showTab('run');
   if (!(await loadState(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
   await go();
@@ -1988,8 +2042,8 @@ $('states-list').addEventListener('click', async (e) => {
   } else if (b.dataset.act === 'load') {
     const rec = await getState(proj, slot);
     if (!rec) { await renderStates(); return; }
-    if (!sameProgram(rec)) { note('The program changed since this state was saved, so it can’t continue it. Undo the changes, or start the program and save a new state.'); return; }
-    if (!(await disksFor(rec))) { note(`The program used ${Object.keys(rec.state.disks).map((l) => `${l}:`).join(', ')}, which isn’t there now or not allowed. Add or allow the disk in the settings, with the same letter.`); return; }
+    if (!(await disksFor(rec))) { note(`The program used ${Object.keys(rec.state.disks ?? {}).map((l) => `${l}:`).join(', ') || 'a disk'}, which isn’t there now or not allowed. Add or allow the disk in the settings, with the same letter.`); return; }
+    if (!(await sameProgram(rec))) { note('The program changed since this state was saved, so it can’t continue it. Undo the changes, or start the program and save a new state.'); return; }
     if (slot === 'resume') pendingResume = null;
     if (await loadState(rec)) {
       $('states').close();
@@ -3060,7 +3114,7 @@ $('pairbar').addEventListener('click', (e) => {
 /** An executable that isn't running: its bytes as they'll be in memory, decoded from the entry point. */
 const staticCache = { path: null, data: null, view: null };
 function staticView(path) {
-  const data = project?.read(path);
+  const data = programBytes(path);
   if (!data?.length) return null;
   if (staticCache.path === path && staticCache.data === data) return staticCache.view;
   const mem = new Uint8Array(0x100000);
@@ -3084,7 +3138,7 @@ function staticView(path) {
     mem.set(data.subarray(0, 0xff00), 0x10100);
     view = { mem, cs: 0x1000, ip: 0x100, kind: '.COM', from: '1000:0100' };
   }
-  view.size = data.length;
+  view.size = diskFiles.get(path)?.size ?? data.length;
   Object.assign(staticCache, { path, data, view });
   return view;
 }
@@ -3692,6 +3746,16 @@ const explorer = new Explorer({
   runFile: (path) => { project.setConfig({ main: path }); explorer.render(); renderTabs(); runFresh(); },
   download: (name, data) => download(name, data),
   status,
+  // disks: folders of this device
+  canAddDisks: canAddDisks(),
+  disks: () => (project?.meta.disks ?? []).filter((d) => diskLetters.get(d)).map((d) => ({ id: d.id, name: d.handle.name, letter: diskLetters.get(d), locked: lockedDisks.includes(d) })),
+  listDisk: (id, path) => machine.listDisk(id, path),
+  readDisk: (id, path, max) => machine.readDisk(id, path, max),
+  openDiskProgram: async (id, path) => { const key = await readDiskProgram(id, path); if (key) showDisasmPane(key); },
+  runDisk,
+  allowDisk: (id) => allowDisk(project.meta.disks.find((d) => d.id === id)),
+  addDisk: async () => { const problem = await addDisk(); if (problem) status(problem, 'err'); },
+  diskSettings: () => { openSettings(); $('set-drives').scrollIntoView({ block: 'center' }); $('set-drives').querySelector('select')?.focus(); },
 });
 // desktop: the explorer, snippets, debugger and export go into the sidebar and the editor area; phones: tabs
 placeLayout();
@@ -3722,13 +3786,13 @@ function writeBuilt(path, bytes) {
 }
 /** The source file that Build takes: the open one (of an executable's tab: its source), or the main file when the open one is a part of that. */
 function buildSource() {
-  const pane = $('codemain').dataset.pane, main = result?.main && SOURCE_RE.test(result.main) ? result.main : null;
+  const pane = $('codemain').dataset.pane, main = ownResult?.main && SOURCE_RE.test(ownResult.main) ? ownResult.main : null;
   const open = pane === 'disasm' && project.files.has(disasmKey) ? sourceFor(disasmKey) : activePath && SOURCE_RE.test(activePath) ? activePath : null;
-  return !open || result?.stmts?.some((st) => st.file === open) ? main : open;
+  return !open || ownResult?.stmts?.some((st) => st.file === open) ? main : open;
 }
 /** MODE13.COM for mode13.asm: a DOS name, by what the source makes; the main file's is pasm.json's "output" if there is one. */
 function buildTarget(src, r) {
-  const out = src === result?.main ? String(project.config.output || '').trim() : '';
+  const out = src === ownResult?.main ? String(project.config.output || '').trim() : '';
   const stem = stemOf(src).toUpperCase().replace(/[^A-Z0-9_$~!#%&\-{}()@'`^]/g, '').slice(0, 8) || 'PROGRAM';
   const want = out ? normalize(out.replace(/\\/g, '/')) : joinPath(parentOf(src), `${stem}.${r.format === 'mz' ? 'EXE' : r.org === 0x100 ? 'COM' : r.org === 0x7c00 ? 'IMG' : 'BIN'}`);
   return { path: want && (project.findPath(want) ?? want), chosen: !!out };
@@ -3778,7 +3842,7 @@ if (!$('fmt').value) $('fmt').value = 'listing';
 $('fmt').addEventListener('change', () => { store.set('fmt', $('fmt').value); refreshExport(); });
 
 function refreshExport() {
-  const r = doAssemble(false, false);
+  const r = doAssemble(false, false, true);
   const out = $('exportout'), src = project && buildSource();
   $('btn-build-file').disabled = !src;
   $('btn-build-file').textContent = src ? `Build ${baseOf(src)} into the project` : 'Build into the project';
@@ -3796,7 +3860,7 @@ $('btn-copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('exportout').value); status('Copied', 'ok'); }
   catch { $('exportout').select(); document.execCommand && document.execCommand('copy'); status('Copied', 'ok'); }
 });
-const baseName = () => (baseOf(result?.main || 'program').replace(/\.[^.]*$/, '') || 'program').replace(/[^\w.-]+/g, '_').slice(0, 8) || 'program';
+const baseName = () => (baseOf(ownResult?.main || 'program').replace(/\.[^.]*$/, '') || 'program').replace(/[^\w.-]+/g, '_').slice(0, 8) || 'program';
 $('btn-dl-bin').addEventListener('click', () => {
   const r = doAssemble(false);
   if (!r.ok) return;
