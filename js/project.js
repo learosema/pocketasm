@@ -160,31 +160,38 @@ const readFile = async (file) => new Uint8Array(await file.arrayBuffer());
 export class FolderBackend {
   constructor(handle) { this.handle = handle; }
 
-  /** What's in the folder now: { files: path -> File, dirs, unread: paths that are there but can't be read, skipped }. */
-  async listing() {
+  /**
+   * What's in the folder now: { files: path -> File, dirs, unread: paths that are there but can't be read, skipped }.
+   * limited: null as soon as it's more than a project can have.
+   */
+  async listing({ limited = false } = {}) {
     const files = new Map(), dirs = new Set(), unread = new Set();
-    let skipped = 0;
+    let skipped = 0, count = 0, bytes = 0;
+    const isFile = (name, h) => h.kind !== 'directory' && !name.startsWith('.') && !name.endsWith('.crswap'); // (.crswap: Chrome's, while a page writes a file)
+    const over = () => limited && (count > MAX_FILES || bytes > MAX_BYTES);
     const walk = async (dir, path) => {
       const entries = [];
-      try { for await (const e of dir.entries()) entries.push(e); } catch (e) {
+      try { for await (const e of dir.entries()) { entries.push(e); if (isFile(...e)) count++; if (over()) return; } } catch (e) {
         if (!path || !gone(e)) throw e; // (the project's folder itself is gone, or there's no access: that's no empty folder)
         dirs.delete(path); // deleted meanwhile
         return;
       }
       await Promise.all(entries.map(async ([name, h]) => {
-        if (h.kind === 'directory' || name.startsWith('.') || name.endsWith('.crswap')) return; // (.crswap: Chrome's, while a page writes a file)
+        if (!isFile(name, h)) return;
         const sub = joinPath(path, name);
-        try { files.set(sub, await h.getFile()); } catch (e) {
+        try { const file = await h.getFile(); files.set(sub, file); bytes += file.size; } catch (e) {
           if (e?.name === 'NotAllowedError') throw e;
           if (!gone(e)) unread.add(sub);
         }
       }));
       for (const [name, h] of entries) {
+        if (over()) return;
         if (name.startsWith('.') || (h.kind === 'directory' && SKIP_DIRS.has(name))) { skipped++; continue; }
         if (h.kind === 'directory') { const sub = joinPath(path, name); dirs.add(sub); await walk(h, sub); }
       }
     };
     await walk(this.handle, '');
+    if (over()) return null;
     return { files, dirs, unread, skipped };
   }
 
@@ -302,6 +309,16 @@ const sameData = (a, b) => a === b || (!!a && !!b && a.length === b.length && sa
 function sameBytes(a, b) {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+/** Has this folder more than a project can have (it's read into memory)? Stops looking as soon as it knows; reads no file. */
+export const tooBig = async (handle) => !(await new FolderBackend(handle).listing({ limited: true }));
+
+/** Gets access to a project's folder; asks for the permission if needed (call from a click). Throws if there's none. */
+export async function openFolderAccess(meta, { ask = true } = {}) {
+  const h = meta.handle;
+  if (meta.kind !== 'folder' || !h.queryPermission || (await h.queryPermission({ mode: 'readwrite' })) === 'granted') return;
+  if (!ask || (await h.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error(`No access to the folder ${meta.name}`);
 }
 
 /* ------------------------------------------------------------------ a project */
@@ -483,14 +500,8 @@ export class Project {
 
   /** Opens a project from its meta. For a folder, asks for permission if needed (call from a click). */
   static async open(meta, { ask = true } = {}) {
-    let backend;
-    if (meta.kind === 'folder') {
-      const h = meta.handle;
-      if (h.queryPermission && (await h.queryPermission({ mode: 'readwrite' })) !== 'granted') {
-        if (!ask || (await h.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error(`No access to the folder ${meta.name}`);
-      }
-      backend = new FolderBackend(h);
-    } else backend = new BrowserBackend(meta.id);
+    await openFolderAccess(meta, { ask });
+    const backend = meta.kind === 'folder' ? new FolderBackend(meta.handle) : new BrowserBackend(meta.id);
     const p = new Project(meta, backend);
     await backend.load(p);
     for (const path of p.files.keys()) for (let d = parentOf(path); d && !p.dirs.has(d); d = parentOf(d)) p.dirs.add(d);

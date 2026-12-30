@@ -3084,6 +3084,91 @@ buf times 51 db 0`;
       await page.context().close();
     });
 
+    describe('instead of a project that would be too big', () => {
+      // the picker gives a folder with a file of 65 MB; then the small folder in it
+      const big = () => {
+        localStorage.__write = '1';
+        window.showDirectoryPicker = async (options) => {
+          window.__picked = [...(window.__picked ?? []), options];
+          const disk = await (await navigator.storage.getDirectory()).getDirectoryHandle('alldos', { create: true });
+          const put = async (dir, name, f) => { const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await f(w); await w.close(); };
+          const game = await disk.getDirectoryHandle('game', { create: true });
+          await put(game, 'game.asm', (w) => w.write('org 100h\n ret\n'));
+          if (options.startIn) return game;
+          await put(disk, 'big.dat', (w) => w.truncate(65 << 20));
+          return disk;
+        };
+      };
+      const listed = (page) => page.evaluate(async () => (await (await import('./js/project.js')).listProjects()).map((p) => p.name).sort());
+      const pick = async (page) => {
+        await page.click('#btn-home');
+        await page.click('#ld-folder');
+        await page.waitForSelector('#toobig[open]');
+      };
+      const opened = (page, name) => page.waitForFunction((n) => window.__pocketasm.project?.name === n && window.__pocketasm.settled, name);
+
+      it('is added to the open project, which stays open', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        const id = await app(page, (p) => p.project.id);
+        await pick(page);
+        assert.match(await page.textContent('#toobig-title'), /“alldos” is too big/);
+        assert.match(await page.textContent('#toobig-add'), /Add it to “Scratch” as a disk.*becomes D:/);
+        await page.click('#toobig-cancel');
+        assert.ok(await app(page, (p) => !!p.project && !p.project.meta.disks), 'Cancel changes nothing');
+        await page.click('#ld-folder');
+        await page.click('#toobig-add');
+        await page.waitForSelector('#ex-tree li.drive:has-text("alldos")');
+        assert.ok(await page.isHidden('#landing'));
+        assert.equal(await app(page, (p) => p.project.id), id);
+        assert.deepEqual(await listed(page), ['Scratch'], 'the folder is no project');
+        assert.deepEqual(page.errors, []);
+        await page.context().close();
+      });
+
+      it('gets a new project, also when none is open', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        await page.click('#menubar > button:has-text("File")');
+        await page.click('.menu-drop button:has-text("Close project")');
+        await page.waitForFunction(() => document.body.classList.contains('landing'));
+        await page.click('#ld-folder');
+        await page.waitForSelector('#toobig[open]');
+        assert.ok(await page.isHidden('#toobig-add'));
+        await page.click('#toobig-new');
+        await opened(page, 'alldos');
+        assert.deepEqual(await app(page, (p) => [p.project.kind, p.project.allFiles(), p.activePath]), ['browser', ['main.asm', 'pasm.json'], 'main.asm']);
+        await page.waitForSelector('#ex-tree li.drive:has-text("D:")');
+        assert.deepEqual(page.errors, []);
+        await page.context().close();
+      });
+
+      it('or a smaller folder in it is opened', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        await pick(page);
+        await page.click('#toobig-smaller');
+        await opened(page, 'game');
+        assert.equal(await page.evaluate(() => window.__picked.at(-1).startIn.name), 'alldos');
+        assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['game.asm']);
+        await page.context().close();
+      });
+
+      it('a project folder that has grown too big: the dialog comes when it\'s opened again', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        await pick(page);
+        await page.click('#toobig-smaller');
+        await opened(page, 'game');
+        await page.evaluate(async () => {
+          const w = await (await window.__pocketasm.project.meta.handle.getFileHandle('big.dat', { create: true })).createWritable();
+          await w.truncate(65 << 20); await w.close();
+        });
+        await page.reload(); await ready(page);
+        await page.waitForSelector('#toobig[open]');
+        assert.ok(await page.isVisible('#landing') && await page.isHidden('#toobig-add'));
+        assert.equal(await app(page, (p) => p.project), null);
+        assert.deepEqual(page.errors, []);
+        await page.context().close();
+      });
+    });
+
     it('belongs to its project: another project doesn\'t have it', async () => {
       const page = await openApp(browser, server.url, { init });
       await addDisk(page);

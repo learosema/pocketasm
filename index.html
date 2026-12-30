@@ -355,6 +355,21 @@
   </div>
 </dialog>
 
+<dialog id="toobig" class="dlg" aria-labelledby="toobig-title">
+  <div class="help-bar">
+    <h2 id="toobig-title"></h2>
+    <span class="grow"></span>
+    <button id="toobig-close" title="Close (Esc)"><span data-icon="close"></span><span class="visually-hidden">Close</span></button>
+  </div>
+  <div class="toobig-body">
+    <p>A project is read into memory: up to 4,096 files or 64 MB. This folder has more. As a disk it can be any size: files are read when something needs them.</p>
+    <button id="toobig-add" class="primary"><b id="toobig-add-name"></b><small id="toobig-add-letter"></small></button>
+    <button id="toobig-new"><b>New project with this disk</b><small>An empty project with a main.asm; the folder becomes D:</small></button>
+    <button id="toobig-smaller"><b>Choose a smaller folder…</b><small>For example the folder of one program in it</small></button>
+    <button id="toobig-cancel">Cancel</button>
+  </div>
+</dialog>
+
 <dialog id="about" class="dlg" aria-labelledby="about-title">
   <div class="help-bar">
     <h2 id="about-title">About PocketASM</h2>

@@ -27,7 +27,7 @@ import { download } from './files.js';
 import { Midi, midiSupported } from './midi.js';
 import { isDosName } from './core/dosfs.js';
 import { canAddDisks, projectLetters, placeDisks, freeLetter, allowed, askFor } from './disks.js';
-import { Project, CONFIG_FILE, listProjects, createBrowserProject, addFolderProject, removeProject, saveMeta, needsPermission,
+import { Project, tooBig, openFolderAccess, CONFIG_FILE, listProjects, createBrowserProject, addFolderProject, removeProject, saveMeta, needsPermission,
   readOldDriveC, isTextFile, isValidName, baseOf, parentOf, joinPath, normalize } from './project.js';
 import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
@@ -729,16 +729,21 @@ async function allowDisk(disk) {
 }
 $('disk-allow').addEventListener('click', () => { if (lockedDisks[0]) allowDisk(lockedDisks[0]); });
 $('disk-later').addEventListener('click', () => { disksLater = true; updateDiskBar(); });
+const nextDiskLetter = () => freeLetter(new Set([...projectLetters(project.config), ...diskLetters.values()]));
 /** Lets the user pick a folder and makes it a disk of the project. Resolves to why it didn't work, or ''. */
 async function addDisk() {
   const p = project;
   let handle;
   try { handle = await window.showDirectoryPicker({ mode: 'read' }); } catch (e) { return e.name === 'AbortError' ? '' : `The browser can't open this folder: ${e.message}`; } // (AbortError: cancelled)
-  if (project !== p) return '';
+  return project === p ? useAsDisk(handle) : '';
+}
+/** Makes a folder a disk of the open project. Resolves to why it didn't work, or ''. */
+async function useAsDisk(handle) {
+  const p = project;
   const same = async (h) => { try { return !!h && await h.isSameEntry(handle); } catch { return false; } };
   if (p.kind === 'folder' && await same(p.meta.handle)) return `${handle.name} is the project itself (C:)`;
   for (const d of p.meta.disks ?? []) if (await same(d.handle)) return `${handle.name} is ${diskLetters.get(d) ?? d.letter}: already`;
-  const letter = freeLetter(new Set([...projectLetters(p.config), ...diskLetters.values()]));
+  const letter = nextDiskLetter();
   if (!letter) return 'No drive letter is free';
   await changeDisks([...(p.meta.disks ?? []), { id: crypto.randomUUID(), letter, handle }]);
   status(`${letter}: is ${handle.name}`, 'ok');
@@ -990,6 +995,14 @@ async function openProject(meta, opts) {
   try { return await openProjectNow(meta, opts); } finally { opening--; }
 }
 async function openProjectNow(meta, { ask = true } = {}) {
+  if (meta.kind === 'folder' && project?.id !== meta.id) {
+    // (before the open project is closed: the folder can become a disk of it)
+    status(`Looking at ${meta.name}…`);
+    try {
+      await openFolderAccess(meta, { ask });
+      if (await tooBig(meta.handle)) { folderTooBig(meta.handle); return false; }
+    } catch (e) { status(`Can't open ${meta.name}: ${e.message}`, 'err'); if (!project) await showLanding(); return false; }
+  }
   if (project && !(await closeProject({ toLanding: false }))) return false;
   status(`Opening ${meta.name}…`);
   let p;
@@ -1082,7 +1095,12 @@ const landingActions = {
     if (!$('landing').hidden) showLanding();
   },
   async download(meta) {
-    const p = project?.id === meta.id ? project : await Project.open(meta).catch((e) => { status(e.message, 'err'); return null; });
+    const open = async () => {
+      await openFolderAccess(meta);
+      if (meta.kind === 'folder' && await tooBig(meta.handle)) throw new Error(`${meta.name} is too big for a project: it can't be downloaded`);
+      return Project.open(meta);
+    };
+    const p = project?.id === meta.id ? project : await open().catch((e) => { status(e.message, 'err'); return null; });
     if (!p) return;
     if (p === project) commitEditor();
     download(`${meta.name.replace(/[^\w.-]+/g, '_') || 'project'}.zip`, makeZip(p.allFiles().map((f) => ({ path: f, data: p.read(f), mtime: p.files.get(f).mtime }))), 'application/zip');
@@ -1127,16 +1145,56 @@ $('pm-download').addEventListener('click', pmenu((meta) => landingActions.downlo
 $('pm-close').addEventListener('click', pmenu(() => closeProject()));
 document.addEventListener('click', (e) => { if (!$('proj-menu').contains(e.target)) $('proj-menu').open = false; });
 $('proj-menu').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('proj-menu').open = false; $('proj-menu').querySelector('summary').focus(); } });
+const newProjectFiles = () => ({ 'main.asm': dialect(TEMPLATE), [CONFIG_FILE]: JSON.stringify({ main: 'main.asm', syntax }, null, 2) + '\n' });
 $('ld-new').addEventListener('click', () => {
   const name = (prompt('Name of the new project:', 'My program') || '').trim();
-  if (name) newBrowserProject(name, { 'main.asm': dialect(TEMPLATE), [CONFIG_FILE]: JSON.stringify({ main: 'main.asm', syntax }, null, 2) + '\n' });
+  if (name) newBrowserProject(name, newProjectFiles());
 });
 if ('showDirectoryPicker' in window) $('ld-folder').hidden = false;
-$('ld-folder').addEventListener('click', async () => {
+/** Opens a folder of the device as a project. startIn: the folder the picker shows first. */
+async function openFolder(startIn) {
   let handle;
-  try { handle = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch { return; } // cancelled
+  try { handle = await window.showDirectoryPicker({ mode: 'readwrite', ...(startIn && { startIn }) }); } catch { return; } // cancelled
+  // (one that is too big doesn't get into the list of projects)
+  try { if (await tooBig(handle)) { folderTooBig(handle); return; } } catch (e) { status(`Can't open ${handle.name}: ${e.message}`, 'err'); return; }
   openProject(await addFolderProject(handle));
+}
+$('ld-folder').addEventListener('click', () => openFolder());
+
+/* a folder that is too big for a project: it can be a disk */
+let bigFolder = null;
+function folderTooBig(handle) {
+  bigFolder = handle;
+  const letter = project && nextDiskLetter();
+  status(`${handle.name} is too big for a project`);
+  $('toobig-title').textContent = `“${handle.name}” is too big for a project`;
+  $('toobig-add').hidden = !letter;
+  $('toobig-new').classList.toggle('primary', !letter);
+  if (letter) {
+    $('toobig-add-name').textContent = `Add it to “${project.name}” as a disk`;
+    $('toobig-add-letter').textContent = `The open project stays as it is; the folder becomes ${letter}:`;
+  }
+  if (!$('toobig').open) $('toobig').showModal();
+}
+const bigFolderAs = (id, use) => $(id).addEventListener('click', () => { const handle = bigFolder; $('toobig').close(); use(handle); });
+bigFolderAs('toobig-add', async (handle) => {
+  if (!project) return;
+  hideLanding();
+  const problem = await useAsDisk(handle);
+  if (problem) status(problem, 'err'); else showTab('files');
 });
+bigFolderAs('toobig-new', async (handle) => {
+  const taken = new Set((await listProjects()).map((p) => p.name));
+  const meta = await createBrowserProject(uniqueName(handle.name, taken), newProjectFiles());
+  meta.disks = [{ id: crypto.randomUUID(), letter: 'D', handle }];
+  await saveMeta(meta);
+  if (await openProject(meta)) showTab('files');
+});
+bigFolderAs('toobig-smaller', (handle) => openFolder(handle));
+$('toobig').addEventListener('close', () => { bigFolder = null; });
+for (const id of ['toobig-close', 'toobig-cancel']) $(id).addEventListener('click', () => $('toobig').close());
+$('toobig').addEventListener('click', (e) => { if (e.target === $('toobig')) $('toobig').close(); });
+
 /**
  * A new browser project from files ({ name, data }; a .zip is unpacked, a zip of one folder: that folder is the
  * project). A program in it (.exe, .com, .img), or its RUNME.BAT or START.BAT, becomes the main file, so Run starts it.
