@@ -2330,6 +2330,7 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       page = await openApp(browser, server.url, {
         init: () => {
           // "Open folder" picks a folder of the origin private file system (a real FileSystemDirectoryHandle)
+          window.FileSystemObserver = class { constructor(cb) { window.__folderChanged = cb; } async observe() {} disconnect() { window.__folderChanged = null; } };
           window.showDirectoryPicker = async () => {
             const root = await navigator.storage.getDirectory();
             const dir = await root.getDirectoryHandle('proj', { create: true });
@@ -2416,6 +2417,121 @@ text db '${text}'`;
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       assert.equal(await waitOnHost('DIRECT.TXT', 'direct'), 'direct');
       assert.ok(await page.locator('#trustbar').isHidden());
+    });
+
+    /** Another program writes (or, with null, deletes) a file in the folder. */
+    const outside = (path, text) => page.evaluate(async ([path, text]) => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('proj');
+      if (text === null) { await dir.removeEntry(path); return; }
+      const w = await (await dir.getFileHandle(path, { create: true })).createWritable();
+      await w.write(text); await w.close();
+    }, [path, text]);
+    const comeBack = () => page.evaluate(() => { dispatchEvent(new Event('focus')); });
+    const inProject = (path, want) => page.waitForFunction(([path, want]) => window.__pocketasm.project.readText(path) === want, [path, want], { timeout: 8000 })
+      .catch(() => { throw new Error(`${path} in the project isn't ${JSON.stringify(want)}`); });
+
+    it('shows what another program changed in the folder: the open file, new and deleted files, the DOS drive', async () => {
+      await app(page, (p) => p.openFile('game.asm'));
+      await outside('game.asm', 'org 100h\n; from outside\n  int3\n  ret\n');
+      await outside('NEW.TXT', 'hello');
+      await outside('DIRECT.TXT', null);
+      await comeBack();
+      await inProject('NEW.TXT', 'hello');
+      await inProject('DIRECT.TXT', null);
+      assert.match(await app(page, (p) => p.editor.value), /from outside/);
+      assert.match(await page.textContent('#status'), /3 files changed in the folder/);
+      assert.equal(await app(page, (p) => p.result.bytes.length), 2, 'assembled again');
+      await page.waitForSelector('#ex-tree button:has-text("NEW.TXT")');
+      assert.ok(await page.locator('#conflictbar').isHidden());
+      // a program finds the new file, and writes what it read
+      await setSource(page, `org 100h
+  mov ax, 3D00h
+  mov dx, name1
+  int 21h
+  jc .no
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 5
+  mov dx, buf
+  int 21h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name2
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 5
+  mov dx, buf
+  int 21h
+.no: ret
+name1 db 'NEW.TXT', 0
+name2 db 'COPY.TXT', 0
+buf times 5 db 0`);
+      await run(page);
+      assert.equal(await waitOnHost('COPY.TXT', 'hello'), 'hello');
+    });
+
+    it('looks at the folder when the browser reports a change (FileSystemObserver)', async () => {
+      await outside('NEW.TXT', 'reported');
+      await page.evaluate(() => window.__folderChanged([]));
+      await inProject('NEW.TXT', 'reported');
+    });
+
+    it('asks when a file changed here and in the folder, and overwrites nothing until then', async () => {
+      for (const mine of [true, false]) {
+        await outside('game.asm', `; outside ${mine}`);
+        await setSource(page, `; here ${mine}`);
+        await page.keyboard.press('Control+s');
+        await page.waitForSelector('#conflictbar:not([hidden])');
+        assert.match(await page.textContent('#conflict-text'), /game\.asm was changed here and in the folder/);
+        assert.equal(await onHost('game.asm'), `; outside ${mine}`);
+        await page.click(mine ? '#conflict-mine' : '#conflict-folder');
+        const want = `; ${mine ? 'here' : 'outside'} ${mine}`;
+        assert.equal(await waitOnHost('game.asm', want), want);
+        assert.equal(await app(page, (p) => p.editor.value), want);
+        assert.ok(await page.locator('#conflictbar').isHidden());
+      }
+    });
+
+    it('asks before it closes the project with such a file', async () => {
+      await outside('game.asm', '; newer');
+      await setSource(page, '; unsaved');
+      let said = '';
+      page.once('dialog', (d) => { said = d.message(); d.dismiss(); });
+      await page.evaluate(() => document.getElementById('pm-close').click());
+      await page.waitForSelector('#conflictbar:not([hidden])');
+      for (let i = 0; i < 30 && !said; i++) await page.waitForTimeout(100);
+      assert.match(said, /game\.asm was changed here and in the folder/);
+      assert.equal(await app(page, (p) => p.project?.name), 'proj');
+      await page.click('#conflict-folder');
+      assert.equal(await app(page, (p) => p.editor.value), '; newer');
+    });
+
+    it('leaves a file with Windows line ends as it is, and keeps them in an edit', async () => {
+      await outside('CRLF.ASM', 'org 100h\r\n  ret\r\n');
+      await comeBack();
+      await inProject('CRLF.ASM', 'org 100h\r\n  ret\r\n');
+      await app(page, (p) => p.openFile('CRLF.ASM'));
+      await page.keyboard.press('Control+s');
+      await app(page, (p) => p.project.flush());
+      assert.equal(await onHost('CRLF.ASM'), 'org 100h\r\n  ret\r\n');
+      await setSource(page, 'org 100h\n  nop\n  ret\n');
+      await page.keyboard.press('Control+s');
+      assert.equal(await waitOnHost('CRLF.ASM', 'org 100h\r\n  nop\r\n  ret\r\n'), 'org 100h\r\n  nop\r\n  ret\r\n');
+      await app(page, (p) => p.openFile('game.asm'));
+    });
+
+    it('asks when a draft from before the app closed meets a newer file', async () => {
+      await outside('game.asm', '; newer than the draft');
+      await page.evaluate(() => localStorage.setItem('pocketasm.draft.' + window.__pocketasm.project.id, JSON.stringify({ path: 'game.asm', text: '; draft', base: '1 1' })));
+      await page.reload();
+      await ready(page);
+      await page.waitForSelector('#conflictbar:not([hidden])');
+      assert.equal(await app(page, (p) => p.editor.value), '; draft');
+      await app(page, (p) => p.project.flush());
+      assert.equal(await onHost('game.asm'), '; newer than the draft');
+      await page.click('#conflict-folder');
+      assert.equal(await app(page, (p) => p.editor.value), '; newer than the draft');
     });
 
     it('reopens the folder after a reload', async () => {

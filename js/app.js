@@ -501,23 +501,37 @@ const bpsByFile = new Map(); // path -> Set of breakpoint lines
 let driveRoots = {};    // DOS drive letter -> project folder ('' = the project)
 const TEMPLATE = 'bits 16\norg 100h\n\nstart:\n        \n        ret\n';
 
+/** The open file as the editor has it now. The editor works with \n; a file with Windows line ends (\r\n) keeps them. */
+function editorText() {
+  const saved = project.readText(activePath) ?? '', text = editor.value;
+  if (saved === text || !saved.includes('\r')) return text;
+  if (saved.replace(/\r\n?/g, '\n') === text) return saved; // not edited
+  return /^[^\n]*\r\n/.test(saved) ? text.replace(/\n/g, '\r\n') : text;
+}
+
 /** Writes the editor's text into the project (autosave). */
 function commitEditor() {
   clearTimeout(saveTimer);
   if (!project || !activePath || !project.files.has(activePath)) return;
-  if (project.readText(activePath) === editor.value) return;
+  const path = activePath, text = editorText();
+  if (project.readText(path) === text) return;
   // the project is saved asynchronously (IndexedDB, the folder); a synchronous draft covers the app closing meanwhile
   const p = project, key = 'draft.' + p.id;
-  store.set(key, JSON.stringify({ path: activePath, text: editor.value }));
-  p.write(activePath, editor.value, 'editor');
-  p.flush().then(() => { if (!p.dirty.size) store.del(key); });
+  store.set(key, JSON.stringify({ path, text, base: diskStamp(p, path) }));
+  p.write(path, text, 'editor');
+  p.flush().then(() => { if (!p.dirty.size && !p.conflicts.size) store.del(key); });
 }
+/** Which version of a file the folder had when we last looked (undefined: a project in the browser, or a new file). */
+const diskStamp = (p, path) => { const d = p.disk.get(path); return d && `${d.mtime} ${d.size}`; };
 
 /** A draft that didn't reach the project before the app closed. */
 function applyDraft(p) {
   try {
     const d = JSON.parse(store.get('draft.' + p.id, 'null'));
-    if (d && p.files.has(d.path) && p.readText(d.path) !== d.text) p.write(d.path, d.text, 'editor');
+    if (d && p.files.has(d.path) && p.readText(d.path) !== d.text) {
+      if (d.base !== diskStamp(p, d.path)) p.conflict(d.path); // the folder has a newer version than the draft: ask
+      p.write(d.path, d.text, 'editor');
+    }
   } catch { /* ignore */ }
   store.del('draft.' + p.id);
 }
@@ -703,10 +717,19 @@ function projectChanged(path, source) {
     }
     machine.fsApply(changes);
   }
-  // a file the explorer deleted or renamed: close its tab
+  if (source === 'disk' && path === activePath && project.files.has(path)) showNewText();
+  // a file that was deleted or renamed (in the explorer or outside): close its tab
   if (!project.files.has(path) && openTabs.includes(path)) closeTab(path);
   if (!project.files.has(path) && exeTabs.includes(path)) closeDisasmTab(path);
   explorer.refreshSoon();
+}
+
+/** The open file changed on disk: show its new text, at the same place. */
+function showNewText() {
+  const sel = editor.selection.start, top = editor.top;
+  editor.value = project.readText(activePath);
+  editor.select(Math.min(sel, editor.value.length)); editor.top = top;
+  sectionsSoon(0);
 }
 
 // what a running program changed on its drives goes into the project (and to the other drive letters showing it)
@@ -722,7 +745,7 @@ machine.onFsChanges = (changes) => {
     else project.write(path, c.data, 'program');
     for (const v of dosPathsOf(path)) if (v.letter !== c.letter) echo.push(c.deleted ? { ...v, deleted: true } : c.dir ? { ...v, dir: true } : { ...v, data: c.data });
     // the open file changed on disk: show the new text
-    if (path === activePath && !c.deleted && !c.dir) { const sel = editor.selection.start; editor.value = project.readText(path); editor.select(Math.min(sel, editor.value.length)); sectionsSoon(0); }
+    if (path === activePath && !c.deleted && !c.dir) showNewText();
   }
   machine.fsApply(echo);
   if (project.untrusted) updateTrustBar();
@@ -745,6 +768,60 @@ $('trust-discard').addEventListener('click', () => {
   status('Changes discarded');
 });
 $('trust-allow').addEventListener('click', async () => { await project.trust(true); updateTrustBar(); status(`Programs can now write to ${project.name}`, 'ok'); });
+
+/* an opened folder can change from outside (git, another editor): look at it when the app gets the focus, and when the
+   browser reports a change */
+let syncTimer = 0, lastSync = 0, syncError = '';
+function syncSoon(delay = 0) {
+  if (project?.kind !== 'folder' || document.visibilityState === 'hidden') return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(syncFolder, Math.max(delay, lastSync + 1000 - performance.now()));
+}
+async function syncFolder() {
+  const p = project;
+  if (p?.kind !== 'folder') return;
+  let changed;
+  try { changed = await p.sync(); syncError = ''; } catch (e) {
+    // (say it once, not at every look)
+    if (project === p && syncError !== e.message) { syncError = e.message; status(`Can't read the folder ${p.name}: ${e.message}`, 'err'); }
+    return;
+  } finally { lastSync = performance.now(); }
+  if (project !== p) return;
+  updateTrustBar();
+  if (!changed.length) return;
+  doAssemble(false);
+  const names = changed.slice(0, 3).join(', ') + (changed.length > 3 ? ', …' : '');
+  status(p.configError || `${changed.length} file${changed.length === 1 ? '' : 's'} changed in the folder: ${names}`, p.configError ? 'err' : 'ok');
+}
+addEventListener('focus', () => syncSoon());
+document.addEventListener('visibilitychange', () => syncSoon());
+
+/* changed here and in the folder: the bar asks which version to keep, one file at a time */
+function updateConflictBar() {
+  const [path] = project?.conflicts ?? [], n = project?.conflicts.size ?? 0;
+  $('conflictbar').hidden = !n;
+  if (!n) return;
+  const here = !!project.own(path)?.file, there = project.disk.has(path);
+  $('conflict-text').textContent = (!there ? `${path} was deleted in the folder, but changed here.`
+    : !here ? `${path} was deleted here, but changed in the folder.`
+      : `${path} was changed here and in the folder.`) + (n > 1 ? ` (${n - 1} more)` : '');
+  $('conflict-mine').textContent = here ? 'Keep mine' : 'Delete it';
+  $('conflict-folder').textContent = there ? 'Take the one from the folder' : 'Delete it';
+  $('conflictbar').dataset.path = path;
+}
+function resolveConflict(mine) {
+  const p = project, { path } = $('conflictbar').dataset;
+  if (!p?.conflicts.has(path)) return;
+  if (mine) commitEditor(); else if (path === activePath) clearTimeout(saveTimer);
+  p.resolve(path, mine);
+  p.flush().then(() => { if (!p.dirty.size && !p.conflicts.size) store.del('draft.' + p.id); });
+  updateTrustBar();
+  if (!mine) doAssemble(false);
+  status(mine ? `${path}: kept your version` : `${path}: took the version from the folder`, 'ok');
+}
+$('conflict-mine').addEventListener('click', () => resolveConflict(true));
+$('conflict-folder').addEventListener('click', () => resolveConflict(false));
+addEventListener('beforeunload', (e) => { if (project?.conflicts.size) e.preventDefault(); });
 
 /** Round 3 replaced the standard input box with a file (pasm.json "run.stdin"): an old box's text becomes STDIN.TXT. */
 function migrateStdin() {
@@ -770,6 +847,9 @@ async function openProjectNow(meta, { ask = true } = {}) {
   project = p;
   project.onChange = projectChanged;
   project.onError = (msg) => status(msg, 'err');
+  project.onConflict = updateConflictBar;
+  project.beforeSync = commitEditor;
+  project.watch(() => { if (project === p) syncSoon(300); }); // (several changes in a row: one look)
   store.set('lastProject', project.id);
   bpsByFile.clear(); editorState.clear(); openTabs = []; activePath = null; exeTabs = []; disasmOpen = false; disasmKey = null;
   let session = {};
@@ -783,7 +863,7 @@ async function openProjectNow(meta, { ask = true } = {}) {
   hideLanding();
   explorer.reset();
   if (first) openFile(first); else { editor.value = ''; renderTabs(); doAssemble(false); }
-  updateTrustBar();
+  updateTrustBar(); updateConflictBar();
   pendingResume = (await listStates(project.id).catch(() => [])).find((x) => x.slot === 'resume') || null;
   const notes = [];
   if (project.skipped) notes.push(`${project.skipped} hidden or very large entries not loaded`);
@@ -798,17 +878,22 @@ async function closeProject({ toLanding = true } = {}) {
   if (project?.untrusted && project.overlay.size && !confirm(`Programs changed ${project.overlay.size} files in a copy of ${project.name}. Close without writing them to the folder?`)) return false;
   if (project) {
     commitEditor(); saveSession();
+    await project.flush(); // (finds out what changed in the folder meanwhile)
+    const n = project.conflicts.size;
+    if (n && !confirm(`${n === 1 ? `${[...project.conflicts][0]} was` : `${n} files were`} changed here and in the folder ${project.name}. Close without saving your version?`)) return false;
+    if (n) store.del('draft.' + project.id);
     await stopRun();
     await saveResume();
     closeScreen();
     await project.flush();
-    project.onChange = null;
+    project.onChange = project.onConflict = project.beforeSync = null;
+    project.close();
   }
   finishCollecting();
   project = null; activePath = null; openTabs = []; loaded = false; exeTabs = []; disasmOpen = false; disasmKey = null;
   screenOpen = false;
   if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
-  $('trustbar').hidden = true;
+  $('trustbar').hidden = $('conflictbar').hidden = true;
   $('proj-menu').hidden = true;
   $('win-title').textContent = '';
   if (toLanding) { store.del('lastProject'); await showLanding(); }
@@ -1023,8 +1108,8 @@ function mainSource() {
   if (!main) return null;
   if (BINARY_RE.test(main)) return { main, binary: true };
   if (BATCH_RE.test(main)) {
-    const typed = main === activePath && editor.value !== project.readText(main); // (not saved yet)
-    return { main, batch: true, bytes: typed ? new TextEncoder().encode(editor.value) : project.read(main) };
+    const text = main === activePath ? editorText() : null; // (perhaps not saved yet)
+    return { main, batch: true, bytes: text !== null && text !== project.readText(main) ? new TextEncoder().encode(text) : project.read(main) };
   }
   return { main, text: main === activePath ? editor.value : project.readText(main) };
 }
