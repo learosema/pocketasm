@@ -2,6 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Machine } from '../js/core/machine.js';
+import { Drive } from '../js/core/dosfs.js';
 import { ok, run } from './helpers.mjs';
 import { EXAMPLES } from '../js/examples.js';
 
@@ -206,6 +207,21 @@ empty db 'EMPTY', 0
 res dw 0`, { setup: (m) => { m.dos.mkdir('C', 'OLD'); m.dos.mkdir('C', 'EMPTY'); m.dos.drives.C.hidden.add('OLD'); } });
     assert.equal(word('res'), 5);
     assert.deepEqual([...m.dos.drives.C.dirs], ['', 'NEW']);
+  });
+
+  it('tells how many drives there are (0Eh): up to E:, or up to the last one', () => {
+    for (const [letters, count] of [['', 5], ['D', 5], ['DF', 6], ['Z', 26]]) {
+      const { m, word } = dos(`org 100h
+  mov ah, 0Eh
+  mov dl, 2
+  int 21h
+  xor ah, ah
+  mov [res], ax
+  ret
+res dw 0`, { setup: (m) => { for (const l of letters) m.dos.mount(l, new Drive()); } });
+      assert.equal(word('res'), count, letters);
+      assert.equal(m.dos.drive, 'C');
+    }
   });
 
   it('makes directories, changes into them and reports the current directory', () => {

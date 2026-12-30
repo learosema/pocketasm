@@ -279,7 +279,8 @@ export class DosFs {
       case 0x0e: { // select drive
         const letter = String.fromCharCode(65 + (dx & 0xff));
         if (this.drives[letter]) this.drive = letter;
-        r[0] = (r[0] & ~0xff) | 5; // LASTDRIVE=E
+        // how many drives there can be: up to E: (DOS's default for LASTDRIVE), or up to the last one there is
+        r[0] = (r[0] & ~0xff) | Math.max(5, ...Object.keys(this.drives).map((l) => l.charCodeAt(0) - 64));
         return 1;
       }
       case 0x19: r[0] = (r[0] & ~0xff) | (this.drive.charCodeAt(0) - 65); return 1;
