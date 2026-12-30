@@ -277,9 +277,7 @@ const COMMANDS = {
   async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false }) {
     running = false;
     COMMANDS.collectStop();
-    const at = /^([D-Z]):\\(.*)$/i.exec(cwd), disk = at && m.dos.drives[at[1].toUpperCase()];
-    if (disk?.lazy) await disk.ready(at[2] ? `${at[2].toUpperCase()}\\X` : 'X'); // (it starts in a folder of a disk)
-    m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
+    await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
@@ -296,8 +294,8 @@ const COMMANDS = {
   saveState() {
     const st = m.saveState();
     const files = [...written.values()].map(({ letter, path }) => fileChange(letter, path)).filter(Boolean);
-    // the disks it needs: with open files or its own changes, or where it is
-    const used = new Set([...files.map((c) => c.letter), ...st.dos.entries.map((e) => e.letter), st.dos.drive, ...Object.keys(st.dos.cwd).filter((l) => st.dos.cwd[l])]);
+    // the disks it needs: with open files or its own changes, or where it is, or that the rest of a batch file names
+    const used = new Set([...files.map((c) => c.letter), ...st.dos.entries.map((e) => e.letter), st.dos.drive, ...Object.keys(st.dos.cwd).filter((l) => st.dos.cwd[l]), ...(m.batch?.letters ?? [])]);
     return { ...st, files, disks: Object.fromEntries([...disks].filter(([l, d]) => used.has(l) && m.dos.drives[l] === d).map(([l, d]) => [l, d.id])) };
   },
   /** Restores saveState()'s machine (paused); the files it wrote are written again (and reported to the UI like a program's writes). */

@@ -1323,13 +1323,16 @@ async function runDisk(id, path) {
   await go();
 }
 
+/** A batch file as `result`. */
+const batchResult = (main, bytes) => ({ ...EMPTY, ok: true, bytes, main, batch: true });
+
 /** Assembles the main file; `result` is what runs (a program on a disk, or that). own: returns the main file's in any case. */
 function doAssemble(toast = true, refresh = true, own = false) {
   const src = mainSource();
   let r;
   if (!src) r = { ...EMPTY, main: null };
   else if (src.binary) r = binaryResult(src.main);
-  else if (src.batch) r = { ...EMPTY, ok: true, bytes: src.bytes, main: src.main, batch: true };
+  else if (src.batch) r = batchResult(src.main, src.bytes);
   else {
     const include = (name, from) => {
       const got = project.resolveInclude(name, from, src.main);
@@ -1341,7 +1344,7 @@ function doAssemble(toast = true, refresh = true, own = false) {
   }
   ownResult = r;
   const key = diskRun && diskKey(diskRun.id, diskRun.path);
-  result = key && diskFiles.has(key) ? binaryResult(key) : r;
+  result = !key || !diskFiles.has(key) ? r : BATCH_RE.test(key) ? batchResult(key, programBytes(key)) : binaryResult(key);
   if (refresh) renderPairBar(); // the source changed: does it still build its executable?
   $('run-file').textContent = result.main ? baseOf(result.main) : '';
   const where = (er) => er.file || r.main;
@@ -1675,16 +1678,16 @@ function autoexecPrograms() {
 }
 
 /**
- * A batch file as the main file: assembles the source files it and the project's other batch files name. Returns { load
- * (for machine.load), assembled: Map of file -> assembly }, or { error, file, line } if one that it names itself has errors
- * (those of the others only matter once they're called).
+ * A batch file (the main file, or one on a disk): assembles the source files it and the project's other batch files name.
+ * Returns { load (for machine.load), assembled: Map of file -> assembly }, or { error, file, line } if one that it names
+ * itself has errors (those of the others only matter once they're called).
  */
 function batchFile(r, where, args) {
   if (!where.path) return { error: `DOS can't see “${baseOf(r.main)}” (its name or a folder isn't 8.3): rename it` };
   const base = (w) => w.slice(Math.max(w.lastIndexOf('\\'), w.lastIndexOf(':')) + 1);
-  const words = (path) => (project.readText(path) ?? '').toUpperCase().split(/[\s,;=()<>|@"]+/).map(base);
-  const own = new Set(words(r.main)), all = new Set(own);
-  for (const f of project.allFiles()) if (BATCH_RE.test(f) && f !== r.main) for (const w of words(f)) all.add(w);
+  const words = (text) => (text ?? '').toUpperCase().split(/[\s,;=()<>|@"]+/).map(base);
+  const own = new Set(words(new TextDecoder().decode(r.bytes))), all = new Set(own);
+  for (const f of project.allFiles()) if (BATCH_RE.test(f) && f !== r.main) for (const w of words(project.readText(f))) all.add(w);
   const sources = [], assembled = new Map();
   for (const f of project.allFiles()) {
     const name = baseOf(f).toUpperCase(), path = SOURCE_RE.test(f) && all.has(name) ? project.dosPathOf(f) : null;
