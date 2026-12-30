@@ -39,6 +39,21 @@ export function startServer() {
 // SwiftShader: software WebGL, so the WebGL screen is tested on machines without a GPU (CI)
 export const launch = () => playwright.chromium.launch({ executablePath: chromiumPath, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 
+// A real pointer lock takes the mouse of whoever runs the tests, headless or not (seen on Windows). This one only tells
+// the app it has the lock. (On the instances: the screen's canvas may be in the screen window's document.)
+function fakePointerLock() {
+  Element.prototype.requestPointerLock = function () {
+    const doc = this.ownerDocument;
+    const change = (element) => {
+      Object.defineProperty(doc, 'pointerLockElement', { configurable: true, get: () => element });
+      queueMicrotask(() => doc.dispatchEvent(new Event('pointerlockchange')));
+    };
+    doc.exitPointerLock = () => { if (doc.pointerLockElement) change(null); };
+    change(this);
+    return Promise.resolve();
+  };
+}
+
 /**
  * Open the app in a fresh context (own localStorage, no service worker). `errors` collects page errors.
  * Options: viewport size, noFSA (remove the File System Access API to test the upload/download fallback),
@@ -46,6 +61,7 @@ export const launch = () => playwright.chromium.launch({ executablePath: chromiu
  */
 export async function openApp(browser, url, { width = 1280, height = 900, noFSA = false, init = null, touch = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block', acceptDownloads: true, hasTouch: touch, isMobile: touch });
+  await ctx.addInitScript(fakePointerLock);
   if (noFSA) await ctx.addInitScript(() => { delete window.showOpenFilePicker; delete window.showSaveFilePicker; });
   if (init) await ctx.addInitScript(init);
   const page = await ctx.newPage();

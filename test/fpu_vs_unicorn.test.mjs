@@ -124,8 +124,8 @@ describe('FPU vs Unicorn', { skip: hasUnicorn ? false : 'unicorn is not installe
   it(`computes ${cases.length} cases like Unicorn's x87`, () => {
     const ref = JSON.parse(execFileSync(PYTHON, [fileURLToPath(new URL('uc_fpu.py', import.meta.url))], { input: JSON.stringify(cases), maxBuffer: 1 << 28 }));
     const diffs = [];
+    const m = new Machine(); // one for all cases: load() resets it (a new one per case takes 3 times as long)
     cases.forEach((c, k) => {
-      const m = new Machine();
       m.load(Uint8Array.from(c.code), 0x100);
       m.run(100000);
       if (m.cpu.error) { diffs.push(`${c.name}: ${m.cpu.error}`); return; }

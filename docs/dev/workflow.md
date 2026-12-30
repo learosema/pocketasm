@@ -79,12 +79,12 @@ assuming one. Trying real DOS programs locally to find emulator bugs is fine; no
   snapshots, so **wait on state** (`waitForFunction`, `waitForStop`), never on fixed timeouts or `#status` text (the
   debounced auto-assemble rewrites it). `E2E_CPU_THROTTLE=6` slows the page down to find races; running three full
   suites at once finds the ones that only show under load. Add a browser test for each UI fix.
-- **Faster locally (4 cores):** run the unit tests as two processes at once, each `node --test --test-concurrency=2`
-  with every other file of `ls -S test/*.test.mjs` (under 2 minutes). Then run `test/e2e/ui.test.mjs` as three
-  processes at once; C is the rest, so a new top-level `describe` lands there by itself:
-  - A: `--test-name-pattern='/^UI \(browser\) (wide screen|settings and themes|desktop: menu bar.*?window|project settings)( |$)/'`
-  - B: `--test-name-pattern='/^UI \(browser\) (phone without the File System Access API|projects|a folder of the device as project|MIDI|DOS files|\.exe output|running programs without source|opening programs from anywhere|game input)/'`
-  - C: both patterns as `--test-skip-pattern`
+- **The browser tests in parts:** `node test/e2e/part.mjs A` (or B, C, D) runs about a quarter of them; CI runs each
+  part in its own job. On one computer, run two at a time: four at once make the audio and focus checks fail. D is the
+  rest, so a new top-level `describe` or test lands there by itself; move names between parts in `part.mjs` when one
+  gets much longer than the others.
+- **The pointer lock is faked** in the browser tests (`test/e2e/harness.mjs`): a real one takes the mouse of whoever
+  runs them, headless or not.
 - **Comparing with nasm:** `assemble()` in `js/asm.js` assembles FASM unless it gets `{ syntax: 'nasm' }`. Check a
   suspected difference with the matching assembler.
 - **The core** (C++ → wasm): emsdk at the version in `core/EMSDK_VERSION`, then `npm run build:core` (put `$EMSDK`
