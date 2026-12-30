@@ -294,8 +294,8 @@ const COMMANDS = {
   saveState() {
     const st = m.saveState();
     const files = [...written.values()].map(({ letter, path }) => fileChange(letter, path)).filter(Boolean);
-    // the disks it needs: with open files or its own changes, or where it is
-    const used = new Set([...files.map((c) => c.letter), ...st.dos.entries.map((e) => e.letter), st.dos.drive, ...Object.keys(st.dos.cwd).filter((l) => st.dos.cwd[l])]);
+    // the disks it needs: with open files or its own changes, or where it is, or that the rest of a batch file names
+    const used = new Set([...files.map((c) => c.letter), ...st.dos.entries.map((e) => e.letter), st.dos.drive, ...Object.keys(st.dos.cwd).filter((l) => st.dos.cwd[l]), ...(m.batch?.letters ?? [])]);
     return { ...st, files, disks: Object.fromEntries([...disks].filter(([l, d]) => used.has(l) && m.dos.drives[l] === d).map(([l, d]) => [l, d.id])) };
   },
   /** Restores saveState()'s machine (paused); the files it wrote are written again (and reported to the UI like a program's writes). */

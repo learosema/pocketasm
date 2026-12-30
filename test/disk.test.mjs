@@ -349,10 +349,12 @@ describe('a disk: batch files and autoexec', () => {
     const files = { 'make/build.bat': '@echo off\r\necho one\r\ntool\r\necho two\r\n', 'make/tool.com': say('TOOL') };
     const { out } = await batch(null, files, { path: 'D:\\MAKE\\BUILD.BAT', cwd: 'D:\\MAKE' });
     assert.equal(out, 'one\nTOOL\ntwo\n');
+    assert.deepEqual((await batch(['d:\\make\\tool'], files)).m.batch.letters, new Set(), 'none when it has ended');
     const at = (m) => m.dos.mount('D', new DiskDrive(folder(files), { readSync }));
     const m = new Machine(); at(m);
     await m.loadFromDisks(null, 0, { batch: { path: 'D:\\MAKE\\BUILD.BAT' }, cwd: 'D:\\MAKE' });
     assert.equal(m.run(1000), 'wait', 'TOOL.COM\'s size isn\'t known yet');
+    assert.ok(m.batch.letters.has('D'), 'a saved state says that it needs the disk');
     const state = structuredClone(m.saveState()), other = new Machine(); at(other);
     await other.dos.drives.D.ready('MAKE\\X');
     other.loadState(state);

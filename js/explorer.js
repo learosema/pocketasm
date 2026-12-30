@@ -10,7 +10,7 @@ import { iconEl } from './icons.js';
 const $ = (id) => document.getElementById(id);
 const size = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
-const PROGRAM = /\.(com|exe|img)$/i, PREVIEW = 4096;
+const PROGRAM = /\.(com|exe|img)$/i, BATCH = /\.bat$/i, PREVIEW = 4096;
 /** The first 512 bytes of a file (`total` bytes long) in hex and characters. */
 function hexDump(data, total) {
   let text = '';
@@ -215,7 +215,7 @@ export class Explorer {
     $('ex-name').textContent = `${s.letter}:\\${s.path}` + (s.dir ? '\\' : ` · ${size(e.size)}`);
     $('ex-main').hidden = $('ex-rename').hidden = $('ex-delete').hidden = true;
     $('ex-download').hidden = s.dir;
-    $('ex-run').hidden = !program;
+    $('ex-run').hidden = !program && (s.dir || !BATCH.test(s.path));
     $('ex-run').title = 'Run this program (the main file stays)';
     const pre = $('ex-preview');
     if (s.dir || program) { pre.hidden = true; return; }

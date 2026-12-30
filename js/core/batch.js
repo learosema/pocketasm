@@ -59,6 +59,13 @@ export class Batch {
       programs: this.s.programs.filter((p) => p.key).map(({ key, base }) => ({ key, base })) };
   }
 
+  /** The drives that its lines and variables name (D:\GAMES\RACER, PATH=D:\TOOLS). */
+  get letters() {
+    if (this.done) return new Set();
+    const all = [...this.s.frames.flatMap((f) => [...f.lines, ...f.params, ...f.queue]), ...this.s.env.map(([, v]) => v)];
+    return new Set(all.flatMap((t) => [...t.matchAll(/(?<![a-z0-9])([a-z]):/gi)].map((x) => x[1].toUpperCase())));
+  }
+
   /* ------------------------------------------------------------ lines */
 
   enter(file, name, args) {
