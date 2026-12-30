@@ -2845,6 +2845,13 @@ text db '${text}$'`;
       const names = () => page.$$eval('#ex-tree li > button:first-child .fn', (f) => f.map((x) => x.textContent));
       const output = (t) => page.waitForFunction((t) => window.__pocketasm.machine.output === t, t);
       const statusSays = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      /** Runs tool.com until it waits for a key (the old output goes first: it's the same each time). */
+      const startTool = async () => {
+        await row('Tool.com').click();
+        await app(page, (p) => { p.machine.output = 'old'; });
+        await page.click('#ex-run');
+        await output('the track');
+      };
       before(async () => {
         page = await openApp(browser, server.url, { init });
         // tool.com: prints the start of a file next to it, writes another one, waits for a key
@@ -2928,9 +2935,7 @@ buf times 10 db '$'`);
       });
 
       it('marks what programs changed', async () => {
-        await row('Tool.com').click();
-        await page.click('#ex-run');
-        await output('the track');
+        await startTool();
         await app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
         await page.waitForSelector('#ex-tree button.changed:has-text("NEW.DAT")');
         assert.ok(await page.locator('#ex-tree button.changed:has-text("games")').count());
@@ -2939,9 +2944,7 @@ buf times 10 db '$'`);
       });
 
       it('goes on with the program on the disk after a restart', async () => {
-        await row('Tool.com').click();
-        await page.click('#ex-run');
-        await output('the track');
+        await startTool();
         await app(page, (p) => p.saveResume());
         await page.evaluate(() => { localStorage.__locked = '1'; });
         await page.reload(); await ready(page);
