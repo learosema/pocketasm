@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { instructionsMarkdown, instructionsPath } from '../tools/gen-instructions.mjs';
 import { EXAMPLES } from '../js/examples.js';
+import { assemble } from '../js/asm.js';
+import { Machine } from '../js/core/machine.js';
 import { slug, HELP_PAGES } from '../js/help.js';
 
 const root = new URL('../', import.meta.url);
@@ -51,6 +53,18 @@ describe('documentation', () => {
     const handled = cases('core/src/machine.cpp', 'void Machine::int10Font(', 'void Machine::int10Palette(');
     const documented = rows(read('docs/bios-dos.md'), '## INT 10h AH=11h');
     assert.deepEqual(handled.filter((al) => !documented.has(al)).map(h2), [], 'missing in docs/bios-dos.md');
+  });
+
+  it('the protected mode example runs, wherever DOS loads it', () => {
+    const code = /```nasm\n([^`]*jmp     dword 08h:pm32[^`]*)```/.exec(read('docs/machine.md'))[1];
+    for (const segment of [null, 0x1000, 0x2345]) {
+      const r = assemble('org 100h\n' + code, { syntax: 'nasm' }), m = new Machine();
+      assert.deepEqual(r.errors, []);
+      m.load(r.bytes, r.org, { segment });
+      m.run(10000);
+      assert.equal(m.cpu.error, null);
+      assert.equal(m.mem[0xb8000], 0x50);
+    }
   });
 
   it('lists every example', () => {

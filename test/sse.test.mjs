@@ -293,7 +293,7 @@ gdt:    dq 0
         dw 0FFFFh, 0, 9A01h, 0
 gdt_end:
 gdtr:   dw gdt_end - gdt - 1
-        dd 10000h + gdt`);
+        dd 10000h + gdt`, { load: { segment: 0x1000 } });
     assert.equal(res, 'exit', m.cpu.error);
     const v = at(m, r, 'vr');
     assert.deepEqual([0, 2, 4, 6].map((k) => m.mem[v + k]), [2, 4, 6, 8]);

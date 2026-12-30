@@ -1,12 +1,13 @@
 // Protected mode, step 1 (ring 0, GDT/IDT, 32-bit code, no paging), unreal mode and the A20 gate.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { run } from './helpers.mjs';
+import { run as runAt } from './helpers.mjs';
 
 const at = (m, r, name) => (m.loadSeg << 4) + r.symbols.get(name).v;
 const dword = (m, a) => (m.physMem[a] | (m.physMem[a + 1] << 8) | (m.physMem[a + 2] << 16) | (m.physMem[a + 3] << 24)) >>> 0;
 
-// a .COM at 1000:0100: the GDT's bases are linear, so the code works with offsets from 10000h
+const run = (src, opts) => runAt(src, { ...opts, load: { segment: 0x1000 } });
+// a .COM at 1000:0100 (the segment is fixed, see run.segment): the GDT's bases are linear, so the code works with offsets from 10000h
 const GDT = `
 gdt:    dq 0
         dw 0FFFFh, 0, 9A00h, 0CFh       ; 08h: code, base 0, 4 GB, 32-bit

@@ -5,6 +5,7 @@
 // directory and handle functions; console I/O on the character devices stays in the core (int21 returns
 // 0x100 + device number for that). A drive can also be a folder of the device that's read bit by bit (diskdrive.js): a
 // call that needs something from it which isn't there yet returns WAIT, and the core tries it again.
+import { DOS_SEG } from '../x86.js';
 
 export const ERR = { FUNCTION: 1, NOT_FOUND: 2, PATH: 3, TOO_MANY: 4, DENIED: 5, HANDLE: 6, DRIVE: 0x0f, CURDIR: 0x10, NO_MORE: 0x12, NOT_READY: 0x15, EXISTS: 0x50 };
 export const ATTR = { READONLY: 1, HIDDEN: 2, SYSTEM: 4, VOLUME: 8, DIR: 0x10, ARCHIVE: 0x20 };
@@ -102,7 +103,7 @@ export class DosFs {
     /** What a call waits for: { path, drive, since (performance.now()) }, or null. */
     this.waiting = null;
     this.emsDevice = false; // set while an EMS driver is there
-    this.reset(0x1000);
+    this.reset(DOS_SEG);
   }
 
   mount(letter, drive) { this.drives[letter] = drive; this.cwd[letter] = ''; }

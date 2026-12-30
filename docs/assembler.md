@@ -9,10 +9,10 @@ The result is a flat binary (what you write is what ends up in memory, starting 
 
 | `org` | What it is | Where it's loaded |
 |-------|------------|-------------------|
-| `100h` | a DOS `.COM` program | segment 1000h, after the PSP: `CS = DS = ES = SS = 1000h`, `SP = FFFEh`. The other registers as in DOS: `AX = BX = 0`, `CX = 00FFh`, `DX = CS`, `SI = 0100h`, `DI = SP`, `BP = 091Ch`. A plain `ret` ends the program |
+| `100h` | a DOS `.COM` program | as in DOS, after the PSP in the first free memory: `CS = DS = ES = SS =` the PSP's segment (01A2h, as in DOSBox), `SP = FFFEh`. The other registers as in DOS: `AX = BX = 0`, `CX = 00FFh`, `DX = CS`, `SI = 0100h`, `DI = SP`, `BP = 091Ch`. A plain `ret` ends the program |
 | `7C00h` | a boot sector | segment 0 at 7C00h, `SP = 7C00h` |
-| anything else (e.g. `0`) | raw code, e.g. a QBasic routine | segment 1000h at the `org` offset |
-| — (an `.exe`) | a DOS `.EXE` program, see [EXE files](#exe-files-mz) | the PSP at 1000h, the program from 1010h on |
+| anything else (e.g. `0`) | raw code, e.g. a QBasic routine | segment 1000h at the `org` offset (another one: `run.segment` in [pasm.json](projects.md#pasmjson)) |
+| — (an `.exe`) | a DOS `.EXE` program, see [EXE files](#exe-files-mz) | the PSP like a `.COM`'s, the program from 100h bytes after it on (01B2h) |
 
 ## Directives
 
@@ -91,7 +91,7 @@ msg     db 'Hello$'
 - Segment values can be used where a 16-bit value goes: `mov ax, data`, `push data`, `dw data`, `dd data:label`,
   `jmp far seg:label`, plus or minus a number. Not in memory addresses or as a byte.
 - Reserved data (`resb`, `rb`, …) at the very end isn't stored in the file, only requested as memory.
-- When it starts: `DS = ES =` the PSP (1000h, with the command line at 80h), `CS:IP` and `SS:SP` from the header.
+- When it starts: `DS = ES =` the PSP (with the command line at 80h), `CS:IP` and `SS:SP` from the header.
   End it with `int 21h` / `AH = 4Ch`.
 - **Run** loads it like DOS, the debugger shows the source in every segment, and **Export** downloads it as `.EXE`.
 

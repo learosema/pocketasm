@@ -5,7 +5,7 @@
 // `machine.cpu.r[0]`, `machine.mem[0xa0000]` etc. read and write the core's state without copying.
 
 import { Batch } from './batch.js';
-import { MEM_SIZE, keyToScancode, keyToAscii } from '../x86.js';
+import { MEM_SIZE, DOS_SEG, DOS_SEG_MIN, DOS_SEG_MAX, keyToScancode, keyToAscii } from '../x86.js';
 import { DosFs, isExe } from './dosfs.js';
 import { Jit } from './jit/jit.js';
 
@@ -201,12 +201,14 @@ export class Machine {
 
   /**
    * Load a program. org 0x100 -> .COM style, 0x7C00 -> boot sector style, anything else: raw at 1000:org.
-   * exe: an .exe (MZ) file, loaded like DOS does (PSP at 1000:0000, the image at 1010:0000, relocated).
+   * exe: an .exe (MZ) file, loaded like DOS does (PSP at 01A2:0000, the image at 01B2:0000, relocated).
    * cwd: the current drive and directory the program starts in (e.g. 'C:\\GAMES'; default C:\\, also when it doesn't exist).
    * path: the program's own full path, which DOS puts after the environment (programs look for their files next to it).
    * autoexec: DOS programs that run first, one after the other, like AUTOEXEC.BAT: [{ bytes, cmdline, path, cwd }]. Each
    * must end or stay resident (a TSR, INT 21h/31h) within `autoexecBudget` instructions; the program runs after them.
    * memory: { xms, ems } in KB (0 = no XMS / EMS driver); default 12 MB XMS and 4 MB EMS, together at most 16 MB.
+   * segment: the PSP's segment for a DOS program (default 01A2h; autoexec programs come first and push it up), or the
+   * segment of a boot sector (default 0) or raw program (default 1000h).
    * batch: run a batch file instead of a program ({ path, args, sources }, see batch.js; `bytes` and `org` don't matter).
    */
   load(bytes, org, options) {
@@ -227,7 +229,10 @@ export class Machine {
     }
   }
   /** load(), step by step: it stops where a disk has to be read first. */
-  *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null } = {}) {
+  *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null } = {}) {
+    const dosProgram = org === 0x100 || exe;
+    if (segment !== null && (dosProgram || batch) && !(segment >= DOS_SEG_MIN && segment <= DOS_SEG_MAX)) throw new Error('Load segment: a DOS program can be loaded from 00A0h to 9000h');
+    this.x.pa_set_dos_segment(dosProgram || batch ? segment ?? DOS_SEG : DOS_SEG);
     this.output = '';
     this.batch = null;
     if (batch) {
@@ -245,7 +250,6 @@ export class Machine {
     if (exe) bytes = loadImage(bytes); // (what DOS loads: data appended to an .exe stays in the file)
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
     this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
-    const dosProgram = org === 0x100 || exe;
     /** Where the autoexec programs ended up: [{ psp, resident }] (a resident program's code stays at its PSP). */
     this.autoexecInfo = [];
     if (dosProgram && autoexec.length) {
@@ -259,7 +263,7 @@ export class Machine {
     } else {
       const n = this.toLoadBuf(bytes);
       if (exe) { if (!this.x.pa_load_exe(n)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
-      else if (!this.x.pa_load(n, org)) throw new Error('Program does not fit into conventional memory');
+      else if (!this.x.pa_load(n, org, segment ?? -1)) throw new Error('Program does not fit into conventional memory');
       this.dos.reset(this.loadSeg);
     }
     if (cwd) this.dos.chdir(cwd);

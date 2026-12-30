@@ -79,7 +79,11 @@ public:
   uint32_t frameBits = 8;    // the frame's pixels: 8 = colour indices, 15 = 5:5:5 or 16 = 5:6:5 bits of red, green, blue
   void renderFrame(bool live);
   uint32_t pelMask = 0xff;
-  uint32_t loadSeg = 0x1000, loadBase = 0;
+  // the PSP of the first DOS program after a reset: 01A2h, as in DOSBox (tiny intros count on some of its bits); the host
+  // can choose another one (pasm.json "run.segment")
+  static constexpr uint32_t DOS_SEG = 0x01a2;
+  uint32_t dosSeg = DOS_SEG;
+  uint32_t loadSeg = DOS_SEG, loadBase = 0;
   uint8_t stopOnInt3 = 1;
   /**
    * After a stop, run() goes past the breakpoint it stopped at: 1 = the one at CS:IP when run() starts, 2 = the one at
@@ -97,10 +101,11 @@ public:
 
   Machine();
   void reset();
-  bool load(const uint8_t *bytes, uint32_t len, uint32_t org);
+  bool load(const uint8_t *bytes, uint32_t len, uint32_t org, int32_t rawSeg = -1);
   bool loadExe(const uint8_t *bytes, uint32_t len);
 
   /* DOS memory and processes (dos.cpp) */
+  uint32_t shellMcb = 0, shellPsp = 0; // the shell's memory block and PSP, right before the first program
   uint32_t curPsp = 0;      // the running program's PSP
   uint32_t lastReturn = 0;  // INT 21h/4Dh: the last program's return code (AL) and how it ended (AH: 0 normal, 3 resident)
   // collecting (js/collect.js): programs that the running one loads itself and starts with a jump, without EXEC

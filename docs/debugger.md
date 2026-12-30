@@ -61,13 +61,13 @@ the explorer and press **Run** (it becomes the [main file](projects.md#the-main-
 
 Clicking an executable in the explorer opens its **disassembly** in a tab of its own, named after the file in italics
 (*MTV.EXE*), one tab per executable. Before it runs, the tab shows the file decoded from its entry point: a `.COM` from
-1000:0100, an `.EXE` from the CS:IP in its header (as it will be in memory, loaded at 1010h), a boot sector from 0000:7C00.
+01A2:0100, an `.EXE` from the CS:IP in its header (as it will be in memory, loaded at 01B2h), a boot sector from 0000:7C00.
 When the program stops, its tab follows `CS:IP`. Where an assembled program has no source (the BIOS, or code it wrote
 itself), **View → Disassembly** opens a tab named after its output file (*HELLO.COM*); on a phone the run screen shows the
 instructions around `CS:IP`.
 
 Stopped outside the program (in the BIOS, in DOS, in a resident program), a note line at the top says where, for
-example *In the BIOS (INT 16h, waiting for a key) at F000:FF16 · called from 1000:0102, continues at 1000:0104*, and the
+example *In the BIOS (INT 16h, waiting for a key) at F000:FF16 · called from 01A2:0102, continues at 01A2:0104*, and the
 tab shows the program's code around the place it returns to, that line marked. **Show the code at CS:IP** shows the BIOS
 code instead (and **Step** goes into it as usual). Click a line for a breakpoint on that address. **Over** (F8) runs a
 `call`, `int`, `loop` or `rep` instruction to its end.
