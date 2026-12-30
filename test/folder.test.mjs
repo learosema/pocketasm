@@ -1,7 +1,7 @@
 // Opened folders (js/project.js, FolderBackend): changes from outside come in, and newer files aren't overwritten.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Project, FolderBackend, CONFIG_FILE, encodeText, decodeText } from '../js/project.js';
+import { Project, FolderBackend, tooBig, CONFIG_FILE, encodeText, decodeText } from '../js/project.js';
 import { Dir } from './fake-folder.mjs';
 
 async function open(files, { trusted = false } = {}) {
@@ -15,6 +15,35 @@ async function open(files, { trusted = false } = {}) {
   p.onError = (msg) => errors.push(msg);
   return { dir, p, seen, errors };
 }
+
+describe('a folder that is too big for a project', () => {
+  const big = (bytes) => ({ kind: 'file', reads: 0, async getFile() { const h = this; return { size: bytes, lastModified: 1, async arrayBuffer() { h.reads++; return new ArrayBuffer(0); } }; } });
+  it('has over 4096 files, in all its folders together', async () => {
+    const dir = new Dir();
+    for (let i = 0; i < 4096; i++) dir.put(`d${i % 5}/f${i}`, '');
+    for (let i = 0; i < 50; i++) { dir.put(`.git/${i}`, ''); dir.put(`node_modules/${i}`, ''); }
+    dir.put('.hidden', '');
+    assert.equal(await tooBig(dir), false, 'what a project leaves out doesn\'t count');
+    dir.put('one.more', '');
+    assert.equal(await tooBig(dir), true);
+  });
+  it('or over 64 MB; no file is read to find out', async () => {
+    const dir = new Dir(), a = big(40 << 20), b = big(24 << 20);
+    dir.items.set('A.DAT', a);
+    dir.put('sub/x', ''); dir.at('sub').items.set('B.DAT', b);
+    assert.equal(await tooBig(dir), false, 'exactly 64 MB fit');
+    dir.put('sub/x', '1');
+    assert.equal(await tooBig(dir), true);
+    assert.equal(a.reads + b.reads, 0);
+  });
+  it('stops looking as soon as it knows', async () => {
+    const dir = new Dir();
+    for (let i = 0; i < 4097; i++) dir.items.set(`f${i}`, big(1));
+    dir.put('later/x', '');
+    assert.equal(await tooBig(dir), true);
+    assert.equal(dir.at('later').looks, 0);
+  });
+});
 
 describe('an opened folder', () => {
   it('takes over new, changed and deleted files and folders', async () => {

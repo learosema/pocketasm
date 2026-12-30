@@ -196,7 +196,8 @@ A file with Windows line ends keeps them when you edit it. Deleting a folder lea
 project (hidden ones, or `node_modules`), and the folder with them.
 
 The project is read into memory when you open it, up to 4096 files or 64 MB together. It's meant for the folder of a
-program, not for a whole hard disk: that can be a [disk](#disks).
+program, not for a whole hard disk. If a folder has more, PocketASM offers to add it to the open project as a [disk](#disks), or to
+make a new project with that disk.
 
 ## Folders and trust
 
