@@ -1966,8 +1966,13 @@ class Assembler {
       if (o.off.reloc) err('the offset of a far jump cannot be a segment value');
       if (o.seg.reloc) { if (o.seg.reloc !== 1) err('invalid segment value'); this.wantReloc = true; }
       // `jmp dword sel:off` from 16-bit code (into 32-bit code) has a 32-bit offset and 66h; `word` from 32-bit code the reverse
-      // (`pword sel:off` is FASM's own word for the 32-bit offset. Real FASM takes `dword` for 16:16 here; ours for 16:32, like NASM)
-      const offSize = o.size === 6 ? 4 : o.size === 4 || o.size === 2 ? o.size : code32 ? 4 : 2;
+      // (NASM's sizes. FASM's are the whole pointer's, as in memory: `dword sel:off` is 16:16, `pword sel:off` 16:32)
+      let offSize = this.nasm && (o.size === 4 || o.size === 2) ? o.size : code32 ? 4 : 2;
+      if (!this.nasm) {
+        if (o.farLast || o.near || ![0, 4, 6].includes(o.size)) err(`FASM: '${mn} dword seg:offset' (16-bit offset) or '${mn} pword seg:offset' (32-bit offset)`);
+        if (o.size) offSize = o.size - 2;
+        if (offSize === 2 && !o.off.undef && (o.off.v > 0xffff || o.off.v < -0x8000)) err(`the offset doesn't fit into 16 bits: '${mn} pword seg:offset' has a 32-bit one`);
+      }
       const p66 = offSize !== (code32 ? 4 : 2) ? [0x66] : [];
       return [...p66, isJmp ? 0xea : 0x9a, ...le(o.off.v, offSize), ...le(o.seg.v, 2)];
     }

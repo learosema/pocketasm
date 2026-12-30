@@ -105,15 +105,16 @@ name is relative to the including file, then to the project's root. Includes can
 - `name:` defines a label. In NASM, labels have no size: write `mov word [count], 5`. In FASM, data labels get the size
   of their data (`count dw 0` makes `[count]` a word), and `mov [count], al` is an error.
 - `.name` is a **local label**: it belongs to the last label without a dot, so `.loop` can be used in many routines.
-- A **far jump or call through memory** (`jmp far [x]`) reads the offset, then the segment. A size makes the offset 16 or 32
-  bits long, and the two dialects name it differently:
+- A **far jump or call** goes to a segment and an offset, given in the line or read from memory (the offset first). A size makes the
+  offset 16 or 32 bits long, and the two dialects name it differently:
 
   | Offset | NASM | FASM |
   |--------|------|------|
-  | 16 bits | `jmp word far [x]` | `jmp far dword [x]` (all 4 bytes) |
-  | 32 bits | `jmp dword far [x]` | `jmp far pword [x]` (all 6 bytes; also `fword`) |
+  | 16 bits | `jmp word far [x]`, `jmp word 8:x` | `jmp far dword [x]`, `jmp dword 8:x` (all 4 bytes) |
+  | 32 bits | `jmp dword far [x]`, `jmp dword 8:x` | `jmp far pword [x]`, `jmp pword 8:x` (all 6 bytes; also `fword`) |
 
   Without a size it's as long as in the code around it (16 bits after `bits 16`).
+  So the jump into 32-bit code is `jmp dword 08h:start32` in NASM and `jmp pword 08h:start32` in FASM.
 - FASM: `@@:` is an anonymous label, `@b` / `@f` jump to the previous / next one.
 - `$` is the address of the current line, `$$` the start of the section (the `org`).
 

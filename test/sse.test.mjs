@@ -262,7 +262,7 @@ describe('MMX in 32-bit code', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax

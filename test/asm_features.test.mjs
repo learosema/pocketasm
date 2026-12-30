@@ -58,6 +58,10 @@ dd 0x1234:0x5678`);
       assert.equal(bytes('jmp pword [ebx]', 'fasm', 32), 'ff 2b');
       assert.equal(bytes('jmp pword 8:100h', 'fasm'), '66 ea 00 01 00 00 08 00');
       for (const line of ['jmp dword far [bx]', 'jmp far word [bx]']) assert.match(assemble(line).errors[0].msg, /far dword.*16-bit.*far pword.*32-bit/, 'as in fasm, an error');
+      assert.equal(bytes('jmp dword 8:100h', 'fasm'), 'ea 00 01 08 00', '16:16');
+      assert.equal(bytes('jmp dword 8:100h', 'nasm'), '66 ea 00 01 00 00 08 00', '16:32');
+      for (const line of ['jmp dword 8:12345h', 'jmp 8:10000h']) assert.match(assemble(line).errors[0].msg, /doesn't fit into 16 bits: 'jmp pword/);
+      for (const line of ['jmp word 8:100h', 'jmp dword far 8:100h', 'jmp near 8:100h', 'jmp qword 8:100h']) assert.match(assemble(line).errors[0].msg, /dword seg:offset.*pword seg:offset/);
       assert.ok(assemble('mov pword [bx], ax').errors.length);
     });
 
