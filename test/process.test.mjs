@@ -101,7 +101,7 @@ big dw 0
 fails db 0`);
     assert.equal(res, 'exit');
     assert.equal(byte('fails'), 0, 'every 4Ah call succeeds');
-    assert.equal(word('big'), 0xa000 - (m.loadSeg + 0x1100) - 1, 'one free block up to the top of conventional memory');
+    assert.equal(word('big'), 0x9fff - (m.loadSeg + 0x1100) - 1, 'one free block up to the top of conventional memory');
   });
 
   it('a .COM program owns all memory: 48h fails until it shrinks with 4Ah, then allocates, frees', () => {
@@ -160,14 +160,14 @@ cf5 db 0`);
     assert.equal(word('big1'), 0, 'no free block');
     assert.equal(byte('cf2'), 0);
     assert.equal(word('seg1'), 0x2001, 'right after the program\'s 64 KB (and its MCB)');
-    assert.equal(word('big2'), 0xa000 - 0x2001 - 0x100 - 1, 'the largest free block');
+    assert.equal(word('big2'), 0x9fff - 0x2001 - 0x100 - 1, 'the largest free block');
     assert.equal(byte('cf3'), 0, 'freed');
     assert.equal(byte('cf4'), 1, 'not a block');
     assert.equal(word('err4'), 9);
     assert.equal(byte('cf5'), 0);
   });
 
-  it('starts with a chain up to A000h; 52h points to the first block; the program is at 1000h', () => {
+  it('starts with a chain up to 9FFFh; 52h points to the first block; the program is at 1000h', () => {
     const { m, res, word } = run(`org 100h
   mov ah, 52h
   int 21h
@@ -180,7 +180,7 @@ first dw 0`);
     assert.equal(m.loadSeg, 0x1000);
     const b = blocks(m);
     assert.equal(b.at(-1).sig, 'Z');
-    assert.equal(b.at(-1).seg + b.at(-1).size + 1, 0xa000);
+    assert.equal(b.at(-1).seg + b.at(-1).size + 1, 0x9fff);
   });
 });
 
