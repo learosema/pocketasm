@@ -72,22 +72,26 @@ const ModeInfo *modeInfo(uint32_t m) {
   return nullptr;
 }
 
-// VESA modes: 256 colours (a byte per pixel), or 15 (5:5:5) or 16 bits (5:6:5) of red, green and blue in two bytes
+// VESA modes: 256 colours (a byte per pixel), 15 (5:5:5) or 16 bits (5:6:5) of red, green and blue in two bytes, or 8
+// bits each in four bytes (the top one unused; the 16.8 million colour modes have 32 bits per pixel, as in DOSBox)
 struct VesaMode {
   uint16_t mode, w, h; uint8_t bits;
-  uint32_t bytes() const { return bits > 8 ? 2 : 1; }
+  uint32_t bytes() const { return bits > 16 ? 4 : bits > 8 ? 2 : 1; }
   uint32_t charH() const { return h <= 200 ? 8 : 16; }
 };
 const VesaMode VESA_MODES[] = {
   {0x100, 640, 400, 8}, {0x101, 640, 480, 8}, {0x103, 800, 600, 8}, {0x105, 1024, 768, 8}, {0x107, 1280, 1024, 8},
-  {0x10d, 320, 200, 15}, {0x10e, 320, 200, 16}, {0x110, 640, 480, 15}, {0x111, 640, 480, 16}, {0x113, 800, 600, 15}, {0x114, 800, 600, 16}};
+  {0x10d, 320, 200, 15}, {0x10e, 320, 200, 16}, {0x10f, 320, 200, 32}, {0x110, 640, 480, 15}, {0x111, 640, 480, 16}, {0x112, 640, 480, 32},
+  {0x113, 800, 600, 15}, {0x114, 800, 600, 16}, {0x115, 800, 600, 32}, {0x116, 1024, 768, 15}, {0x117, 1024, 768, 16}, {0x118, 1024, 768, 32},
+  {0x119, 1280, 1024, 15}, {0x11a, 1280, 1024, 16}};
 constexpr uint32_t VESA_COUNT = sizeof VESA_MODES / sizeof VESA_MODES[0];
 const VesaMode *vesaInfo(uint32_t m) {
   for (const auto &v : VESA_MODES) if (v.mode == m) return &v;
   return nullptr;
 }
 // in the video BIOS ROM (C000h): the VBE strings, the mode list and the bank switch function (the mode info's WinFuncPtr)
-constexpr uint32_t VBE_OEM = 0x0090, VBE_MODES = 0x00e0, VBE_BANKFN = 0x00b0, VBE_VENDOR = 0x00c0, VBE_PRODUCT = 0x00d0, VBE_REV = 0x00d8;
+constexpr uint32_t VBE_OEM = 0x0090, VBE_MODES = 0x0040, VBE_BANKFN = 0x00b0, VBE_VENDOR = 0x00c0, VBE_PRODUCT = 0x00d0, VBE_REV = 0x00d8;
+static_assert(VBE_MODES + VESA_COUNT * 2 + 2 <= 0x0080, "the mode list ends before the static functionality table (machine.cpp)");
 
 // CGA mode select register (3D8h) values the BIOS keeps at 0040:0065
 uint8_t cgaModeSelect(uint32_t m) {
@@ -118,6 +122,10 @@ uint32_t Machine::vesaColour(uint32_t c) const {
   const uint32_t bits = vesaInfo(vesaMode)->bits;
   c &= 0xff;
   if (bits == 8) return c;
+  if (bits == 32) {
+    auto e = [&](uint32_t i) { const uint32_t v = pal[c * 3 + i]; return (v << 2) | (v >> 4); };
+    return (e(0) << 16) | (e(1) << 8) | e(2);
+  }
   const uint32_t r = pal[c * 3] >> 1, g = pal[c * 3 + 1], b = pal[c * 3 + 2] >> 1;
   return bits == 15 ? (r << 10) | ((g >> 1) << 5) | b : (r << 11) | (g << 5) | b;
 }
@@ -139,7 +147,7 @@ void Machine::setMode(uint32_t m) {
   const ModeInfo *info = modeInfo(m);
   if (!info) return; // not a mode this VGA has: nothing changes (like a real BIOS)
   if (info->kind == V_256 && keep && vga.planar()) vgaChain4(true); // coming from Mode X: the pixels move back to A000:0000
-  if (vesaMode) { vesaSync(); vesaMode = 0; }
+  if (vesaMode) { vesaSync(); vesaMode = 0; vesaLinear = 0; cpu.lfbBank = ~0u; }
   mode = m;
   // the registers
   vga.misc = info->misc;
@@ -265,8 +273,7 @@ void Machine::putPixel(uint32_t x, uint32_t y, uint32_t c) {
     case V_VESA: {
       const uint32_t n = vesaBytes(), v = vesaColour(c), o = y * vesaPitch + x * n;
       uint8_t *to = (o >> 16) == vesaBank ? mem + VGA_BASE + (o & 0xffff) : svga + o; // the window has its bank's pixels
-      to[0] = uint8_t(v);
-      if (n == 2) to[1] = uint8_t(v >> 8);
+      for (uint32_t i = 0; i < n; i++) to[i] = uint8_t(v >> (8 * i));
       break;
     }
     default: break;
@@ -288,7 +295,9 @@ uint32_t Machine::getPixel(uint32_t x, uint32_t y) const {
     case V_VESA: {
       const uint32_t n = vesaBytes(), o = y * vesaPitch + x * n;
       const uint8_t *from = (o >> 16) == vesaBank ? mem + VGA_BASE + (o & 0xffff) : svga + o;
-      return n == 2 ? from[0] | (from[1] << 8) : from[0];
+      uint32_t v = 0;
+      for (uint32_t i = 0; i < n; i++) v |= uint32_t(from[i]) << (8 * i);
+      return n == 4 ? v & 0xffffff : v;
     }
     default: return 0;
   }
@@ -374,10 +383,11 @@ void Machine::scrollWindow(bool up, int lines, uint32_t fill, int top, int left,
     for (int s = 0; s < ch; s++) {
       const int y = r * ch + s;
       if (y >= gh) continue;
-      if (kind == V_VESA && vesaBytes() == 2) {
+      if (kind == V_VESA && vesaBytes() > 1) {
         const uint32_t v = vesaColour(fill);
+        const int n = int(vesaBytes());
         uint8_t *d = line(y, 0);
-        for (int i = 0; i < bytes; i += 2) { d[i] = uint8_t(v); d[i + 1] = uint8_t(v >> 8); }
+        for (int i = 0; i < bytes; i++) d[i] = uint8_t(v >> (8 * (i % n)));
         continue;
       }
       for (int p = 0; p < planes; p++) {
@@ -443,9 +453,8 @@ void Machine::latchStart() {
 /* ------------------------------------------------------------ the renderer */
 
 /**
- * Renders the graphics picture from the VGA memory and registers into `frame` (one byte per pixel; two in VESA's
- * high-colour modes, see frameBits) and its colours
- * into `framePal` (256 RGB entries, 6 bits each, the PEL mask applied). Width from the horizontal display end (8 dots
+ * Renders the graphics picture from the VGA memory and registers into `frame` (one byte per pixel; two or
+ * four in VESA's modes without a palette, see frameBits) and its colours into `framePal` (256 RGB entries, 6 bits each, the PEL mask applied). Width from the horizontal display end (8 dots
  * per character clock, halved in 256-colour modes), lines from the vertical display end (halved with double scan;
  * 256-colour modes: one line per character row), the start address (latched at the retrace unless `live`), the
  * offset register, byte/word/doubleword addressing, panning and the line compare (split screen).
@@ -461,9 +470,10 @@ void Machine::renderFrame(bool live) {
     for (uint32_t i = 0; i < 256; i++) std::memcpy(framePal + i * 3, pal + (i & pelMask) * 3, 3);
     const uint32_t n = vesaBytes(), base = vesaStartY * vesaPitch + vesaStartX * n, lineBytes = frameW * n;
     for (uint32_t y = 0; y < frameH; y++) {
-      const uint32_t row = base + y * vesaPitch;
+      const uint32_t row = (base + y * vesaPitch) & (SVGA_SIZE - 1);
       uint8_t *out = frame + y * lineBytes;
-      for (uint32_t x = 0; x < lineBytes; x++) out[x] = svga[(row + x) & (SVGA_SIZE - 1)];
+      if (row + lineBytes <= SVGA_SIZE) std::memcpy(out, svga + row, lineBytes);
+      else for (uint32_t x = 0; x < lineBytes; x++) out[x] = svga[(row + x) & (SVGA_SIZE - 1)];
     }
     return;
   }
@@ -577,7 +587,8 @@ void Machine::vesaInit() {
   std::memcpy(rom + VBE_PRODUCT, "VGA", 4);
   std::memcpy(rom + VBE_REV, "1.0", 4);
   std::memset(svga, 0, SVGA_SIZE);
-  vesaMode = 0; vesaBank = 0; vesaPitch = 0; vesaStartX = vesaStartY = 0;
+  vesaMode = 0; vesaBank = 0; vesaPitch = 0; vesaStartX = vesaStartY = 0; vesaLinear = 0;
+  cpu.lfbBank = ~0u;
 }
 
 void Machine::vesaSync() { std::memcpy(svga + vesaBank * 0x10000, mem + VGA_BASE, 0x10000); }
@@ -588,19 +599,20 @@ void Machine::vesaSetBank(uint32_t bank) {
   if (bank == vesaBank) return;
   vesaSync();
   vesaBank = bank;
+  if (vesaMode) cpu.lfbBank = bank;
   std::memcpy(mem + VGA_BASE, svga + bank * 0x10000, 0x10000);
   jitWritten(VGA_BASE, 0x10000);
 }
 
-/** AX=4F02h: BX = mode (bit 15: keep the memory, bit 14: linear frame buffer, not available). VGA modes go to AH=00h. */
+/** AX=4F02h: BX = mode (bit 15: keep the memory, bit 14: linear frame buffer, only VESA modes). VGA modes go to AH=00h. */
 bool Machine::vesaSetMode(uint32_t bx) {
   const uint32_t m = bx & 0x1ff;
-  if (bx & 0x4000) return false;
-  if (m < 0x100) { if (!modeInfo(m)) return false; setMode(m | ((bx & 0x8000) ? 0x80 : 0)); return true; }
+  if (m < 0x100) { if (bx & 0x4000) return false; if (!modeInfo(m)) return false; setMode(m | ((bx & 0x8000) ? 0x80 : 0)); return true; }
   const VesaMode *v = vesaInfo(m);
   if (!v) return false;
   setMode(0x13 | 0x80); // the VGA side: chain-4, 256 colours, the default palette
   vesaMode = m; vesaBank = 0; vesaPitch = v->w * v->bytes(); vesaStartX = vesaStartY = 0;
+  vesaLinear = bx & 0x4000 ? 1 : 0; cpu.lfbBank = 0;
   if (!(bx & 0x8000)) { std::memset(svga, 0, SVGA_SIZE); std::memset(mem + VGA_BASE, 0, 0x10000); }
   else std::memcpy(mem + VGA_BASE, svga, 0x10000);
   // the BIOS data area: text with the 8x16 font (8x8 with 200 lines)
@@ -611,7 +623,7 @@ bool Machine::vesaSetMode(uint32_t bx) {
 }
 
 /**
- * INT 10h AH=4Fh, VBE 2.0 without a linear frame buffer: AL = 00h controller info, 01h mode info, 02h set mode, 03h
+ * INT 10h AH=4Fh, VBE 2.0 (the linear frame buffer is at LFB_BASE): AL = 00h controller info, 01h mode info, 02h set mode, 03h
  * current mode, 05h bank (window A, 64 KB granularity), 06h logical line length, 07h display start, 08h DAC width
  * (6 bits only), 09h palette. AX = 004Fh on success, 014Fh on failure; other AL: AL = 4Fh, AH = 01h (not supported).
  */
@@ -637,7 +649,7 @@ void Machine::int10Vbe(uint32_t al) {
       const VesaMode *v = vesaInfo(cx & 0x1ff);
       if (!v) { ok = false; break; }
       std::memset(mem + buf, 0, 256);
-      wr16(buf + 0, 0x001f);  // supported, TTY output, colour, graphics (no linear frame buffer)
+      wr16(buf + 0, 0x009f);  // supported, TTY output, colour, graphics, linear frame buffer
       mem[buf + 2] = 0x07;    // window A: exists, readable, writable
       wr16(buf + 4, 64); wr16(buf + 6, 64); wr16(buf + 8, 0xa000);
       far(buf + 12, VBIOS_SEG, VBE_BANKFN);
@@ -648,14 +660,15 @@ void Machine::int10Vbe(uint32_t al) {
       mem[buf + 27] = v->bits == 8 ? 4 : 6; // packed pixels, direct colour
       mem[buf + 29] = uint8_t(SVGA_SIZE / (lineBytes * v->h) - 1); // image pages after the first
       mem[buf + 30] = 1;
+      wr16(buf + 40, LFB_BASE & 0xffff); wr16(buf + 42, LFB_BASE >> 16); // PhysBasePtr
       if (v->bits > 8) { // size and lowest bit of red, green, blue and the unused bits
-        static const uint8_t RGB555[8] = {5, 10, 5, 5, 5, 0, 1, 15}, RGB565[8] = {5, 11, 6, 5, 5, 0, 0, 0};
-        std::memcpy(mem + buf + 31, v->bits == 15 ? RGB555 : RGB565, 8);
+        static const uint8_t RGB555[8] = {5, 10, 5, 5, 5, 0, 1, 15}, RGB565[8] = {5, 11, 6, 5, 5, 0, 0, 0}, RGB888[8] = {8, 16, 8, 8, 8, 0, 8, 24};
+        std::memcpy(mem + buf + 31, v->bits == 15 ? RGB555 : v->bits == 16 ? RGB565 : RGB888, 8);
       }
       break;
     }
     case 0x02: ok = vesaSetMode(r[3] & 0xffff); break;
-    case 0x03: cpu.setReg(3, 2, vesaMode ? vesaMode : mode); break;
+    case 0x03: cpu.setReg(3, 2, vesaMode ? vesaMode | (vesaLinear ? 0x4000 : 0) : mode); break;
     case 0x05: // BH=0: set window BL's position to DX (64 KB units), BH=1: get it
       if (bl != 0) { ok = false; break; }
       if (bh == 0) vesaSetBank(dx); else if (bh == 1) cpu.setReg(2, 2, vesaBank); else ok = false;

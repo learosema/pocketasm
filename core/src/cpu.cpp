@@ -148,8 +148,8 @@ uint32_t CPU::rw(int seg, uint32_t off) const {
   const uint32_t om = offMask[seg], o = off & om;
   if (__builtin_expect(vgaPlanar | pgOn, 0)) return rb(seg, o) | (rb(seg, (o + 1) & om) << 8);
   if (o < om) {
-    const uint32_t a = (segBase(seg) + o) & addrMask;
-    if (a < addrMask) return mem[a] | (mem[a + 1] << 8);
+    const uint32_t full = segBase(seg) + o, a = phys(full);
+    if (__builtin_expect(inLfb(full), 0) ? (full & 0xffff) != 0xffff : a < addrMask) return mem[a] | (mem[a + 1] << 8);
   }
   return rb(seg, o) | (rb(seg, o + 1) << 8); // (wraps at the end of the segment or of memory)
 }
@@ -172,8 +172,8 @@ void CPU::ww(int seg, uint32_t off, uint32_t v) {
     wb(seg, o, v); wb(seg, (o + 1) & om, v >> 8); return;
   }
   if (o < om) {
-    const uint32_t a = (segBase(seg) + o) & addrMask;
-    if (a < addrMask) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
+    const uint32_t full = segBase(seg) + o, a = phys(full);
+    if (__builtin_expect(inLfb(full), 0) ? (full & 0xffff) != 0xffff : a < addrMask) { mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); return; }
   }
   wb(seg, o, v); wb(seg, o + 1, v >> 8);
 }
@@ -941,7 +941,9 @@ void CPU::stringOp(int op, int sz, int rep) {
   auto di = [&]() -> uint32_t { return w32 ? r[7] : r[7] & 0xffff; };
   auto adv = [&](int n) { if (w32) r[n] += delta; else setReg(n, 2, r[n] + delta); };
   // fast path: rep stos / rep movs with 16-bit addressing, outside the planar VGA window (fills, copies, mode 13h)
-  if (rep && !w32 && !vgaPlanar && (kind == STOS || kind == MOVS)) {
+  // (and outside the linear frame buffer)
+  auto nearLfb = [&](int seg) { return segBase(seg) + 0xffff - LFB_BASE < SVGA_SIZE + 0xffff; };
+  if (rep && !w32 && !vgaPlanar && (kind == STOS || kind == MOVS) && !nearLfb(ES) && !nearLfb(srcSeg)) {
     const uint32_t cx = r[1] & 0xffff;
     if (!cx) return;
     spoil();

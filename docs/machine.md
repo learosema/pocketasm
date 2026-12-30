@@ -29,6 +29,7 @@ Settings › This device › *Compile hot code (JIT)* turns it off.
 | `F000:E000` | BIOS INT 8 handler (real code you can chain to) |
 | `F000:FF00` | BIOS stubs: the default handler of interrupt n is at `F000:FF00 + n` |
 | above 1 MB | 15 MB of extended memory (16 MB of RAM in all): XMS blocks from `110000h`, then the EMS pages; real mode reaches it through the drivers, unreal and protected mode directly (with A20 on) |
+| `E0000000h` | the 4 MB of video memory of the VESA modes, in one piece (the [linear frame buffer](bios-dos.md#vesa-vbe)), for unreal and protected mode |
 
 ## Video
 
@@ -46,8 +47,8 @@ The emulated card is an IBM VGA with 256 KB and all its BIOS modes (INT 10h AH=0
 | 10h | EGA 640 × 350, 16 colours | `A000:0000` |
 | 11h, 12h | VGA 640 × 480, 2 and 16 colours | `A000:0000` |
 | 13h | VGA 320 × 200, 256 colours | `A000:0000` |
-| 100h–107h | VESA 640 × 400 to 1280 × 1024, 256 colours (INT 10h AX=4F02h, see [VESA](bios-dos.md#vesa-vbe)) | 2 MB through a 64 KB window at `A000:0000` |
-| 10Dh–114h | VESA 320 × 200, 640 × 480, 800 × 600, 32,768 or 65,536 colours | the same |
+| 100h–107h | VESA 640 × 400 to 1280 × 1024, 256 colours (INT 10h AX=4F02h, see [VESA](bios-dos.md#vesa-vbe)) | 4 MB through a 64 KB window at `A000:0000`, or all of it at `E0000000h` |
+| 10Dh–11Ah | VESA 320 × 200 to 1280 × 1024 with 32,768 or 65,536 colours, up to 1024 × 768 with 16.8 million | the same |
 
 The picture is drawn from the VGA registers in every mode, text included, so programs that program the CRTC, the
 attribute controller or the planes themselves (tweaked modes, a virtual screen wider than the display, smooth
@@ -91,8 +92,8 @@ shape, so 640 × 200 and 640 × 350 pixels are stretched like on a monitor.
 | `3C2h` / `3CCh` | misc output | stored (write / read) |
 
 Writing a byte to the planes uses the latches (loaded by every read), so `mov al, [es:si]` / `mov [es:di], al` with
-write mode 1 (or bit mask 0) copies 4 pixels at once. Not emulated: the 16-colour planar modes (0Dh, 0Eh, 10h, 12h),
-CGA modes, the horizontal timing, and odd/even addressing in graphics modes.
+write mode 1 (or bit mask 0) copies 4 pixels at once. Not emulated: the horizontal timing, and odd/even addressing in
+graphics modes.
 
 ## I/O ports
 
