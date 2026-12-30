@@ -46,6 +46,21 @@ dd 0x1234:0x5678`);
       assert.equal(hex(r), 'ea 78 56 34 12 ff 1f ff 6d 02 78 56 34 12');
     });
 
+    it('the size of a far pointer in memory: NASM names the offset, FASM the whole pointer', () => {
+      const bytes = (line, syntax, bits = 16) => hex(ok(`${syntax === 'nasm' ? 'bits ' : 'use'}${bits}\n${line}`, { syntax }));
+      for (const line of ['jmp dword far [bx]', 'jmp far dword [bx]']) assert.equal(bytes(line, 'nasm'), '66 ff 2f', '16:32');
+      for (const line of ['jmp far [bx]', 'jmp word far [bx]']) assert.equal(bytes(line, 'nasm'), 'ff 2f', '16:16');
+      assert.equal(bytes('jmp dword [bx]', 'nasm'), '66 ff 27', 'near');
+      assert.equal(bytes('call dword far [ebx]', 'nasm', 32), 'ff 1b');
+      assert.equal(bytes('call word far [ebx]', 'nasm', 32), '66 ff 1b');
+      for (const line of ['jmp far dword [bx]', 'jmp dword [bx]', 'jmp far [bx]']) assert.equal(bytes(line, 'fasm'), 'ff 2f', '16:16');
+      for (const line of ['jmp pword [bx]', 'jmp fword [bx]', 'jmp far pword [bx]']) assert.equal(bytes(line, 'fasm'), '66 ff 2f', '16:32');
+      assert.equal(bytes('jmp pword [ebx]', 'fasm', 32), 'ff 2b');
+      assert.equal(bytes('jmp pword 8:100h', 'fasm'), '66 ea 00 01 00 00 08 00');
+      for (const line of ['jmp dword far [bx]', 'jmp far word [bx]']) assert.match(assemble(line).errors[0].msg, /far dword.*16-bit.*far pword.*32-bit/, 'as in fasm, an error');
+      assert.ok(assemble('mov pword [bx], ax').errors.length);
+    });
+
     it('converges on a big program with many jumps', () => {
       let big = 'org 100h\n';
       for (let i = 0; i < 40; i++) big += `l${i}: jz l${(i * 7) % 40}\n  db ${i * 3} dup (0)\n`;

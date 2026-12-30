@@ -204,14 +204,15 @@ export function disasm(read, ip = 0, { bits = 16 } = {}) {
   } else if (op >= 0xf8 && op <= 0xfd) set(['clc', 'stc', 'cli', 'sti', 'cld', 'std'][op - 0xf8]);
   else if (op === 0xfe) { const m = modrm(); if (m.reg > 1) return bad(); set(m.reg ? 'dec' : 'inc', E(m, 8, true)); }
   else if (op === 0xff) {
-    const m = modrm();
+    const m = modrm(), other = o32 !== code32; // (another offset size than the code's: say it)
+    const farSize = other ? `far ${o32 ? 'dword' : 'word'} ` : 'far ';
     switch (m.reg) {
       case 0: set('inc', E(m, vbits, true)); break;
       case 1: set('dec', E(m, vbits, true)); break;
-      case 2: set('call', E(m, vbits)); break;
-      case 3: if (m.mem === null) return bad(); set('call', 'far ' + m.mem); break;
-      case 4: set('jmp', E(m, vbits)); break;
-      case 5: if (m.mem === null) return bad(); set('jmp', 'far ' + m.mem); break;
+      case 2: set('call', E(m, vbits, other)); break;
+      case 3: if (m.mem === null) return bad(); set('call', farSize + m.mem); break;
+      case 4: set('jmp', E(m, vbits, other)); break;
+      case 5: if (m.mem === null) return bad(); set('jmp', farSize + m.mem); break;
       case 6: set('push', E(m, vbits, true)); break;
       default: return bad();
     }
