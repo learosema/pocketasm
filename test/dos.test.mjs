@@ -165,6 +165,27 @@ new db 'NEW.TXT', 0`, { setup: (m) => { m.dos.writeFile('C', 'GONE.TXT', enc('x'
     assert.equal(file(m, 'NEW.TXT'), 'y');
   });
 
+  it('renames a folder with everything in it, but not into itself', () => {
+    const { m, word } = dos(`org 100h
+  mov ah, 56h
+  mov dx, old
+  mov di, inside
+  int 21h
+  mov [res], ax
+  mov ah, 56h
+  mov dx, old
+  mov di, new
+  int 21h
+  ret
+old db 'OLD', 0
+inside db 'OLD\\SUB\\X', 0
+new db 'NEW', 0
+res dw 0`, { setup: (m) => { m.dos.mkdir('C', 'OLD'); m.dos.mkdir('C', 'OLD\\SUB'); m.dos.writeFile('C', 'OLD\\SUB\\A.TXT', enc('a')); } });
+    assert.equal(word('res'), 5);
+    assert.equal(file(m, 'NEW\\SUB\\A.TXT'), 'a');
+    assert.deepEqual([...m.dos.drives.C.dirs].sort(), ['', 'NEW', 'NEW\\SUB']);
+  });
+
   it('makes directories, changes into them and reports the current directory', () => {
     const { m, word, bytes } = dos(`org 100h
   mov ah, 39h

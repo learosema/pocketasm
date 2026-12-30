@@ -2727,6 +2727,51 @@ buf rb 100`);
       assert.equal(await app(page, (p) => p.project.readText('COPY.TXT')), 'hello from the upload');
     });
 
+    it('keeps all files of a folder that a program renames, also those DOS can\'t see', async () => {
+      await app(page, (p) => {
+        p.project.write('stuff/old/level.dat', 'one'); p.project.write('stuff/old/Design notes.txt', 'long name'); p.project.write('stuff/old/sub/x.dat', 'x');
+        p.project.setConfig({ drives: { D: 'stuff' } });
+      });
+      await runProgram(`org 100h
+  mov ah, 56h
+  mov dx, old
+  mov di, new
+  int 21h
+  mov ax, 3D00h
+  mov dx, file
+  int 21h
+  jc done
+  mov byte [ok], 'Y'
+done:
+  mov ah, 2
+  mov dl, [ok]
+  int 21h
+  ret
+old db 'C:\\STUFF\\OLD', 0
+new db 'C:\\STUFF\\NEW', 0
+file db 'C:\\STUFF\\NEW\\SUB\\X.DAT', 0
+ok db 'N'`);
+      await page.waitForFunction(() => window.__pocketasm.project.files.has('stuff/NEW/level.dat'));
+      assert.deepEqual(await app(page, (p) => p.project.allFiles().filter((f) => f.startsWith('stuff/')).map((f) => [f, p.project.readText(f)])),
+        [['stuff/NEW/Design notes.txt', 'long name'], ['stuff/NEW/level.dat', 'one'], ['stuff/NEW/sub/x.dat', 'x']]);
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'Y');
+      // drive D: shows the same files: the next program finds the folder there under its new name
+      await runProgram(`org 100h
+  mov ax, 3D00h
+  mov dx, file
+  int 21h
+  mov dl, 'Y'
+  jnc done
+  mov dl, 'N'
+done:
+  mov ah, 2
+  int 21h
+  ret
+file db 'D:\\NEW\\LEVEL.DAT', 0`);
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'Y');
+      await app(page, (p) => { p.project.setConfig({ drives: undefined }); p.project.remove('stuff'); });
+    });
+
     it('passes the standard input box and the command line to the program', async () => {
       await app(page, (p) => p.project.write('IN.TXT', 'piped text'));
       await settings(page, async () => {

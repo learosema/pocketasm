@@ -55,3 +55,43 @@ describe('worker: snapshots for the display', () => {
     assert.ok(n <= 40, `${n} snapshots for 100 requests`);
   });
 });
+
+describe('worker: a program renames a folder', () => {
+  const load = (files, dirs) => send({ cmd: 'setDrives', letters: { C: { dirs, files: Object.entries(files).map(([path, text]) => ({ path, data: new TextEncoder().encode(text), mtime: 1 })) } } });
+  const reply = async (msg, id) => { send({ ...msg, id }); for (;;) { const r = posted.find((p) => p.msg.type === 'reply' && p.msg.id === id); if (r) return r.msg; await sleep(5); } };
+  const text = (c) => ({ ...c, ...(c.data ? { data: new TextDecoder().decode(c.data) } : {}) });
+
+  it('reports it as a rename, after the changes before it; a saved state has the files', async () => {
+    load({ 'OLD\\A.TXT': 'a' }, ['OLD']);
+    const from = posted.length;
+    await reply({ cmd: 'load', org: 0x100, bytes: ok(`org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, file
+  int 21h
+  mov ah, 56h
+  mov dx, old
+  mov di, new
+  int 21h
+  mov ah, 0
+  int 16h
+  ret
+file db 'OLD\\B.TXT', 0
+old db 'OLD', 0
+new db 'NEW', 0`).bytes }, 'load');
+    send({ cmd: 'go' });
+    await sleep(200);
+    const state = (await reply({ cmd: 'saveState' }, 'save')).result;
+    send({ cmd: 'pause' });
+    const changes = posted.slice(from).filter((p) => p.msg.type === 'fs').flatMap((p) => p.msg.changes.map(text));
+    assert.deepEqual(changes.slice(0, 2), [{ letter: 'C', path: 'OLD\\B.TXT', data: '' }, { letter: 'C', path: 'NEW', from: 'OLD' }]);
+    // loaded into the project as it was before
+    load({ 'OLD\\A.TXT': 'a' }, ['OLD']);
+    const at = posted.length;
+    assert.equal((await reply({ cmd: 'loadState', state }, 'restore')).error, null);
+    const now = new Map(posted.slice(at).filter((p) => p.msg.type === 'fs').flatMap((p) => p.msg.changes.map((c) => [c.path, text(c)])));
+    assert.ok(now.get('OLD').deleted && now.get('NEW').dir);
+    assert.equal(now.get('NEW\\A.TXT').data, 'a');
+    assert.equal(now.get('NEW\\B.TXT').data, '');
+  });
+});

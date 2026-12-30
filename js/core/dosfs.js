@@ -84,6 +84,8 @@ export class DosFs {
     this.wroteLo = 0x100000; this.wroteHi = -1;
     /** Called with (driveLetter, path) whenever a file or directory changes (for saving). */
     this.onChange = null;
+    /** Called with (driveLetter, from, to) before a program renames a folder: whoever saves it moves all of it, also what DOS can't see. */
+    this.onRenameDir = null;
     this.cwd = { C: '' };
     this.drive = 'C';
     /** What a call waits for: { path, drive, since (performance.now()) }, or null. */
@@ -431,6 +433,10 @@ export class DosFs {
         if (drive.exists(b.path)) return fail(ERR.DENIED);
         if (!drive.dirs.has(drive.parent(b.path))) return fail(ERR.PATH);
         if (!a.path || !drive.exists(a.path)) return fail(ERR.NOT_FOUND);
+        if (drive.dirs.has(a.path)) {
+          if (b.path.startsWith(a.path + '\\')) return fail(ERR.DENIED); // into itself
+          this.onRenameDir?.(a.letter, a.path, b.path);
+        }
         drive.move(a.path, b.path);
         this.changed(a.letter, a.path); this.changed(b.letter, b.path);
         return ok();

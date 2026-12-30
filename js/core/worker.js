@@ -33,6 +33,18 @@ m.dos.onChange = (letter, path) => {
   fsVersion++;
   if (!uiChange) { pendingFs.set(`${letter}:${path}`, { letter, path }); written.set(`${letter}:${path}`, { letter, path }); }
 };
+/**
+ * A program renames a folder: the UI does the same with the project's folder, which can have files that DOS doesn't see
+ * (long names). Everything before it is sent first. In a saved state, it's the files that went and the ones that came.
+ */
+m.dos.onRenameDir = (letter, from, to) => {
+  const d = m.dos.drives[letter];
+  if (uiChange || d.lazy) return;
+  sendFsChanges();
+  postMessage({ type: 'fs', changes: [{ letter, path: to, from }] });
+  const inside = [...d.dirs, ...d.files.keys()].filter((p) => p.startsWith(from + '\\'));
+  for (const p of [from, ...inside]) for (const path of [p, to + p.slice(from.length)]) written.set(`${letter}:${path}`, { letter, path });
+};
 function sendFsChanges() {
   if (!pendingFs.size) return;
   const changes = [];
@@ -54,7 +66,7 @@ function fileChange(letter, path) {
 function applyFs({ letter, path, data, dir, deleted }) {
   const d = m.dos.drives[letter];
   if (!d) return;
-  for (let p = d.parent(path); p && !d.dirs.has(p); p = d.parent(p)) d.dirs.add(p);
+  if (!deleted) for (let p = d.parent(path); p && !d.dirs.has(p); p = d.parent(p)) d.dirs.add(p);
   if (deleted) {
     d.files.delete(path);
     for (const k of [...d.files.keys()]) if (k.startsWith(path + '\\')) d.files.delete(k);
