@@ -92,7 +92,14 @@ code { font-family: var(--mono); }
 #editor { flex: 1; min-height: 160px; border: 1px solid var(--bg3); border-radius: var(--radius); color: var(--ed-fg); background: var(--bg2); overflow: hidden; display: flex; }
 .editor .ed-scroll { flex: 1; overflow: auto; display: flex; align-items: flex-start; position: relative; -webkit-overflow-scrolling: touch; }
 .ed-gutter { position: sticky; left: 0; z-index: 3; background: var(--bg3); color: var(--dim); font: calc(var(--ed-font) - 2px)/var(--lh) var(--mono); text-align: right; min-width: 38px; user-select: none; flex: none; }
-.gl { height: var(--lh); padding: 0 6px 0 8px; cursor: pointer; }
+.editor { --fold: 16px; }
+@media (pointer: coarse) { .editor { --fold: 28px; } }
+.gl { height: var(--lh); padding: 0 var(--fold) 0 8px; cursor: pointer; position: relative; }
+.gl .fold { position: absolute; right: 0; top: 0; width: var(--fold); height: 100%; display: flex; align-items: center; justify-content: center; color: var(--dim); }
+.gl.bp .fold { background: var(--bg3); }
+.gl .fold:hover { color: var(--accent); }
+.hl.folded { background: var(--hl); }
+.hl .pill { display: inline-block; margin: 0 1ch; padding: 0 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg2); color: var(--fg); font: 12px/16px var(--ui-font); }
 .gl.bp { background: var(--bp); color: var(--on-bp); }
 .gl.cur { color: var(--accent); font-weight: bold; }
 .gl.err { color: var(--err); }
@@ -127,9 +134,17 @@ code { font-family: var(--mono); }
 #screen { width: 100%; max-width: 720px; aspect-ratio: 4 / 3; image-rendering: pixelated; background: #000; touch-action: none; outline-offset: 2px; }
 #screen.smooth { image-rendering: auto; }
 #screen:not(.fallback2d) { image-rendering: auto; }
-#pad { display: none; gap: 4px; flex-wrap: wrap; justify-content: center; }
+#pad { display: none; flex: none; gap: 4px; flex-wrap: wrap; justify-content: center; } /* (never lower than its keys: what is below would cover them) */
 #pad button { min-width: 44px; min-height: 40px; touch-action: none; user-select: none; }
 @media (pointer: coarse) { #pad { display: flex; } }
+#pad .p2, #pad.fkeys .p1 { display: none; }
+#pad.fkeys { grid-template-columns: repeat(6, minmax(44px, 62px)); align-content: start; }
+#pad.fkeys .p2 { display: block; padding-inline: 2px; }
+@media (pointer: coarse) { #pad.fkeys { display: grid; } }
+#pad .held { background: var(--primary); color: var(--on-primary); }
+#btn-keys { display: none; }
+@media (pointer: coarse) { .nopad #pad { display: none; } #btn-keys { display: inline-flex; } #btn-keys[aria-pressed=false] { opacity: .55; } }
+@media (max-width: 899px) { body:not(.nopad) #btn-keys { display: none; } } /* (phones have the button for the device's keyboard) */
 .srcpane { background: var(--bg2); color: var(--ed-fg); border-radius: var(--radius); padding: 4px 0; font: 13px/var(--lh) var(--mono); white-space: pre; overflow-x: auto; flex: none; }
 .srcpane .sl { padding: 0 8px; }
 .srcpane .sl.cur { background: var(--hl); }
@@ -185,15 +200,28 @@ code { font-family: var(--mono); }
 
 /* lists */
 ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
-#sniplist li { background: var(--bg2); border-radius: var(--radius); padding: 8px 10px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
-#sniplist li:active { background: var(--bg3); }
-#sniplist .nm { flex: 1; min-width: 0; } #sniplist small { color: var(--dim); display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#sniplist .del { padding: 2px 9px; min-height: 28px; }
-#sniplist .user { color: var(--ok); font-size: 11px; }
+#sniplist li > button { display: block; width: 100%; text-align: left; background: var(--bg2); color: var(--fg); border: 1px solid transparent; border-radius: var(--radius); padding: 8px 10px; font-size: 14px; }
+#sniplist li > button:hover { background: var(--hl); } #sniplist li > button.open { border-color: var(--accent); }
+#sniplist li.none { padding: 8px 10px; color: var(--dim); }
+#sniplist small { color: var(--dim); display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a snippet's page: an editor tab on the desktop, instead of the list on phones */
+.snippage { display: none; }
+#panel-snippets.reading > :not(.snippage) { display: none; }
+#panel-snippets.reading > .snippage { display: block; }
+.snippage { line-height: 1.5; } .snippage h2 { font-size: 18px; margin: 0; } .snippage p { margin: 10px 0; max-width: 72ch; }
+.snip-top { display: flex; align-items: center; gap: 8px; }
+.snippage .tags { display: flex; flex-wrap: wrap; gap: 6px; } .snippage .tags button { font-size: 12px; min-height: 26px; padding: 1px 9px; }
+.snippage dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 10px 0; max-width: 72ch; } .snippage dt { color: var(--dim); } .snippage dd { margin: 0; }
+.snip-code { border: 1px solid var(--bg3); border-radius: var(--radius); overflow: hidden; background: var(--bg); }
+.snip-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 4px 10px; background: var(--bg3); font-size: 12px; color: var(--dim); }
+.snip-code i { font-style: normal; }
+.snip-code pre { margin: 0; padding: 10px; overflow-x: auto; color: var(--ed-fg); font: var(--ed-font)/var(--lh) var(--mono); }
+.snippage button.link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; min-height: 0; font: inherit; }
+.snip-desc { display: block; font-size: 13px; color: var(--dim); margin: 10px 0; } .snip-desc textarea { display: block; width: 100%; max-width: 72ch; margin-top: 4px; font: inherit; font-size: 14px; color: var(--fg); background: var(--bg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 6px 8px; }
 #exportout { flex: 1; min-height: 200px; background: var(--bg2); color: var(--fg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 8px; font: 12px/1.4 var(--mono); resize: none; white-space: pre; }
 
 /* wide screens: code on the left, everything else on the right */
-/* desktop (900 px and wider): VS Code-like. Menu bar, activity bar + sidebar (Files, Snippets, Debug), the editor
+/* desktop (900 px and wider): VS Code-like. Menu bar, activity bar + sidebar (Files, Sections, Snippets, Debug), the editor
    (Export as an editor tab), the screen in its own panel, a status bar. The same elements as on phones, moved by
    placeLayout() in app.js. */
 .menubar, .win-title, .desk, .activity, .statusbar, .runslot { display: none; }
@@ -222,13 +250,17 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   #side.side { display: flex; flex-direction: column; width: 250px; flex: none; min-height: 0; overflow: auto; padding: 8px; border-right: 1px solid var(--bg3); background: var(--bg2); }
   #side.side[hidden] { display: none !important; }
   #side > * { display: none !important; }
-  #side[data-view=files] > #explorer, #side[data-view=snippets] > #panel-snippets, #side[data-view=debug] > #debugview { display: flex !important; flex-direction: column; flex: 1; min-height: 0; }
+  #side[data-view=files] > #explorer, #side[data-view=sections] > #sections, #side[data-view=snippets] > #panel-snippets, #side[data-view=debug] > #debugview { display: flex !important; flex-direction: column; flex: 1; min-height: 0; }
   #side > #panel-snippets { position: static; padding: 0; overflow: visible; }
   #codemain.codemain { padding: 8px; }
   #codemain > #panel-export { display: none !important; }
   #codemain[data-pane=export] > :not(#panel-export):not(.bar) { display: none !important; }
   #codemain[data-pane=export] > #panel-export { display: flex !important; position: static; flex: 1; padding: 8px; background: var(--bg2);
     border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+  #codemain[data-pane=snippet] > :not(.snippage):not(.bar) { display: none !important; }
+  #codemain[data-pane=snippet] > .snippage { display: block; flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; background: var(--bg2);
+    border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+  .snip-top > [data-snip=back] { display: none; }
   .statusbar { display: flex; align-items: center; gap: 14px; min-height: 24px; padding: 0 10px; background: var(--primary); color: var(--on-primary); font: 12px var(--mono); }
   .statusbar button { border: 0; background: none; color: inherit; min-height: 22px; padding: 0 4px; font: inherit; }
   .statusbar button:hover { text-decoration: underline; }
@@ -248,9 +280,10 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   .bplist .bpx { color: var(--dim); }
   .bplist .empty { color: var(--dim); padding: 2px 4px; }
 }
-/* narrow desktops and phones in landscape: Step, Over and Screen show only their icons (the words stay for screen readers) */
-@media (min-width: 900px) and (max-width: 1099px) {
-  #btn-step, #btn-over, #btn-screen { font-size: 0; padding-inline: 7px; }
+/* narrow desktops and phones in landscape: Build, Step, Over and Screen show only their icons (the words stay for screen readers) */
+@media (min-width: 900px) and (max-width: 1179px) {
+  .menubar > button { padding-inline: 7px; }
+  #btn-build, #btn-step, #btn-over, #btn-screen { font-size: 0; padding-inline: 7px; }
 }
 /* drag and drop: a frame over the whole window while files are dragged over it */
 .dropzone { position: fixed; inset: 8px; z-index: 200; display: flex; align-items: center; justify-content: center; gap: 10px; border: 3px dashed var(--accent); border-radius: calc(var(--radius) * 2); background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--fg); font-size: 18px; font-weight: 600; pointer-events: none; }
@@ -265,6 +298,19 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
 /* a disassembly tab (round 6): every screen size; the note line on top says what is shown */
 #codemain[data-pane=disasm] > :not(#disasmview):not(.bar):not(#pairbar) { display: none !important; }
 #codemain[data-pane=disasm] > #disasmview { display: flex; }
+/* the Screen tab (tablets): the picture as large as the space above the on-screen keys, 4:3 */
+.screenpane { display: none; }
+#codemain[data-pane=screen] > :not(#screenpane):not(.bar) { display: none !important; }
+#codemain[data-pane=screen] > #screenpane { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: auto; padding: 8px; background: var(--bg2);
+  border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+.screenpane #screenwrap { flex: 1 0 240px; container-type: size; align-items: center; }
+.screenpane #screen { width: min(100cqw, 133.33cqh); max-width: none; }
+.screenpane #pad, .screenpane .srcpane, .screenpane #console { flex: none; }
+.screenpane .srcpane { display: block; max-height: 30vh; overflow: auto; }
+.screenpane .srcpane[hidden], .screenpane.running .srcpane { display: none; } /* (while it runs, the picture gets the space) */
+#btn-large { display: none; border: 0; background: none; }
+#codemain[data-pane=screen] > .bar #btn-large { display: inline-flex; align-items: center; margin-left: auto; min-height: 32px; }
+#codemain[data-pane=screen] > .bar #btn-sections { display: none; }
 #disasmview .dnote { position: sticky; top: -4px; z-index: 1; flex: none; display: flex; align-items: center; gap: 8px; margin: -4px 0 4px;
   padding: 6px 12px; background: var(--bg3); border-bottom: 1px solid var(--line); color: var(--dim); font: 12.5px/1.4 system-ui, sans-serif; white-space: normal; }
 #disasmview .dnote b { color: var(--fg); }
@@ -310,7 +356,7 @@ dialog.dlg::backdrop { background: var(--backdrop); }
 
 /* settings */
 #settings { height: fit-content; max-height: 90vh; }
-#settings h2, #about h2 { margin: 0; font-size: 16px; }
+#settings h2, #about h2, #toobig h2 { margin: 0; font-size: 16px; }
 .settings-body { overflow: auto; padding: 4px 18px 20px; }
 .settings-body h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 16px 0 8px; }
 fieldset.choice { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 8px 12px 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
@@ -353,6 +399,29 @@ body.landing nav, body.landing main, body.landing #btn-run { display: none !impo
 .edtab .x { padding: 4px 8px 4px 4px; color: var(--dim); }
 .edtab .main { color: var(--ok); font-size: 10px; margin-right: 4px; }
 
+/* the sections of the open file (js/sections.js): a view in the sidebar; phones: a list that the button beside the tabs opens */
+.codemain { position: relative; }
+#btn-sections { flex: none; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: none; color: var(--fg); min-height: 32px; padding: 4px 12px; font-size: 13px; }
+#btn-sections[aria-expanded=true] { background: var(--primary); color: var(--on-primary); }
+.codemain > .sections { display: none; }
+.codemain > .sections.open { display: flex; flex-direction: column; position: absolute; z-index: 10; top: 38px; right: 4px; width: min(320px, calc(100% - 8px)); max-height: min(70%, 520px); overflow: auto; padding: 8px;
+  background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 6px 20px rgba(0, 0, 0, .3); }
+.sections h2 { font: 600 12px var(--ui-font); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 2px 6px 6px; }
+.sections ul { list-style: none; margin: 0; padding: 0; }
+.sections li { content-visibility: auto; contain-intrinsic-size: auto 44px; }
+.sections li button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; width: 100%; border: 0; background: none; color: var(--fg); text-align: left; padding: 5px 8px; min-height: 32px; align-items: center; }
+.sections li.in button { padding-left: 22px; }
+.sections li b { font: 600 13px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sections li.segment b { color: var(--accent); }
+.sections li i { font: 12px var(--mono); color: var(--dim); }
+.sections li small { grid-column: 1 / 3; color: var(--dim); font-size: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.sections li button:hover { background: var(--hl); }
+.sections li button[aria-current] { background: var(--sel); }
+.sections .empty { color: var(--dim); font-size: 13px; padding: 4px 8px; }
+.foldbar { display: flex; gap: 6px; position: sticky; bottom: -8px; margin: 6px -8px -8px; padding: 8px; background: var(--bg2); border-top: 1px solid var(--line); }
+.foldbar button { flex: 1; font-size: 13px; }
+@media (min-width: 900px) { .foldbar, #btn-sections, .codemain > .sections.open { display: none; } }
+
 /* explorer */
 .explorer { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .ex-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -392,6 +461,17 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 .drives .row { display: flex; gap: 6px; align-items: center; }
 .drives .row select:first-child { width: auto; flex: none; }
 .drives .row button { flex: none; }
+.drives .disk { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.drives .disk b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .drives .disk svg { flex: none; }
+.drives small { color: var(--dim); font-size: 12px; white-space: nowrap; }
+#set-drive-add { align-self: flex-start; }
+.drive-kinds { display: flex; flex-direction: column; gap: 2px; width: min(330px, 100%); padding: 5px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg2); }
+.drive-kinds button { display: flex; align-items: center; gap: 10px; border: 0; background: none; color: var(--fg); text-align: left; }
+.drive-kinds button:hover:not(:disabled), .drive-kinds button:focus-visible { background: var(--hl); }
+.drive-kinds small { display: block; white-space: normal; }
+.drives .check { margin: 2px 0 6px; } .settings-body .form .drives .check input { width: 18px; min-height: 0; }
+.drives .check small { white-space: normal; }
+.drives .hint.err { color: var(--err); } .drives .hint:empty { display: none; }
 .drives .hint { font-size: 12px; }
 #set-autoexec { gap: 10px; }
 #set-autoexec .row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 6px; }
@@ -414,6 +494,16 @@ label.check small { grid-column: 2; color: var(--dim); font-size: 12px; }
 /* untrusted folder: what programs changed in the copy */
 .trustbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 10px; background: var(--bg3); border-bottom: 1px solid var(--line); font-size: 13px; }
 .trustbar button { padding: 4px 10px; min-height: 30px; font-size: 13px; }
+/* drives in the explorer: the project (C:) and its disks */
+.ex-tree li.drive { display: flex; align-items: stretch; background: var(--bg3); }
+.ex-tree li.drive:not(:first-child) { margin-top: 6px; }
+.ex-tree li.drive > .dr { flex: 1; min-width: 0; font: 13px var(--ui-font); gap: 7px; }
+.ex-tree li.drive .fn { flex: 0 1 auto; } .ex-tree li.drive small { color: var(--dim); white-space: nowrap; } .ex-tree li.drive svg { flex: none; }
+.ex-tree li.drive > .more { width: auto; color: var(--dim); } .ex-tree li.drive > .allow { width: auto; color: var(--accent); font: 600 12px var(--ui-font); white-space: nowrap; }
+.ex-tree li > button:disabled { opacity: 1; cursor: default; }
+.ex-tree .empty.err { color: var(--err); }
+.ex-tree li.add > button { color: var(--accent); font: 13px var(--ui-font); }
+@media (pointer: coarse) { .ex-tree li.drive > button, .ex-tree li.add > button { min-height: 44px; } }
 .ex-tree .chg { color: var(--warn); display: inline-flex; }
 
 /* phones: Run is a screen of its own (header and tabs give way to its top bar; the back arrow returns) */
@@ -425,8 +515,32 @@ label.check small { grid-column: 2; color: var(--dim); font-size: 12px; }
   .run-top button { border: 0; background: none; color: inherit; min-width: 40px; min-height: 40px; }
   .run-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
   .run-title b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #run-status { font: 12px var(--mono); color: var(--chrome-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #run-status { font: 12px var(--mono); color: var(--chrome-dim); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+  #run-held { font: 12px var(--mono); color: var(--accent); } #run-held:not([hidden]) + #run-status { display: none; }
   #run-status.ok { color: var(--chrome-ok); } #run-status.err { color: var(--chrome-err); }
+}
+
+/* phones: typing with the device's keyboard. The run screen is as high as the space above it (placeTyping() in app.js) */
+#run-keys { display: none; }
+#typing { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; pointer-events: none; } /* (iOS zooms in on smaller text) */
+@media (max-width: 899px) {
+  @media (pointer: coarse) { #run-keys { display: inline-flex; align-items: center; justify-content: center; } }
+  #run-keys[aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
+  body.typing #panel-run { position: fixed; inset: 0 0 auto; z-index: 20; background: var(--bg); overflow: hidden; }
+  body.typing :is(#pad, #console, #srcpane, #debugview), body.typing-low #runbar { display: none; }
+  body.typing #screenwrap { flex: 1; min-height: 0; container-type: size; background: none; align-items: flex-start; }
+  body.typing #screen { width: min(100cqw, 133.33cqh, 720px); }
+  /* sideways: the picture in the full height, Back and the status at its left, the keyboard button and full screen at its right */
+  body.typing-side #panel-run { display: grid; grid-template: 1fr 1fr / minmax(70px, 1fr) auto minmax(70px, 1fr); gap: 0 8px; padding: 0; }
+  body.typing-side .run-top { display: contents; color: var(--fg); }
+  body.typing-side :is(#runbar, #run-states, #run-sound, #run-file) { display: none; }
+  body.typing-side #run-back { grid-area: 1 / 1; place-self: center; }
+  body.typing-side .run-title { grid-area: 2 / 1; place-self: center; text-align: center; }
+  body.typing-side #run-status { color: var(--dim); -webkit-line-clamp: 4; }
+  body.typing-side #run-keys { grid-area: 1 / 3; place-self: center; }
+  body.typing-side #run-full { grid-area: 2 / 3; place-self: center; }
+  body.typing-side #screenwrap { grid-area: 1 / 2 / 3 / 3; container-type: normal; height: 100%; }
+  body.typing-side #screen { height: 100%; width: auto; }
 }
 
 /* phones: the header has to fit in 360-400 px (logo, project, three icon buttons, Run) */
@@ -492,6 +606,14 @@ dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, ca
 #speed, #sw-speed { min-width: 10em; font-variant-numeric: tabular-nums; }
 
 /* Help → About; on phones, the last line of the settings opens it */
+dialog#toobig { height: fit-content; max-height: 90vh; width: min(560px, calc(100vw - 16px)); }
+#toobig h2 { min-width: 0; overflow-wrap: anywhere; }
+.toobig-body { overflow: auto; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 10px; }
+.toobig-body p { margin: 0; }
+.toobig-body button { flex: none; }
+.toobig-body button:has(small) { text-align: left; white-space: normal; padding: 10px 14px; }
+.toobig-body small { display: block; font-size: 13px; font-weight: normal; }
+#toobig-cancel { align-self: flex-end; }
 dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100vw - 16px)); }
 .about-body { overflow: auto; padding: 14px 18px 18px; }
 .about-body h3 { margin: 0; font-size: 20px; }
@@ -504,6 +626,50 @@ dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100
 .about-links { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; }
 .set-about { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; width: 100%; margin-top: 18px; text-align: left; }
 .set-about small { color: var(--dim); overflow-wrap: anywhere; }
-@media (min-width: 900px) { .set-about { display: none; } }
 .about-links a { color: var(--accent); }
 .about-thanks { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bg3); }
+
+/* phones and tablets: full screen (openLarge() in app.js), real or filling the page. Sideways the keys are at the sides of the
+   picture: two blocks of three columns, as wide as the picture leaves room for (--k is a key's width), at least 44px each */
+.large { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; background: #000; color: var(--on-chrome);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.large[hidden] { display: none; }
+.large-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 8px; background: var(--chrome); }
+.large-bar button, .large-bar select { min-height: 36px; padding: 2px 10px; }
+.large-bar #runbar { flex: none; flex-wrap: nowrap; }
+.large-bar :is(#btn-step, #btn-over) { display: none; }
+.large-bar #btn-keys, .large-bar #btn-keys.icon { display: inline-flex !important; }
+#large-status { flex: 1; min-width: 0; font: 12px var(--mono); color: var(--chrome-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#large-status.ok { color: var(--chrome-ok); } #large-status.err { color: var(--chrome-err); }
+.large-main { flex: 1; min-height: 0; position: relative; container-type: size; display: flex; flex-direction: column; }
+.large-main #screenwrap { flex: 1; min-height: 0; container-type: size; align-items: center; border-radius: 0; }
+.large-main #screen { width: min(100cqw, 133.33cqh); max-width: none; }
+.large-main #screenwrap.captured #screen { outline: none; }
+.large-main #pad { flex: none; padding: 8px; }
+@media (orientation: landscape) and (pointer: coarse) {
+  .large-main > * { --k: clamp(44px, calc((100cqw - 133.33cqh) / 6 - 8px), 76px); }
+  .large-main #screenwrap { position: absolute; inset: 0; }
+  body:not(.nopad) .large-main #screenwrap { inset-inline: calc(var(--k) * 3 + 20px); }
+  body:not(.nopad) .large-main #pad { position: absolute; inset: 0; padding: 6px; gap: 4px; pointer-events: none;
+    display: grid; grid-template: 1fr repeat(5, minmax(40px, min(var(--k), 15cqh))) / repeat(3, var(--k)) 1fr repeat(3, var(--k)); }
+  .large-main #pad button { pointer-events: auto; min-width: 0; padding: 0 2px; }
+  .large-main #pad .p1:not([data-code]), .large-main #pad .p2:not([data-code]) { grid-area: 2 / 7; }
+  .large-main .p1[data-code=ArrowUp] { grid-area: 3 / 2; } .large-main .p1[data-code=ArrowLeft] { grid-area: 4 / 1; }
+  .large-main .p1[data-code=ArrowRight] { grid-area: 4 / 3; } .large-main .p1[data-code=ArrowDown] { grid-area: 5 / 2; }
+  .large-main [data-code=ShiftLeft] { grid-area: 6 / 1; } .large-main [data-code=ControlLeft] { grid-area: 6 / 2; }
+  .large-main [data-code=Escape] { grid-area: 2 / 5; }
+  .large-main .p1[data-code=KeyY] { grid-area: 3 / 5; } .large-main .p1[data-code=KeyN] { grid-area: 3 / 7; }
+  .large-main .p1[data-code=AltLeft] { grid-area: 4 / 5; } .large-main .p1[data-code=ShiftRight] { grid-area: 4 / 6 / 5 / 8; }
+  .large-main .p1[data-code=Space] { grid-area: 5 / 5 / 6 / 8; } .large-main .p1[data-code=Enter] { grid-area: 6 / 5 / 7 / 8; }
+  .large-main .p2[data-code=AltLeft] { grid-area: 6 / 3; } .large-main .p2[data-code=Tab] { grid-area: 5 / 1; }
+  .large-main [data-code=F1] { grid-area: 3 / 1; }  .large-main [data-code=F2] { grid-area: 3 / 2; }  .large-main [data-code=F3] { grid-area: 3 / 3; }
+  .large-main [data-code=F4] { grid-area: 4 / 1; }  .large-main [data-code=F5] { grid-area: 4 / 2; }  .large-main [data-code=F6] { grid-area: 4 / 3; }
+  .large-main [data-code=F7] { grid-area: 3 / 5; }  .large-main [data-code=F8] { grid-area: 3 / 6; }  .large-main [data-code=F9] { grid-area: 3 / 7; }
+  .large-main [data-code=F10] { grid-area: 4 / 5; }  .large-main [data-code=F11] { grid-area: 4 / 6; }  .large-main [data-code=F12] { grid-area: 4 / 7; }
+}
+
+/* phones and tablets: typing in the editor with the device's keyboard. The page is as high as the space above it (placeEditing()) */
+body.editing { position: fixed; left: 0; right: 0; box-sizing: border-box; padding-bottom: 0; overflow: hidden; }
+body.editing #editor { min-height: 0; }
+body.editing #errors { max-height: 60px; }
+body.editing-low :is(header, #tabs, #errors, .statusbar) { display: none !important; }

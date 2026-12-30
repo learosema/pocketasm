@@ -8,7 +8,12 @@ globalThis.postMessage = (msg) => posted.push({ t: performance.now(), msg });
 globalThis.onmessage = null; // (the module sets it)
 await import('../js/core/worker.js');
 const send = (msg) => globalThis.onmessage({ data: msg });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// (Windows' timers are up to 15 ms late, too coarse for these tests: short waits look at the clock)
+const sleep = (ms) => new Promise((resolve) => {
+  if (ms > 50) { setTimeout(resolve, ms); return; }
+  const end = performance.now() + ms, look = () => (performance.now() >= end ? resolve() : setImmediate(look));
+  look();
+});
 const snaps = (from = 0) => posted.slice(from).filter((p) => p.msg.type === 'snap');
 
 // mode 13h, a frame counter in the first pixel at every vertical retrace
@@ -53,5 +58,45 @@ describe('worker: snapshots for the display', () => {
     for (let i = 0; i < 100; i++) { send({ cmd: 'frame' }); await sleep(2); }
     const n = snaps(from).length; // ~100 × 2–3 ms: at most one every 8 ms
     assert.ok(n <= 40, `${n} snapshots for 100 requests`);
+  });
+});
+
+describe('worker: a program renames a folder', () => {
+  const load = (files, dirs) => send({ cmd: 'setDrives', letters: { C: { dirs, files: Object.entries(files).map(([path, text]) => ({ path, data: new TextEncoder().encode(text), mtime: 1 })) } } });
+  const reply = async (msg, id) => { send({ ...msg, id }); for (;;) { const r = posted.find((p) => p.msg.type === 'reply' && p.msg.id === id); if (r) return r.msg; await sleep(5); } };
+  const text = (c) => ({ ...c, ...(c.data ? { data: new TextDecoder().decode(c.data) } : {}) });
+
+  it('reports it as a rename, after the changes before it; a saved state has the files', async () => {
+    load({ 'OLD\\A.TXT': 'a' }, ['OLD']);
+    const from = posted.length;
+    await reply({ cmd: 'load', org: 0x100, bytes: ok(`org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, file
+  int 21h
+  mov ah, 56h
+  mov dx, old
+  mov di, new
+  int 21h
+  mov ah, 0
+  int 16h
+  ret
+file db 'OLD\\B.TXT', 0
+old db 'OLD', 0
+new db 'NEW', 0`).bytes }, 'load');
+    send({ cmd: 'go' });
+    await sleep(200);
+    const state = (await reply({ cmd: 'saveState' }, 'save')).result;
+    send({ cmd: 'pause' });
+    const changes = posted.slice(from).filter((p) => p.msg.type === 'fs').flatMap((p) => p.msg.changes.map(text));
+    assert.deepEqual(changes.slice(0, 2), [{ letter: 'C', path: 'OLD\\B.TXT', data: '' }, { letter: 'C', path: 'NEW', from: 'OLD' }]);
+    // loaded into the project as it was before
+    load({ 'OLD\\A.TXT': 'a' }, ['OLD']);
+    const at = posted.length;
+    assert.equal((await reply({ cmd: 'loadState', state }, 'restore')).error, null);
+    const now = new Map(posted.slice(at).filter((p) => p.msg.type === 'fs').flatMap((p) => p.msg.changes.map((c) => [c.path, text(c)])));
+    assert.ok(now.get('OLD').deleted && now.get('NEW').dir);
+    assert.equal(now.get('NEW\\A.TXT').data, 'a');
+    assert.equal(now.get('NEW\\B.TXT').data, '');
   });
 });

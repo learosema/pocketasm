@@ -48,7 +48,8 @@ void Machine::dosInit() {
   wr16(psp + LOL_OFF - 2, SHELL_MCB);
   std::memcpy(mem + (SHELL_ENV << 4), MASTER_ENV, sizeof MASTER_ENV);
   curPsp = SHELL_PSP;
-  execDepth = 0; kidCount = 0; dosScan = 0;
+  execDepth = 0; kidCount = 0; dosScan = 0; startPsp = 0;
+  stdoutRedirected = false;
   lastReturn = 0;
 }
 
@@ -159,7 +160,7 @@ void Machine::freeOwnedBy(uint32_t psp) {
 uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest, bool loadOnly) {
   if (fromGuest && execDepth >= MAX_EXEC) return 4;
   auto w = [&](uint32_t o) { return o + 1 < len ? uint32_t(b[o] | (b[o + 1] << 8)) : 0u; };
-  uint32_t image = len, hdr = 0, minPara = 0, maxPara = 0xffff, nrel = 0, relAt = 0;
+  uint32_t image = len, room = len, hdr = 0, minPara = 0, maxPara = 0xffff, nrel = 0, relAt = 0;
   if (exe) {
     if (len < 0x1c) return 11;
     const uint32_t pages = w(4), last = w(2);
@@ -168,6 +169,7 @@ uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_
     hdr = w(8) * 16; nrel = w(6); relAt = w(0x18);
     if (hdr > size || relAt + nrel * 4 > len) return 11;
     image = size - hdr;
+    room = pages * 512 > len + 511 ? image : pages * 512 - hdr; // (DOS counts the last page as a whole one: PKLITE's unpacker can need that)
     minPara = w(0x0a); maxPara = w(0x0c);
   } else if (len > 0xff00) return 8;
   // the environment
@@ -187,7 +189,7 @@ uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_
     if (exe) std::memcpy(mem + dst + n + 11, "EXE", 3);
   }
   // the program's block: a .COM gets the largest block, an .exe what its header asks for (at least its minimum)
-  const uint32_t imagePara = (image + 15) / 16 + 0x10;
+  const uint32_t imagePara = (room + 15) / 16 + 0x10;
   uint32_t want = exe ? imagePara + maxPara : 0xffff;
   if (want > 0xffff) want = 0xffff;
   uint32_t psp = memAlloc(want, DOS_OWNER, largest, err);
@@ -299,6 +301,21 @@ uint32_t Machine::loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t
   return 0;
 }
 
+/* ------------------------------------------------------------ programs started without EXEC */
+
+/** INT 21h/50h makes `psp` current: a program may start there soon, unless it's the way back to the one that runs. */
+void Machine::awaitStart(uint32_t psp) {
+  if (!collecting || psp == curPsp) return; // (55h, then 50h with the same PSP)
+  const bool back = psp == loadSeg || psp == SHELL_PSP || psp == rd16((curPsp << 4) + 0x16);
+  startPsp = back || (psp << 4) + 0x100 > MEM_TOP << 4 ? 0 : psp;
+}
+
+/** A far jump to `sel` while startPsp is set: does the program start? (DS and ES at its PSP, CS in its memory; the loader and its interrupt handlers are elsewhere.) */
+bool Machine::startsAt(uint32_t sel) const {
+  const uint32_t top = rd16((startPsp << 4) + 2);
+  return cpu.s[DS] == startPsp && cpu.s[ES] == startPsp && sel >= startPsp && sel < (top > startPsp && top < MEM_TOP ? top : MEM_TOP);
+}
+
 /* ------------------------------------------------------------ ending programs */
 
 /**
@@ -307,6 +324,7 @@ uint32_t Machine::loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t
  */
 void Machine::endProgram(uint32_t code, bool resident, uint32_t keep, const char *reason) {
   const uint32_t psp = curPsp, p = psp << 4;
+  startPsp = 0;
   lastReturn = (code & 0xff) | (resident ? 0x300 : 0);
   if (resident) {
     uint32_t max;
@@ -345,6 +363,21 @@ void Machine::endProgram(uint32_t code, bool resident, uint32_t keep, const char
   host_dos(EV_CHILD_END | (resident ? 1 : 0)); // (a resident program keeps its files open)
 }
 
+/* ------------------------------------------------------------ batch files (js/core/batch.js) */
+
+void Machine::dosPrint(const uint8_t *s, uint32_t len) { for (uint32_t i = 0; i < len; i++) dosChar(s[i]); }
+
+/** Clears the screen as COMMAND.COM's CLS does, the cursor at the top left. */
+void Machine::dosCls() {
+  uint32_t save[8];
+  std::memcpy(save, cpu.r, sizeof save);
+  cpu.r[0] = 0x0600; cpu.r[1] = 0; cpu.r[2] = 0x184f; cpu.r[3] = 0x0700;
+  int10(6, 0);
+  cpu.r[0] = 0x0200; cpu.r[2] = 0; cpu.r[3] = 0;
+  int10(2, 0);
+  std::memcpy(cpu.r, save, sizeof save);
+}
+
 /* ------------------------------------------------------------ INT 21h */
 
 /** The memory and process functions. Returns false if `ah` isn't one of them. */
@@ -362,7 +395,7 @@ bool Machine::int21Process(uint32_t ah, uint32_t al) {
     }
     case 0x4d: cpu.setReg(0, 2, lastReturn); lastReturn = 0; cpu.setStackedFlags(CF, 0); return true;
     case 0x51: case 0x62: cpu.setReg(3, 2, curPsp); return true;
-    case 0x50: curPsp = r[3] & 0xffff; return true; // set the current PSP
+    case 0x50: awaitStart(r[3] & 0xffff); curPsp = r[3] & 0xffff; return true; // set the current PSP
     case 0x55: { // create a child PSP at DX (a copy of the current one, memory top SI); it becomes the current PSP
       const uint32_t np = r[2] & 0xffff, to = np << 4, from = curPsp << 4;
       if (to + 0x100 > MEM_SIZE) return true;
@@ -373,6 +406,7 @@ bool Machine::int21Process(uint32_t ah, uint32_t al) {
       wr16(to + 0x16, curPsp);
       if (kidCount < 8) kids[kidCount++] = { uint16_t(np), uint16_t(curPsp), cpu.s[SS], uint16_t(cpu.sp() + 6) }; // (the stack before INT 21h)
       curPsp = np;
+      if (collecting) startPsp = np;
       return true;
     }
     case 0x52: cpu.s[ES] = uint16_t(SHELL_PSP); cpu.setReg(3, 2, LOL_OFF); return true;

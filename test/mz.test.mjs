@@ -293,4 +293,13 @@ segment stack stack
     const m = new Machine();
     assert.throws(() => m.load(new Uint8Array([0xb8, 0, 0x4c, 0xcd, 0x21]), 0, { exe: true }), /Not a valid \.exe/);
   });
+
+  it('an .exe gets memory for its last page as a whole one, like DOS counts it', () => {
+    // 32 bytes of header, 48 of program, minimum = maximum = 4 paragraphs: 32 - 2 + 4 paragraphs after the PSP
+    const words = [0x5a4d, 80, 1, 0, 2, 4, 4, 0, 0x30, 0, 0, 0, 0x1c, 0], exe = new Uint8Array(80);
+    words.forEach((v, i) => { exe[i * 2] = v & 0xff; exe[i * 2 + 1] = v >> 8; });
+    const m = new Machine();
+    m.load(exe, 0, { exe: true });
+    assert.equal(w(m.mem, m.loadSeg * 16 + 2) - m.loadSeg, 0x10 + 30 + 4);
+  });
 });

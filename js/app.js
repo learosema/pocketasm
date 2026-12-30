@@ -12,22 +12,26 @@ import { Editor, highlightLine } from './editor.js';
 import { FORMATS } from './export.js';
 import { EXAMPLES } from './examples.js';
 import { disasmMem } from './disasm.js';
-import { packerOf, unpackedName } from './packers.js';
+import { packerOf, unpackedName, dataBehind, partsFolder } from './packers.js';
 import { Display } from './display.js';
 import { decodeTable } from './descriptors.js';
 import { SLOTS, putState, getState, deleteState, listStates, deleteProjectStates, thumbnail, gzip, gunzip } from './states.js';
 import { openUrl, pickMain } from './openurl.js';
+import { FILLER, Typist, typedText } from './typing.js';
+import { sections, sectionAt } from './sections.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
-import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
+import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId } from './snippets.js';
+import { SNIPPET_DOCS, firstSentence } from './snippet-docs.js';
 import { nasmToFasm } from './nasm.js';
 import { download } from './files.js';
 import { Midi, midiSupported } from './midi.js';
 import { isDosName } from './core/dosfs.js';
-import { Project, CONFIG_FILE, listProjects, createBrowserProject, addFolderProject, removeProject, saveMeta, needsPermission,
+import { canAddDisks, projectLetters, placeDisks, freeLetter, allowed, askFor } from './disks.js';
+import { Project, tooBig, openFolderAccess, CONFIG_FILE, listProjects, createBrowserProject, addFolderProject, removeProject, saveMeta, needsPermission,
   readOldDriveC, isTextFile, isValidName, baseOf, parentOf, joinPath, normalize } from './project.js';
 import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
-import { makeZip, readZip } from './zip.js';
+import { makeZip, readZip, projectEntries } from './zip.js';
 import { takeWaitingUpdate } from './sw-update.js';
 import { VERSION } from './version.js';
 import { aboutVersion, REPO } from './about.js';
@@ -35,7 +39,7 @@ import { aboutVersion, REPO } from './about.js';
 const $ = (id) => document.getElementById(id);
 fillIcons(); // the SVG icons of the static markup (index.html)
 // these move into the screen window (desktop), out of this document: keep references, don't look them up by id
-const SCREENWRAP = $('screenwrap'), CONSOLE = $('console');
+const SCREENWRAP = $('screenwrap'), CONSOLE = $('console'), SRCPANE = $('srcpane'), PAD_KEYS = $('pad');
 const store = {
   get(k, d = '') { try { return localStorage.getItem('pocketasm.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('pocketasm.' + k, v); } catch { /* storage unavailable */ } },
@@ -70,7 +74,8 @@ function iconLabel(el, name, label, showLabel = false, size = 16) {
 }
 const setRunning = (on) => {
   running = on;
-  if (!on) setCapture(false);
+  $('screenpane').classList.toggle('running', on);
+  if (!on) { setCapture(false); stopTyping(); releaseHeld(); }
   updateCaptureHint();
   updateRunButton();
   const b = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-pause');
@@ -88,7 +93,7 @@ function updateRunButton() {
 }
 
 const status = (msg, cls = '') => {
-  for (const s of [$('status'), $('run-status'), $('sb-status')]) { s.textContent = msg; s.className = cls; } // run screen, status bar
+  for (const s of [$('status'), $('run-status'), $('sb-status'), $('large-status')]) { s.textContent = msg; s.className = cls; } // run screen, status bar
   const sw = screenWin && !screenWin.closed && screenWin.document.getElementById('sw-status');
   if (sw) { sw.textContent = msg; sw.className = 'screenwin-status ' + cls; }
 };
@@ -96,12 +101,15 @@ const status = (msg, cls = '') => {
 /* ------------------------------------------------------------------ tabs */
 
 const wide = () => matchMedia('(min-width: 900px)').matches;
+const touchDevice = () => matchMedia('(pointer: coarse)').matches; // (the main pointer: a laptop with a touch screen isn't one)
+/** Tablets with the desktop layout: the screen is a tab next to the files, with the on-screen keys, not a window (#163). */
+const screenInPage = () => wide() && touchDevice();
 let backTab = 'code'; // phones: where the run screen's back arrow goes
 function showTab(name) {
   if (wide()) {
     // desktop: no tabs. Files, Snippets and Debug are sidebar views, Export is an editor tab, Run shows the screen
     document.body.classList.remove('runscreen');
-    if (name === 'files' || name === 'snippets' || name === 'debug') setView(name);
+    if (name === 'files' || name === 'snippets' || name === 'debug' || name === 'sections') setView(name);
     else if (name === 'export') showExportPane();
     else if (name === 'run') { showScreen(); updateDebug(true); }
     else showEditorPane();
@@ -127,14 +135,27 @@ $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'
 /** Phones: leave the run screen (the program pauses, like closing the screen window on a desktop). */
 async function leaveRunScreen() {
   if (!document.body.classList.contains('runscreen')) return;
+  closeLarge();
   if (running) { await stopRun(); render(); status('Paused'); }
   showTab(backTab);
 }
 $('run-back').addEventListener('click', () => { if (history.state?.pocketasmRun) history.back(); else leaveRunScreen(); });
 addEventListener('popstate', () => leaveRunScreen());
-if (document.fullscreenEnabled) $('run-full').addEventListener('click', () => SCREENWRAP.requestFullscreen().catch(() => {}));
-else $('run-full').hidden = true;
-matchMedia('(min-width: 900px)').addEventListener('change', () => { placeLayout(); updateRunButton(); showTab(document.querySelector('#tabs .active')?.dataset.tab || 'code'); });
+$('run-full').addEventListener('click', () => { if (touchDevice() || !document.fullscreenEnabled) openLarge(); else SCREENWRAP.requestFullscreen().catch(() => {}); });
+matchMedia('(min-width: 900px)').addEventListener('change', () => {
+  stopTyping(); // (the device's keyboard is the phone layout's)
+  // (a tablet that is turned changes the layout: the screen stays in view, or a program that runs would be out of sight)
+  const onScreen = screenOpen && (running || $('codemain').dataset.pane === 'screen');
+  placeLayout(); updateRunButton(); renderSnippetPage();
+  const tab = document.querySelector('#tabs .active')?.dataset.tab || 'code';
+  showTab(onScreen ? 'run' : tab === 'run' && !wide() ? 'code' : tab);
+  if (snipOpen && wide() && tab === 'snippets' && !onScreen) showSnippet(snipOpen); else renderTabs();
+});
+matchMedia('(pointer: coarse)').addEventListener('change', () => {
+  const onScreen = $('codemain').dataset.pane === 'screen';
+  placeLayout();
+  if (onScreen && wide()) showScreen();
+});
 
 /* ------------------------------------------------------------------ desktop: sidebar views, export tab, screen panel */
 
@@ -147,13 +168,28 @@ function moveTo(el, target) {
 }
 const moveHome = (el) => anchors.get(el)?.after(el);
 function placeLayout() {
-  const places = [['explorer', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'],
-    ['runbar', 'runslot'], [SCREENWRAP, 'screenpark'], [CONSOLE, 'screenpark']];
-  if (!wide()) closeScreen(); // phones: the screen is in the run screen again
+  const places = [['explorer', 'side'], ['sections', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'], ['snippage', 'codemain'],
+    ['runbar', 'runslot']];
   for (const [id, target] of places) {
-    const el = typeof id === 'string' ? $(id) : id;
-    if (!wide()) moveHome(el);
-    else if (!(screenWin && !screenWin.closed && target === 'screenpark')) moveTo(el, $(target));
+    if (wide()) moveTo($(id), $(target)); else moveHome($(id));
+  }
+  placeScreen();
+  if (large) placeLarge(); // (a tablet that is turned stays in full screen)
+}
+/** The screen's place: the run screen (phones), its tab (tablets), or parked until its window opens (desktop). */
+function placeScreen() {
+  const inPage = screenInPage();
+  if (!wide() || inPage) closeScreen();
+  if (!inPage) {
+    screenOpen = false;
+    if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
+    renderTabs();
+  }
+  const inWindow = screenWin && !screenWin.closed;
+  for (const el of [SCREENWRAP, PAD_KEYS, SRCPANE, CONSOLE]) {
+    if (inPage) moveTo(el, $('screenpane'));
+    else if (!wide() || !screenParts().includes(el)) moveHome(el);
+    else if (!inWindow) moveTo(el, $('screenpark'));
   }
 }
 
@@ -172,6 +208,7 @@ function setView(name) {
   store.set('view', name);
   updateActivity();
   if (name === 'files') explorer.render();
+  if (name === 'sections') renderSections();
   if (name === 'debug') { renderBreakpoints(); updateDebug(true); }
 }
 $('activity').addEventListener('click', (e) => {
@@ -183,11 +220,80 @@ $('activity').addEventListener('click', (e) => {
   setView(b.dataset.view);
 });
 
+/*
+ * Full screen on phones and tablets (#163): the picture with the on-screen keys at its sides (upright: below it). Real full
+ * screen where the browser allows it; elsewhere (iPhones, some installed apps) the same view fills the page.
+ */
+const LARGE = $('large');
+// (Safari before 16.4 has it under names of its own)
+const canFullscreen = () => !!(document.fullscreenEnabled ?? document.webkitFullscreenEnabled);
+const fullscreenEl = (d) => d.fullscreenElement ?? d.webkitFullscreenElement ?? null;
+let large = false;
+function placeLarge() {
+  moveTo($('runbar'), $('large-bar'));
+  $('large-status').before($('runbar'));
+  for (const el of [SCREENWRAP, PAD_KEYS]) moveTo(el, $('large-main'));
+  if (running) canvas.focus({ preventScroll: true }); // (moving it lost the focus)
+}
+function openLarge() {
+  if (large) return;
+  stopTyping(); padPage(false);
+  large = true;
+  LARGE.hidden = false;
+  placeLarge();
+  if (!canFullscreen()) return;
+  if (LARGE.requestFullscreen) LARGE.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); // (refused: it fills the page)
+  else LARGE.webkitRequestFullscreen?.();
+}
+function closeLarge() {
+  if (!large) return;
+  large = false;
+  padPage(false);
+  LARGE.hidden = true;
+  placeLayout();
+  if (fullscreenEl(document) === LARGE) {
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    else document.webkitExitFullscreen?.();
+  }
+  if (running) canvas.focus({ preventScroll: true });
+}
+$('btn-large').addEventListener('click', openLarge);
+$('large-close').addEventListener('click', closeLarge);
+$('large-sound').addEventListener('click', () => $('btn-sound').click());
+// Esc, a gesture or the browser's own button left the real full screen: back to the page
+for (const t of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(t, () => { if (fullscreenEl(document) !== LARGE) closeLarge(); });
+
+let screenOpen = false; // tablets: the Screen tab is open
+function showScreenPane() {
+  screenOpen = true;
+  $('codemain').dataset.pane = 'screen';
+  renderTabs(); updateActivity();
+}
+/** Closing the Screen tab pauses the program, like closing the screen window on a desktop. */
+async function closeScreenPane() {
+  screenOpen = false;
+  if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
+  renderTabs(); updateActivity();
+  if (running) { await stopRun(); render(); status('Paused (the screen was closed)'); updateDebug(true, true); }
+}
 let exportOpen = false;
 function showExportPane() {
   exportOpen = true;
   $('codemain').dataset.pane = 'export';
   renderTabs(); updateActivity(); refreshExport();
+}
+// A snippet's page: an editor tab on the desktop (one, for the snippet clicked last), in place of the list on phones.
+let snipOpen = null; // the snippet's id
+function showSnippet(id) {
+  snipOpen = id;
+  if (wide()) { $('codemain').dataset.pane = 'snippet'; updateActivity(); }
+  renderTabs(); renderSnippetPage();
+  $('snippage').scrollTop = 0;
+}
+function closeSnippet() {
+  snipOpen = null;
+  if ($('codemain').dataset.pane === 'snippet') $('codemain').dataset.pane = 'editor';
+  renderTabs(); updateActivity(); renderSnippetPage();
 }
 // Disassembly tabs: one per executable (.COM/.EXE/.IMG) opened, named after the file, plus RUN_TAB for an assembled
 // program that stopped outside its source (named after its output file).
@@ -212,6 +318,7 @@ function closeDisasmTab(key) {
 function runTabName() {
   const out = String(project?.config.output || '').trim();
   if (out) return baseOf(out.replace(/\\/g, '/'));
+  if (result?.batch) return machine.batch?.program || 'PROGRAM';
   const stem = baseOf(result?.main || 'program').replace(/\.[^.]*$/, '').toUpperCase().slice(0, 8) || 'PROGRAM';
   return stem + (result?.format === 'mz' ? '.EXE' : result?.org === 0x100 ? '.COM' : '.BIN');
 }
@@ -242,6 +349,7 @@ function applyScale() {
 
 function showScreen() {
   if (!wide()) { showTab('run'); return; }
+  if (screenInPage()) { showScreenPane(); return; }
   if (screenWin && !screenWin.closed) { screenWin.focus(); return; }
   if (!openScreenWindow()) status('The screen opens in a window of its own: allow pop-ups for this site, then click Run or Screen again.', 'err');
 }
@@ -317,7 +425,7 @@ function openScreenWindow() {
     if (screenWin !== w) return;
     screenWin = null;
     clearInterval(watch);
-    for (const el of screenParts()) $('screenpark').append(el);
+    placeScreen();
     display.observe(window);
     canvas.style.width = ''; canvas.style.maxWidth = ''; canvas.style.flex = '';
     if (running) { stopRun().then(() => { render(); status('Paused (the screen window was closed)'); updateDebug(true, true); }); }
@@ -355,6 +463,7 @@ function renderBreakpoints() {
 let saveTimer = 0, asmTimer = 0;
 const editor = new Editor($('editor'), {
   onChange: () => {
+    sectionsSoon();
     clearTimeout(saveTimer); saveTimer = setTimeout(commitEditor, 300);
     clearTimeout(asmTimer); asmTimer = setTimeout(() => doAssemble(false), 600);
   },
@@ -366,13 +475,20 @@ function setSyntax(next) {
   next = next === 'fasm' ? 'fasm' : 'nasm';
   if (next === syntax) return;
   if (next === 'fasm' && activePath && editor.value.trim() && confirm(`Convert ${baseOf(activePath)} from NASM to FASM syntax?\n\nOK converts it, Cancel only switches the assembler.`)) {
+    let fasm;
+    try { fasm = nasmToFasm(editor.value); } catch (e) {
+      if (!e.macroLine) throw e;
+      for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === syntax;
+      alert(`${baseOf(activePath)} can't be converted. Line ${e.macroLine}: ${e.message}`);
+      return;
+    }
     editor.breakpoints.clear();
-    editor.value = nasmToFasm(editor.value);
+    editor.value = fasm;
     commitEditor();
   }
   syntax = next; store.set('syntax', syntax);
   project?.setConfig({ syntax });
-  renderSnippets();
+  renderSnippets(); renderSnippetPage();
   stopRun(); loaded = false; editor.setCurrent(0);
   doAssemble(false);
 }
@@ -386,23 +502,38 @@ const bpsByFile = new Map(); // path -> Set of breakpoint lines
 let driveRoots = {};    // DOS drive letter -> project folder ('' = the project)
 const TEMPLATE = 'bits 16\norg 100h\n\nstart:\n        \n        ret\n';
 
+/** The open file as the editor has it now. The editor works with \n; a file with Windows line ends (\r\n) keeps them. */
+function editorText() {
+  const saved = textOf(activePath) ?? '', text = editor.value;
+  if (saved === text || !saved.includes('\r')) return text;
+  if (saved.replace(/\r\n?/g, '\n') === text) return saved; // not edited
+  return /^[^\n]*\r\n/.test(saved) ? text.replace(/\n/g, '\r\n') : text;
+}
+
 /** Writes the editor's text into the project (autosave). */
 function commitEditor() {
   clearTimeout(saveTimer);
-  if (!project || !activePath || !project.files.has(activePath)) return;
-  if (project.readText(activePath) === editor.value) return;
+  if (!project || !activePath || !hasText(activePath)) return;
+  const path = activePath, text = editorText();
+  if (diskTexts.has(path)) { if (textOf(path) !== text) { diskTexts.get(path).text = text; saveDiskText(path); } return; }
+  if (project.readText(path) === text) return;
   // the project is saved asynchronously (IndexedDB, the folder); a synchronous draft covers the app closing meanwhile
   const p = project, key = 'draft.' + p.id;
-  store.set(key, JSON.stringify({ path: activePath, text: editor.value }));
-  p.write(activePath, editor.value, 'editor');
-  p.flush().then(() => { if (!p.dirty.size) store.del(key); });
+  store.set(key, JSON.stringify({ path, text, base: diskStamp(p, path) }));
+  p.write(path, text, 'editor');
+  p.flush().then(() => { if (!p.dirty.size && !p.conflicts.size) store.del(key); });
 }
+/** Which version of a file the folder had when we last looked (undefined: a project in the browser, or a new file). */
+const diskStamp = (p, path) => { const d = p.disk.get(path); return d && `${d.mtime} ${d.size}`; };
 
 /** A draft that didn't reach the project before the app closed. */
 function applyDraft(p) {
   try {
     const d = JSON.parse(store.get('draft.' + p.id, 'null'));
-    if (d && p.files.has(d.path) && p.readText(d.path) !== d.text) p.write(d.path, d.text, 'editor');
+    if (d && p.files.has(d.path) && p.readText(d.path) !== d.text) {
+      if (d.base !== diskStamp(p, d.path)) p.conflict(d.path); // the folder has a newer version than the draft: ask
+      p.write(d.path, d.text, 'editor');
+    }
   } catch { /* ignore */ }
   store.del('draft.' + p.id);
 }
@@ -412,7 +543,8 @@ function saveSession() {
   if (!project) return;
   const bps = {};
   for (const [p, set] of bpsByFile) if (set.size && project.files.has(p)) bps[p] = [...set];
-  store.set('session.' + project.id, JSON.stringify({ tabs: openTabs, active: activePath, bps }));
+  // (files on disks aren't opened again: the browser may have to ask for the disk first)
+  store.set('session.' + project.id, JSON.stringify({ tabs: openTabs.filter((p) => !diskTexts.has(p)), active: diskTexts.has(activePath) ? null : activePath, bps }));
 }
 
 function bpsOf(path) {
@@ -422,20 +554,20 @@ function bpsOf(path) {
 
 /** Shows a file in the editor (opening a tab for it). Non-text files are shown in the explorer instead. */
 function openFile(path, { line = 0 } = {}) {
-  if (!project?.files.has(path)) return;
+  if (!hasText(path)) return;
   if (BINARY_RE.test(path)) { showDisasmPane(path); return; } // an executable: its disassembly
-  if (!isTextFile(path, project.read(path))) { showTab('files'); explorer.select(path); return; }
+  if (!diskTexts.has(path) && !isTextFile(path, project.read(path))) { showTab('files'); explorer.select(path); return; }
   showEditorPane();
   if (path !== activePath) {
     commitEditor();
-    if (activePath) editorState.set(activePath, { sel: editor.ta.selectionStart, top: editor.scroll.scrollTop });
+    if (activePath) editorState.set(activePath, { sel: editor.selection.start, top: editor.top });
     activePath = path;
     if (!openTabs.includes(path)) openTabs.push(path);
     editor.breakpoints = bpsOf(path);
-    editor.value = project.readText(path) ?? '';
+    editor.value = textOf(path) ?? '';
     editor.setCurrent(0);
     const st = editorState.get(path);
-    if (st) { editor.ta.setSelectionRange(st.sel, st.sel); editor.scroll.scrollTop = st.top; }
+    if (st) { editor.select(st.sel); editor.top = st.top; }
     syncSyntax();
     renderTabs();
     saveSession();
@@ -457,10 +589,12 @@ function closeTab(path) {
     if (next) openFile(next);
     else { editor.value = ''; renderTabs(); doAssemble(false); }
   } else renderTabs();
+  if (diskTexts.has(path)) diskSaved.then(() => forgetDiskText(path));
   saveSession();
 }
 
 function renderTabs() {
+  sectionsSoon(0);
   const box = $('edtabs');
   box.textContent = '';
   const main = project?.mainFile(activePath);
@@ -469,7 +603,7 @@ function renderTabs() {
     tab.className = 'edtab' + (path === activePath && $('codemain').dataset.pane === 'editor' ? ' active' : '');
     const b = document.createElement('button');
     b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', path === activePath ? 'true' : 'false');
-    b.title = path;
+    b.title = diskTexts.has(path) ? dosKey(path) : path;
     if (path === main) { const m = document.createElement('span'); m.className = 'main'; m.title = 'Run assembles this file'; m.append(iconEl('play', 10)); b.append(m); }
     b.append(baseOf(path));
     b.addEventListener('click', () => openFile(path));
@@ -491,6 +625,32 @@ function renderTabs() {
     x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
     x.setAttribute('aria-label', 'Close Export');
     x.addEventListener('click', () => { exportOpen = false; $('codemain').dataset.pane = 'editor'; renderTabs(); updateActivity(); });
+    tab.append(b, x);
+    box.append(tab);
+  }
+  if (snipOpen && wide()) {
+    const s = snippetById(snipOpen), tab = document.createElement('div');
+    tab.className = 'edtab' + ($('codemain').dataset.pane === 'snippet' ? ' active' : '');
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.title = 'Snippet'; b.append(iconEl('snippets', 12), ` ${s.name}`);
+    b.addEventListener('click', () => showSnippet(snipOpen));
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
+    x.setAttribute('aria-label', `Close ${s.name}`);
+    x.addEventListener('click', closeSnippet);
+    tab.append(b, x);
+    box.append(tab);
+  }
+  if (screenOpen && screenInPage()) {
+    const tab = document.createElement('div');
+    tab.className = 'edtab' + ($('codemain').dataset.pane === 'screen' ? ' active' : '');
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.append(iconEl('screen', 12), ' Screen');
+    b.addEventListener('click', showScreenPane);
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'x'; x.title = 'Close (pauses the program)'; x.append(iconEl('close', 12));
+    x.setAttribute('aria-label', 'Close Screen');
+    x.addEventListener('click', closeScreenPane);
     tab.append(b, x);
     box.append(tab);
   }
@@ -531,9 +691,79 @@ function syncDrives() {
   if (!project) return;
   const { letters, problems } = project.dosDrives();
   driveRoots = Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, v.root]));
-  machine.setDrives(Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, { files: v.files, dirs: v.dirs }])));
+  machine.setDrives(Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, { files: v.files, dirs: v.dirs, hidden: v.hidden }])));
   if (problems.length) status(problems.join('; '), 'err');
+  syncDisks();
 }
+
+/* disks: folders of this device as drives (js/disks.js) */
+let disksReady = Promise.resolve(); // the emulated PC has the disks (Run waits for it)
+let diskLetters = new Map();        // disk -> its letter now
+let lockedDisks = [], disksLater = false; // disks that need the permission; the bar was answered with "Not now"
+/** Gives the project's disks that may be read to the emulated PC; the bar asks for the others. */
+function syncDisks() {
+  const p = project;
+  disksReady = disksReady.then(async () => {
+    if (project !== p) return;
+    const placed = placeDisks(p?.meta.disks ?? [], projectLetters(p?.config ?? {}));
+    const open = await Promise.all(placed.map(({ disk }) => allowed(disk)));
+    if (project !== p) return;
+    const moved = placed.filter(({ disk, letter }) => letter !== disk.letter && letter !== diskLetters.get(disk));
+    diskLetters = new Map(placed.map(({ disk, letter }) => [disk, letter]));
+    lockedDisks = placed.filter((_, i) => !open[i]).map(({ disk }) => disk);
+    updateDiskBar();
+    for (const [key, { id }] of diskFiles) if (!key.startsWith(`${diskLetters.get(p?.meta.disks?.find((d) => d.id === id))}:`)) { diskFiles.delete(key); if (exeTabs.includes(key)) closeDisasmTab(key); }
+    if ($('settings').open) renderDrives();
+    moveDiskTexts();
+    for (const { disk, letter } of moved) status(letter ? `The project uses ${disk.letter}: itself, so the disk ${disk.handle.name} is ${letter}: now` : `No drive letter is free for the disk ${disk.handle.name}`, letter ? '' : 'err');
+    await machine.setDisks(placed.filter(({ letter }, i) => letter && open[i]).map(({ disk: { id, handle }, letter }) => ({ letter, id, handle })));
+    explorer.disksChanged();
+  }).catch((e) => status(`Disks: ${e.message}`, 'err'));
+  return disksReady;
+}
+function updateDiskBar() {
+  const [disk] = lockedDisks, more = lockedDisks.length - 1;
+  $('diskbar').hidden = !disk || disksLater;
+  if (disk) $('disk-text').textContent = `This project uses the disk ${diskLetters.get(disk) ?? disk.letter}: ${disk.handle.name}. The browser needs your permission to read it again.${more ? ` (${more} more)` : ''}`;
+}
+async function allowDisk(disk) {
+  const yes = await askFor(disk);
+  await syncDisks();
+  if (yes) status(`${diskLetters.get(disk)}: is ${disk.handle.name}`, 'ok');
+}
+$('disk-allow').addEventListener('click', () => { if (lockedDisks[0]) allowDisk(lockedDisks[0]); });
+$('disk-later').addEventListener('click', () => { disksLater = true; updateDiskBar(); });
+const nextDiskLetter = () => freeLetter(new Set([...projectLetters(project.config), ...diskLetters.values()]));
+/** Lets the user pick a folder and makes it a disk of the project. Resolves to why it didn't work, or ''. */
+async function addDisk() {
+  const p = project;
+  let handle;
+  try { handle = await window.showDirectoryPicker({ mode: 'read' }); } catch (e) { return e.name === 'AbortError' ? '' : `The browser can't open this folder: ${e.message}`; } // (AbortError: cancelled)
+  return project === p ? useAsDisk(handle) : '';
+}
+/** Makes a folder a disk of the open project. Resolves to why it didn't work, or ''. */
+async function useAsDisk(handle) {
+  const p = project;
+  const same = async (h) => { try { return !!h && await h.isSameEntry(handle); } catch { return false; } };
+  if (p.kind === 'folder' && await same(p.meta.handle)) return `${handle.name} is the project itself (C:)`;
+  for (const d of p.meta.disks ?? []) if (await same(d.handle)) return `${handle.name} is ${diskLetters.get(d) ?? d.letter}: already`;
+  const letter = nextDiskLetter();
+  if (!letter) return 'No drive letter is free';
+  await changeDisks([...(p.meta.disks ?? []), { id: crypto.randomUUID(), letter, handle }]);
+  status(`${letter}: is ${handle.name}`, 'ok');
+  return '';
+}
+/** The project's disks are these now: remembered in this browser. */
+async function changeDisks(disks) {
+  commitEditor();
+  await diskSaved;
+  project.meta.disks = disks;
+  await saveMeta(project.meta).catch((e) => status(`Couldn't remember the disks: ${e.message}`, 'err'));
+  await syncDisks();
+}
+
+/** For the emulated PC: which folders have files that DOS can't see. */
+const hiddenChanges = () => Object.entries(driveRoots).map(([letter, root]) => ({ letter, hidden: project.hiddenIn(root) }));
 
 /** The DOS drives and paths a project path is visible as: [{ letter, path }]. */
 function dosPathsOf(path) {
@@ -559,12 +789,22 @@ function projectChanged(path, source) {
       const f = project.files.get(path);
       changes.push(f ? { ...v, data: f.data } : project.dirs.has(path) ? { ...v, dir: true } : { ...v, deleted: true });
     }
+    if (!path.split('/').every(isDosName)) changes.push(...hiddenChanges());
     machine.fsApply(changes);
   }
-  // a file the explorer deleted or renamed: close its tab
+  if (source === 'disk' && path === activePath && project.files.has(path)) showNewText();
+  // a file that was deleted or renamed (in the explorer or outside): close its tab
   if (!project.files.has(path) && openTabs.includes(path)) closeTab(path);
   if (!project.files.has(path) && exeTabs.includes(path)) closeDisasmTab(path);
   explorer.refreshSoon();
+}
+
+/** The open file changed on disk: show its new text, at the same place. */
+function showNewText() {
+  const sel = editor.selection.start, top = editor.top;
+  editor.value = textOf(activePath);
+  editor.select(Math.min(sel, editor.value.length)); editor.top = top;
+  sectionsSoon(0);
 }
 
 // what a running program changed on its drives goes into the project (and to the other drive letters showing it)
@@ -575,12 +815,22 @@ machine.onFsChanges = (changes) => {
     const root = driveRoots[c.letter];
     if (root === undefined) continue;
     const path = project.hostPath(root, c.path);
-    if (c.deleted) project.remove(path, 'program');
+    if (c.from !== undefined) { // a folder was renamed: with everything in it
+      const old = project.hostPath(root, c.from), gone = dosPathsOf(old);
+      try { project.rename(old, path, 'program'); } catch (e) { status(`Couldn't rename ${old}: ${e.message}`, 'err'); continue; }
+      const inside = [...project.dirs, ...project.files.keys()].filter((p) => p === path || p.startsWith(path + '/'));
+      for (const v of gone) if (v.letter !== c.letter) echo.push({ ...v, deleted: true });
+      for (const p of inside) for (const v of dosPathsOf(p)) if (v.letter !== c.letter) echo.push(project.dirs.has(p) ? { ...v, dir: true } : { ...v, data: project.read(p) });
+      continue;
+    }
+    if (c.deleted) {
+      if (!project.removeForDos(path)) { echo.push({ letter: c.letter, path: c.path, dir: true }, ...hiddenChanges()); continue; } // (it stayed)
+    }
     else if (c.dir) project.mkdir(path, 'program');
     else project.write(path, c.data, 'program');
     for (const v of dosPathsOf(path)) if (v.letter !== c.letter) echo.push(c.deleted ? { ...v, deleted: true } : c.dir ? { ...v, dir: true } : { ...v, data: c.data });
     // the open file changed on disk: show the new text
-    if (path === activePath && !c.deleted && !c.dir) { const sel = editor.ta.selectionStart; editor.value = project.readText(path); editor.ta.setSelectionRange(sel, sel); }
+    if (path === activePath && !c.deleted && !c.dir) showNewText();
   }
   machine.fsApply(echo);
   if (project.untrusted) updateTrustBar();
@@ -588,21 +838,168 @@ machine.onFsChanges = (changes) => {
 
 let opening = 0, started = false; // for the tests: the app is settled when started && !opening
 /* untrusted folders: programs work on a copy; the bar shows what they changed */
+let barDisk = null; // the bar is about this disk; null: the project's folder (it comes first)
 function updateTrustBar() {
-  const n = project?.untrusted ? project.overlay.size : 0;
+  const own = project?.untrusted ? project.overlay.size : 0;
+  const waiting = (project?.meta.disks ?? []).filter((d) => diskChanges[d.id] && (!d.trusted || diskStuck.has(d.id)));
+  barDisk = own ? null : waiting[0] ?? null;
+  const n = barDisk ? diskChanges[barDisk.id] : own, more = waiting.length - (barDisk ? 1 : 0);
   $('trustbar').hidden = !n;
-  if (n) $('trust-text').textContent = `Programs changed ${n} file${n === 1 ? '' : 's'} or folder${n === 1 ? '' : 's'} in a copy of this folder (the folder itself is unchanged).`;
+  if (n) {
+    const what = `${n} file${n === 1 ? '' : 's'} or folder${n === 1 ? '' : 's'}`;
+    const text = (barDisk ? `Programs changed ${what} on ${diskName(barDisk)}, in a copy (the folder itself is unchanged).`
+      : `Programs changed ${what} in a copy of this folder (the folder itself is unchanged).`) + (more ? ` (${more} more)` : '');
+    // (only a new text: a program that writes all the time would have the browser draw the page again each time)
+    if ($('trust-text').textContent !== text) $('trust-text').textContent = text;
+    const allow = barDisk ? 'Trust this disk' : 'Trust this folder';
+    if ($('trust-allow').textContent !== allow) $('trust-allow').textContent = allow;
+    $('trust-allow').title = `Let programs write to this ${barDisk ? 'disk' : 'folder'} directly from now on`;
+    $('trust-allow').hidden = !!barDisk?.trusted;
+  }
   explorer.refreshSoon();
 }
-$('trust-apply').addEventListener('click', async () => { await project.applyOverlay(); updateTrustBar(); status('Changes written to the folder', 'ok'); });
-$('trust-discard').addEventListener('click', () => {
+
+/* what programs changed on disks: the worker has it (core/diskdrive.js) until it's applied or discarded */
+let diskChanges = {};         // disk id -> how many files and folders
+const diskStuck = new Set();  // trusted disks whose changes couldn't be written: the bar asks
+const diskTimers = new Map(); // trusted disks: written a moment after a change
+const diskName = (d) => `${diskLetters.get(d) ?? d.letter}: ${d.handle.name}`;
+machine.onDiskChanges = (changed) => {
+  diskChanges = project ? changed : {};
+  explorer.disksChanged();
+  for (const d of project?.meta.disks ?? []) {
+    if (!changed[d.id]) { diskStuck.delete(d.id); continue; }
+    if (!d.trusted || diskStuck.has(d.id) || diskTimers.has(d.id)) continue;
+    diskTimers.set(d.id, setTimeout(() => {
+      diskTimers.delete(d.id);
+      const now = project?.meta.disks?.find((x) => x.id === d.id);
+      if (now?.trusted) applyDisk(now, { ask: false }); else updateTrustBar(); // (not trusted any more: the bar asks)
+    }, 300));
+  }
+  updateTrustBar();
+  if (diskTexts.size) { clearTimeout(textsTimer); textsTimer = setTimeout(updateDiskTexts, 200); }
+};
+/** Writes what programs changed on a disk to its folder. ask: after a click, so it may ask for the permission and about newer files. */
+async function applyDisk(disk, { ask = true } = {}) {
+  const name = diskName(disk), stuck = () => { if (disk.trusted) diskStuck.add(disk.id); updateTrustBar(); return false; };
+  if (!(await (ask ? askFor : allowed)(disk, 'readwrite'))) {
+    if (ask) status(`The browser may not write to ${name}: nothing was written`, 'err');
+    return stuck();
+  }
+  let r = await machine.applyDisk(disk.id);
+  if (!r) return false;
+  let { written } = r;
+  if (ask && r.conflicts.length) {
+    const n = r.conflicts.length;
+    if (confirm(`${n === 1 ? `${r.conflicts[0]} was` : `${n} files (${r.conflicts.slice(0, 3).join(', ')}${n > 3 ? ', …' : ''}) were`} changed on ${name} by something else meanwhile. Replace ${n === 1 ? 'it' : 'them'} with what your programs wrote?`)) {
+      r = await machine.applyDisk(disk.id, true);
+      written += r.written;
+    }
+  }
+  const left = r.conflicts.length + r.errors.length;
+  if (r.denied) status(`The browser may not write to ${name}`, 'err');
+  else if (r.errors.length) status(`${name}: couldn't write ${r.errors[0]}${r.errors.length > 1 ? ` (${r.errors.length - 1} more)` : ''}`, 'err');
+  else if (r.conflicts.length) status(`${name}: ${written} written, ${r.conflicts.length} left (changed in the folder, too)`);
+  else if (ask) status(`Changes written to ${name}`, 'ok');
+  if (r.denied || left) return stuck();
+  diskStuck.delete(disk.id);
+  updateTrustBar();
+  return true;
+}
+/** Lets programs change a disk's folder from now on (and writes what they changed so far), or not any more. */
+async function trustDisk(disk, on) {
+  if (on && !(await askFor(disk, 'readwrite'))) { status(`The browser may not write to ${diskName(disk)}`, 'err'); return; }
+  await changeDisks(project.meta.disks.map((d) => (d.id === disk.id ? { ...d, trusted: on } : d)));
+  const now = project?.meta.disks?.find((d) => d.id === disk.id);
+  if (!on || !now?.trusted) { updateTrustBar(); return; } // (or it was turned off again meanwhile)
+  status(`Programs can now write to ${diskName(now)}`, 'ok');
+  if (diskChanges[now.id]) await applyDisk(now);
+}
+/** Changes on disks that nobody applied: " 2 files on D: dos", or ''. */
+const unwritten = (disks) => disks.filter((d) => diskChanges[d.id]).map((d) => `${diskChanges[d.id]} on ${diskName(d)}`).join(', ');
+
+$('trust-apply').addEventListener('click', async () => {
+  if (barDisk) { await applyDisk(barDisk); return; }
+  await project.applyOverlay(); updateTrustBar(); status('Changes written to the folder', 'ok');
+});
+$('trust-discard').addEventListener('click', async () => {
+  if (barDisk) { const name = diskName(barDisk); await machine.discardDisk(barDisk.id); status(`Changes on ${name} discarded`); return; }
   project.discardOverlay();
   syncDrives(); // the emulated PC sees the folder as it is again
   if (activePath && project.files.has(activePath)) editor.value = project.readText(activePath);
   updateTrustBar();
   status('Changes discarded');
 });
-$('trust-allow').addEventListener('click', async () => { await project.trust(true); updateTrustBar(); status(`Programs can now write to ${project.name}`, 'ok'); });
+$('trust-allow').addEventListener('click', async () => { if (barDisk) { await trustDisk(barDisk, true); return; } await project.trust(true); updateTrustBar(); status(`Programs can now write to ${project.name}`, 'ok'); });
+
+/* an opened folder can change from outside (git, another editor): look at it when the app gets the focus, and when the
+   browser reports a change */
+let syncTimer = 0, lastSync = 0, syncError = '';
+function syncSoon(delay = 0) {
+  if (project?.kind !== 'folder' || document.visibilityState === 'hidden') return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(syncFolder, Math.max(delay, lastSync + 1000 - performance.now()));
+}
+async function syncFolder() {
+  const p = project;
+  if (p?.kind !== 'folder') return;
+  let changed;
+  try { changed = await p.sync(); syncError = ''; } catch (e) {
+    // (say it once, not at every look)
+    if (project === p && syncError !== e.message) { syncError = e.message; status(`Can't read the folder ${p.name}: ${e.message}`, 'err'); }
+    return;
+  } finally { lastSync = performance.now(); }
+  if (project !== p) return;
+  updateTrustBar();
+  if (!changed.length) return;
+  doAssemble(false);
+  const names = changed.slice(0, 3).join(', ') + (changed.length > 3 ? ', …' : '');
+  status(p.configError || `${changed.length} file${changed.length === 1 ? '' : 's'} changed in the folder: ${names}`, p.configError ? 'err' : 'ok');
+}
+/** The same for the disks, as far as they were read (when the app gets the focus). */
+let lastLook = 0;
+async function lookAtDisks() {
+  if (document.visibilityState === 'hidden' || performance.now() - lastLook < 1000) return;
+  lastLook = performance.now();
+  await disksReady;
+  // (a folder that can't be read now: the explorer and programs say so when they need it)
+  for (const d of project?.meta.disks ?? []) if (diskLetters.get(d) && !lockedDisks.includes(d)) machine.editDisk(d.id, 'refresh').catch(() => {});
+}
+for (const [target, event] of [[window, 'focus'], [document, 'visibilitychange']]) target.addEventListener(event, () => { syncSoon(); lookAtDisks(); });
+
+/* changed here and in the folder: the bar asks which version to keep, one file at a time */
+function updateConflictBar() {
+  const onDisks = [...diskTexts].filter(([, e]) => e.conflict).map(([key]) => key);
+  const [path = onDisks[0]] = project?.conflicts ?? [], n = (project?.conflicts.size ?? 0) + onDisks.length;
+  $('conflictbar').hidden = !n;
+  if (!n) return;
+  $('conflictbar').dataset.path = path;
+  if (path === onDisks[0]) {
+    $('conflict-text').textContent = `${dosKey(path)} was changed here and in the folder.${n > 1 ? ` (${n - 1} more)` : ''}`;
+    $('conflict-mine').textContent = 'Keep mine'; $('conflict-folder').textContent = 'Take the one from the folder';
+    return;
+  }
+  const here = !!project.own(path)?.file, there = project.disk.has(path);
+  $('conflict-text').textContent = (!there ? `${path} was deleted in the folder, but changed here.`
+    : !here ? `${path} was deleted here, but changed in the folder.`
+      : `${path} was changed here and in the folder.`) + (n > 1 ? ` (${n - 1} more)` : '');
+  $('conflict-mine').textContent = here ? 'Keep mine' : 'Delete it';
+  $('conflict-folder').textContent = there ? 'Take the one from the folder' : 'Delete it';
+}
+function resolveConflict(mine) {
+  const p = project, { path } = $('conflictbar').dataset;
+  if (diskTexts.get(path)?.conflict) { resolveDiskConflict(path, mine); return; }
+  if (!p?.conflicts.has(path)) return;
+  if (mine) commitEditor(); else if (path === activePath) clearTimeout(saveTimer);
+  p.resolve(path, mine);
+  p.flush().then(() => { if (!p.dirty.size && !p.conflicts.size) store.del('draft.' + p.id); });
+  updateTrustBar();
+  if (!mine) doAssemble(false);
+  status(mine ? `${path}: kept your version` : `${path}: took the version from the folder`, 'ok');
+}
+$('conflict-mine').addEventListener('click', () => resolveConflict(true));
+$('conflict-folder').addEventListener('click', () => resolveConflict(false));
+addEventListener('beforeunload', (e) => { commitEditor(); if (project?.conflicts.size || unsavedTexts().length) e.preventDefault(); });
 
 /** Round 3 replaced the standard input box with a file (pasm.json "run.stdin"): an old box's text becomes STDIN.TXT. */
 function migrateStdin() {
@@ -620,6 +1017,14 @@ async function openProject(meta, opts) {
   try { return await openProjectNow(meta, opts); } finally { opening--; }
 }
 async function openProjectNow(meta, { ask = true } = {}) {
+  if (meta.kind === 'folder' && project?.id !== meta.id) {
+    // (before the open project is closed: the folder can become a disk of it)
+    status(`Looking at ${meta.name}…`);
+    try {
+      await openFolderAccess(meta, { ask });
+      if (await tooBig(meta.handle)) { folderTooBig(meta.handle); return false; }
+    } catch (e) { status(`Can't open ${meta.name}: ${e.message}`, 'err'); if (!project) await showLanding(); return false; }
+  }
   if (project && !(await closeProject({ toLanding: false }))) return false;
   status(`Opening ${meta.name}…`);
   let p;
@@ -628,6 +1033,9 @@ async function openProjectNow(meta, { ask = true } = {}) {
   project = p;
   project.onChange = projectChanged;
   project.onError = (msg) => status(msg, 'err');
+  project.onConflict = updateConflictBar;
+  project.beforeSync = commitEditor;
+  project.watch(() => { if (project === p) syncSoon(300); }); // (several changes in a row: one look)
   store.set('lastProject', project.id);
   bpsByFile.clear(); editorState.clear(); openTabs = []; activePath = null; exeTabs = []; disasmOpen = false; disasmKey = null;
   let session = {};
@@ -641,7 +1049,7 @@ async function openProjectNow(meta, { ask = true } = {}) {
   hideLanding();
   explorer.reset();
   if (first) openFile(first); else { editor.value = ''; renderTabs(); doAssemble(false); }
-  updateTrustBar();
+  updateTrustBar(); updateConflictBar();
   pendingResume = (await listStates(project.id).catch(() => [])).find((x) => x.slot === 'resume') || null;
   const notes = [];
   if (project.skipped) notes.push(`${project.skipped} hidden or very large entries not loaded`);
@@ -653,17 +1061,39 @@ async function openProjectNow(meta, { ask = true } = {}) {
 }
 
 async function closeProject({ toLanding = true } = {}) {
+  if (diskTexts.size) {
+    commitEditor();
+    await diskSaved;
+    const left = unsavedTexts();
+    if (left.length && !confirm(`${left.map(dosKey).join(', ')}: your changes couldn't be saved. Close without them?`)) return false;
+  }
+  for (const d of project?.meta.disks ?? []) if (d.trusted && diskChanges[d.id]) await applyDisk(d, { ask: false });
+  const lost = unwritten(project?.meta.disks ?? []);
+  if (lost && !confirm(`Programs changed files in a copy (${lost}). Close without writing them to the folder?`)) return false;
   if (project?.untrusted && project.overlay.size && !confirm(`Programs changed ${project.overlay.size} files in a copy of ${project.name}. Close without writing them to the folder?`)) return false;
   if (project) {
     commitEditor(); saveSession();
+    await project.flush(); // (finds out what changed in the folder meanwhile)
+    const n = project.conflicts.size;
+    if (n && !confirm(`${n === 1 ? `${[...project.conflicts][0]} was` : `${n} files were`} changed here and in the folder ${project.name}. Close without saving your version?`)) return false;
+    if (n) store.del('draft.' + project.id);
     await stopRun();
     await saveResume();
     closeScreen();
     await project.flush();
-    project.onChange = null;
+    project.onChange = project.onConflict = project.beforeSync = null;
+    project.close();
   }
+  finishCollecting();
   project = null; activePath = null; openTabs = []; loaded = false; exeTabs = []; disasmOpen = false; disasmKey = null;
-  $('trustbar').hidden = true;
+  screenOpen = false;
+  if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
+  $('trustbar').hidden = $('conflictbar').hidden = $('diskbar').hidden = true;
+  lockedDisks = []; diskLetters = new Map(); disksLater = false;
+  for (const t of diskTimers.values()) clearTimeout(t);
+  diskRun = null; diskFiles.clear(); diskTexts.clear(); clearTimeout(textsTimer);
+  diskChanges = {}; diskStuck.clear(); diskTimers.clear(); barDisk = null;
+  machine.setDisks([]);
   $('proj-menu').hidden = true;
   $('win-title').textContent = '';
   if (toLanding) { store.del('lastProject'); await showLanding(); }
@@ -693,16 +1123,21 @@ const landingActions = {
     if (!$('landing').hidden) showLanding();
   },
   async download(meta) {
-    const p = project?.id === meta.id ? project : await Project.open(meta).catch((e) => { status(e.message, 'err'); return null; });
+    const open = async () => {
+      await openFolderAccess(meta);
+      if (meta.kind === 'folder' && await tooBig(meta.handle)) throw new Error(`${meta.name} is too big for a project: it can't be downloaded`);
+      return Project.open(meta);
+    };
+    const p = project?.id === meta.id ? project : await open().catch((e) => { status(e.message, 'err'); return null; });
     if (!p) return;
     if (p === project) commitEditor();
     download(`${meta.name.replace(/[^\w.-]+/g, '_') || 'project'}.zip`, makeZip(p.allFiles().map((f) => ({ path: f, data: p.read(f), mtime: p.files.get(f).mtime }))), 'application/zip');
   },
-  async forget(meta) { await removeProject(meta.id); store.del('session.' + meta.id); await deleteProjectStates(meta.id).catch(() => {}); showLanding(); },
+  async forget(meta) { await removeProject(meta.id); store.del('session.' + meta.id); store.del('built.' + meta.id); await deleteProjectStates(meta.id).catch(() => {}); showLanding(); },
   async remove(meta) {
     if (!confirm(`Delete the project “${meta.name}” and all its files from this browser?`)) return;
     if (project?.id === meta.id) await closeProject({ toLanding: false });
-    await removeProject(meta.id); store.del('session.' + meta.id); await deleteProjectStates(meta.id).catch(() => {});
+    await removeProject(meta.id); store.del('session.' + meta.id); store.del('built.' + meta.id); await deleteProjectStates(meta.id).catch(() => {});
     showLanding();
   },
 };
@@ -738,29 +1173,66 @@ $('pm-download').addEventListener('click', pmenu((meta) => landingActions.downlo
 $('pm-close').addEventListener('click', pmenu(() => closeProject()));
 document.addEventListener('click', (e) => { if (!$('proj-menu').contains(e.target)) $('proj-menu').open = false; });
 $('proj-menu').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('proj-menu').open = false; $('proj-menu').querySelector('summary').focus(); } });
+const newProjectFiles = () => ({ 'main.asm': dialect(TEMPLATE), [CONFIG_FILE]: JSON.stringify({ main: 'main.asm', syntax }, null, 2) + '\n' });
 $('ld-new').addEventListener('click', () => {
   const name = (prompt('Name of the new project:', 'My program') || '').trim();
-  if (name) newBrowserProject(name, { 'main.asm': dialect(TEMPLATE), [CONFIG_FILE]: JSON.stringify({ main: 'main.asm', syntax }, null, 2) + '\n' });
+  if (name) newBrowserProject(name, newProjectFiles());
 });
 if ('showDirectoryPicker' in window) $('ld-folder').hidden = false;
-$('ld-folder').addEventListener('click', async () => {
+/** Opens a folder of the device as a project. startIn: the folder the picker shows first. */
+async function openFolder(startIn) {
   let handle;
-  try { handle = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch { return; } // cancelled
+  try { handle = await window.showDirectoryPicker({ mode: 'readwrite', ...(startIn && { startIn }) }); } catch { return; } // cancelled
+  // (one that is too big doesn't get into the list of projects)
+  try { if (await tooBig(handle)) { folderTooBig(handle); return; } } catch (e) { status(`Can't open ${handle.name}: ${e.message}`, 'err'); return; }
   openProject(await addFolderProject(handle));
+}
+$('ld-folder').addEventListener('click', () => openFolder());
+
+/* a folder that is too big for a project: it can be a disk */
+let bigFolder = null;
+function folderTooBig(handle) {
+  bigFolder = handle;
+  const letter = project && nextDiskLetter();
+  status(`${handle.name} is too big for a project`);
+  $('toobig-title').textContent = `“${handle.name}” is too big for a project`;
+  $('toobig-add').hidden = !letter;
+  $('toobig-new').classList.toggle('primary', !letter);
+  if (letter) {
+    $('toobig-add-name').textContent = `Add it to “${project.name}” as a disk`;
+    $('toobig-add-letter').textContent = `The open project stays as it is; the folder becomes ${letter}:`;
+  }
+  if (!$('toobig').open) $('toobig').showModal();
+}
+const bigFolderAs = (id, use) => $(id).addEventListener('click', () => { const handle = bigFolder; $('toobig').close(); use(handle); });
+bigFolderAs('toobig-add', async (handle) => {
+  if (!project) return;
+  hideLanding();
+  const problem = await useAsDisk(handle);
+  if (problem) status(problem, 'err'); else showTab('files');
 });
+bigFolderAs('toobig-new', async (handle) => {
+  const taken = new Set((await listProjects()).map((p) => p.name));
+  const meta = await createBrowserProject(uniqueName(handle.name, taken), newProjectFiles());
+  meta.disks = [{ id: crypto.randomUUID(), letter: 'D', handle }];
+  await saveMeta(meta);
+  if (await openProject(meta)) showTab('files');
+});
+bigFolderAs('toobig-smaller', (handle) => openFolder(handle));
+$('toobig').addEventListener('close', () => { bigFolder = null; });
+for (const id of ['toobig-close', 'toobig-cancel']) $(id).addEventListener('click', () => $('toobig').close());
+$('toobig').addEventListener('click', (e) => { if (e.target === $('toobig')) $('toobig').close(); });
+
 /**
  * A new browser project from files ({ name, data }; a .zip is unpacked, a zip of one folder: that folder is the
- * project). A program in it (.exe, .com, .img) becomes the main file, so Run starts it.
+ * project). A program in it (.exe, .com, .img), or its RUNME.BAT or START.BAT, becomes the main file, so Run starts it.
  */
 async function newProjectFrom(list, name = null) {
   const files = {};
   for (const f of list) {
     if (/\.zip$/i.test(f.name) || (f.data[0] === 0x50 && f.data[1] === 0x4b && f.data[2] === 3 && f.data[3] === 4)) {
       name ??= f.name.replace(/\.zip$/i, '');
-      let entries = await readZip(f.data);
-      const tops = new Set(entries.map((x) => x.path.split('/')[0]));
-      if (tops.size === 1 && entries.every((x) => x.path.includes('/'))) entries = entries.map((x) => ({ ...x, path: x.path.slice(x.path.indexOf('/') + 1) }));
-      for (const x of entries) { const p = normalize(x.path); if (p) files[p] = x.data; }
+      for (const x of projectEntries(await readZip(f.data))) { const p = normalize(x.path); if (p) files[p] = x.data; }
     } else { const p = normalize(f.name); if (p) files[p] = f.data; }
   }
   if (!Object.keys(files).length) throw new Error('no files');
@@ -880,13 +1352,18 @@ function mainSource() {
   const main = project?.mainFile(activePath);
   if (!main) return null;
   if (BINARY_RE.test(main)) return { main, binary: true };
+  if (BATCH_RE.test(main)) {
+    const text = main === activePath ? editorText() : null; // (perhaps not saved yet)
+    return { main, batch: true, bytes: text !== null && text !== project.readText(main) ? new TextEncoder().encode(text) : project.read(main) };
+  }
   return { main, text: main === activePath ? editor.value : project.readText(main) };
 }
 
 // A program without source: .EXE (by its MZ signature), .IMG (a boot sector at 0000:7C00), otherwise a .COM
 const BINARY_RE = /\.(com|exe|img)$/i;
+const BATCH_RE = /\.bat$/i; // (its programs run one after the other: js/core/batch.js)
 function binaryResult(path) {
-  const bytes = project.read(path) || new Uint8Array(0);
+  const bytes = programBytes(path) || new Uint8Array(0);
   const exe = bytes.length >= 2 && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d));
   const boot = !exe && /\.img$/i.test(path);
   const r = { ...EMPTY, ok: true, bytes, org: exe ? 0 : boot ? 0x7c00 : 0x100, main: path, binary: true };
@@ -899,11 +1376,177 @@ function binaryResult(path) {
 const fileOf = (s) => s.file || result?.main;
 const EMPTY = { ok: false, errors: [], org: 0, bytes: new Uint8Array(0), stmts: [], symbols: new Map(), addrLine: new Map(), listing: '' };
 
-function doAssemble(toast = true, refresh = true) {
+/**
+ * A program on a disk that was started instead of the main file ({ id: the disk, path: DOS path on it }), until Run
+ * starts the main file. The main file stays what it is: the editor, Build and Export go on with it (`ownResult`).
+ */
+let diskRun = null;
+let ownResult = null; // what the main file makes, while `result` is what runs
+const diskFiles = new Map(); // 'D:/GAMES/RACER.EXE' -> { id, data (its start), size }: programs on disks that were opened
+const PROGRAM_MAX = 1 << 20; // (as much of a program as DOS could load)
+const diskKey = (id, path) => { const d = project?.meta.disks?.find((x) => x.id === id), l = d && diskLetters.get(d); return l ? `${l}:/${path.replace(/\\/g, '/')}` : null; };
+const dosKey = (key) => key.replace(/\//g, '\\');
+const programBytes = (path) => diskFiles.get(path)?.data ?? project?.read(path);
+/** Reads a program on a disk (again). Resolves to its key, or null (the status says why). */
+async function readDiskProgram(id, path) {
+  const key = diskKey(id, path);
+  try {
+    const f = key && await machine.readDisk(id, path, PROGRAM_MAX);
+    if (f) { diskFiles.set(key, { id, ...f }); return key; }
+    status(`${key ? dosKey(key) : path} isn’t there any more`, 'err');
+  } catch (e) { status(`${key ? dosKey(key) : path}: ${e.message}`, 'err'); }
+  return null;
+}
+
+/* text files on disks, in the editor: saved to the folder (the worker writes them, core/diskdrive.js) */
+/** 'D:/SRC/MAIN.C' -> { id: the disk, path: DOS path on it, saved: the text there, base: the version it's from, text: a newer one that isn't there yet, or null, conflict } */
+const diskTexts = new Map();
+const TEXT_MAX = 4 << 20;
+let diskSaved = Promise.resolve(); // everything is written, or its status says why not
+let textsTimer = 0;
+const hasText = (path) => !!project?.files.has(path) || diskTexts.has(path);
+const textOf = (path) => { const e = diskTexts.get(path); return e ? e.text ?? e.saved : project?.readText(path); };
+const unsavedTexts = () => [...diskTexts].filter(([, e]) => e.text !== null).map(([key]) => key);
+/** The text of a file; null if it isn't UTF-8 (old DOS texts often have other characters: the editor would destroy them). */
+function strictText(data) { try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); } catch { return null; } }
+
+/** Opens a text file on a disk in the editor. Resolves to false if it can't be edited (the explorer shows its start). */
+async function openDiskText(id, path) {
+  const key = diskKey(id, path), p = project;
+  if (!key) return false;
+  if (!diskTexts.has(key)) {
+    let f;
+    try { f = await machine.editDisk(id, 'edit', path, TEXT_MAX); } catch (e) { status(`${dosKey(key)}: ${e.message}`, 'err'); return false; }
+    if (project !== p) return false;
+    if (!f) { status(`${dosKey(key)} isn’t there any more`, 'err'); return false; }
+    if (!f.data) { status(`${dosKey(key)} is too big for the editor`); return false; }
+    if (!isTextFile(path, f.data)) return false;
+    const saved = strictText(f.data);
+    if (saved === null) { status(`${dosKey(key)} has characters that the editor can’t save (it isn’t UTF-8): it’s only shown`); return false; }
+    if (!diskTexts.has(key)) diskTexts.set(key, { id, path, saved, base: f.base, text: null, conflict: false });
+  }
+  openFile(key);
+  return true;
+}
+/** Writes the text of a file on a disk that isn't there yet. ask: the browser may ask for the permission (once, then only for Ctrl+S). */
+function saveDiskText(key, { ask = null, force = false } = {}) {
+  const entry = diskTexts.get(key);
+  // (asked for right away: the browser only does that shortly after a key or a click)
+  const disk = project?.meta.disks?.find((d) => d.id === entry?.id), may = disk && (ask ?? !entry.denied ? askFor : allowed)(disk, 'readwrite');
+  return (diskSaved = diskSaved.then(async () => {
+    if (!entry || entry.text === null || (entry.conflict && !force)) return;
+    const { text } = entry, name = dosKey(key);
+    if (!(await may)) { entry.denied = true; status(`The browser may not write to ${disk ? diskName(disk) : 'the disk'}: ${name} isn’t saved. Ctrl+S asks again`, 'err'); return; }
+    entry.denied = false;
+    const r = await machine.editDisk(entry.id, 'save', entry.path, new TextEncoder().encode(text), { base: entry.base, force });
+    entry.conflict = !!r.conflict;
+    if (!r.conflict) { entry.saved = text; entry.base = r.base; if (entry.text === text) entry.text = null; }
+    updateConflictBar();
+  }).catch((e) => status(`${dosKey(key)} isn’t saved: ${e.message}`, 'err')));
+}
+/** A file whose tab was closed; one that couldn't be saved stays, with the text, until it's opened again. */
+function forgetDiskText(key) { const e = diskTexts.get(key); if (e?.text === null && !openTabs.includes(key)) diskTexts.delete(key); }
+/** Changed here and in the folder: keeps this one, or takes the folder's. */
+async function resolveDiskConflict(key, mine) {
+  const e = diskTexts.get(key);
+  if (mine) { if (key === activePath) commitEditor(); await saveDiskText(key, { ask: true, force: true }); } else {
+    if (key === activePath) clearTimeout(saveTimer);
+    let f;
+    try { f = await machine.editDisk(e.id, 'edit', e.path, TEXT_MAX); } catch (err) { status(`${dosKey(key)}: ${err.message}`, 'err'); return; }
+    const saved = f?.data && strictText(f.data);
+    e.text = null; e.conflict = false;
+    if (typeof saved === 'string') { e.saved = saved; e.base = f.base; if (key === activePath) showNewText(); } else dropDiskText(key);
+  }
+  updateConflictBar();
+  if (!e.conflict && e.text === null) status(mine ? `${dosKey(key)}: kept your version` : `${dosKey(key)}: took the version from the folder`, 'ok');
+}
+/** A file is gone, or can't be shown any more: its tab, too. Its text isn't saved. */
+function dropDiskText(key) {
+  const e = diskTexts.get(key);
+  if (e) { e.text = null; e.conflict = false; }
+  if (key === activePath) { clearTimeout(saveTimer); editor.value = textOf(key) ?? ''; } // (so closing it saves nothing)
+  if (openTabs.includes(key)) closeTab(key);
+  diskTexts.delete(key);
+  updateConflictBar();
+}
+/** Programs, or something else, changed files on disks: the open ones show their new text, unless there's an unsaved one here. */
+async function updateDiskTexts() {
+  if (diskTexts.has(activePath)) commitEditor();
+  await diskSaved;
+  for (const [key, e] of [...diskTexts]) {
+    if (e.text !== null) continue;
+    let f;
+    try { f = await machine.editDisk(e.id, 'edit', e.path, TEXT_MAX); } catch { continue; } // (the disk is gone or locked: syncDisks() closes it)
+    if (diskTexts.get(key) !== e || e.text !== null || (key === activePath && editorText() !== e.saved)) continue; // (edited meanwhile: saving finds out)
+    const saved = f?.data ? strictText(f.data) : null;
+    if (saved === null) { status(f ? `${dosKey(key)} can’t be shown in the editor any more` : `${dosKey(key)} was deleted`); dropDiskText(key); continue; }
+    e.base = f.base;
+    if (saved === e.saved) continue;
+    e.saved = saved;
+    if (key === activePath) showNewText();
+  }
+}
+/** Gives an open file on a disk another name: its tab stays. */
+function renameDiskText(from, to, path) {
+  const e = diskTexts.get(from);
+  if (!e || from === to) return;
+  diskTexts.delete(from); diskTexts.set(to, Object.assign(e, { path }));
+  openTabs = openTabs.map((p) => (p === from ? to : p));
+  if (activePath === from) activePath = to;
+  for (const map of [editorState, bpsByFile]) if (map.has(from)) { map.set(to, map.get(from)); map.delete(from); }
+}
+/** The disks have other letters, or one is gone. */
+function moveDiskTexts() {
+  const all = [...diskTexts], now = new Map(all.map(([key, e]) => [key, diskKey(e.id, e.path)]));
+  if (all.every(([key]) => now.get(key) === key)) return;
+  for (const [key] of all) if (!now.get(key)) dropDiskText(key);
+  // (two disks can swap their letters: through names that nobody has)
+  for (const [key, e] of all) if (now.get(key)) renameDiskText(key, `#${key}`, e.path);
+  for (const [key, e] of all) if (now.get(key)) renameDiskText(`#${key}`, now.get(key), e.path);
+  renderTabs();
+}
+/** The explorer changes something on a disk ('make', 'rename', 'remove'). Resolves to { r }, or null (the status says why). */
+async function changeOnDisk(id, what, path, ...args) {
+  const disk = project?.meta.disks?.find((d) => d.id === id);
+  if (!disk) return null;
+  if (!(await askFor(disk, 'readwrite'))) { status(`The browser may not write to ${diskName(disk)}`, 'err'); return null; }
+  commitEditor();
+  await diskSaved;
+  const key = diskKey(id, path);
+  try {
+    const r = await machine.editDisk(id, what, path, ...args);
+    if (what === 'rename' && !BINARY_RE.test(r)) renameDiskText(key, diskKey(id, r), r);
+    if (what !== 'make') {
+      for (const k of [...diskTexts.keys()]) if (k === key || k.startsWith(key + '/')) dropDiskText(k);
+      for (const k of [...diskFiles.keys()]) if (k === key || k.startsWith(key + '/')) { if (exeTabs.includes(k)) closeDisasmTab(k); if (diskRun?.id !== id) diskFiles.delete(k); }
+      renderTabs();
+    }
+    return { r };
+  } catch (e) { status(`${dosKey(key)}: ${e.message}`, 'err'); return null; }
+}
+
+/** Starts a program on a disk. */
+async function runDisk(id, path) {
+  pendingResume = null;
+  await stopRun();
+  loaded = false;
+  diskRun = { id, path };
+  if (!(await start())) return;
+  renderTabs();
+  showTab('run');
+  await go();
+}
+
+/** A batch file as `result`. */
+const batchResult = (main, bytes) => ({ ...EMPTY, ok: true, bytes, main, batch: true });
+
+/** Assembles the main file; `result` is what runs (a program on a disk, or that). own: returns the main file's in any case. */
+function doAssemble(toast = true, refresh = true, own = false) {
   const src = mainSource();
   let r;
   if (!src) r = { ...EMPTY, main: null };
   else if (src.binary) r = binaryResult(src.main);
+  else if (src.batch) r = batchResult(src.main, src.bytes);
   else {
     const include = (name, from) => {
       const got = project.resolveInclude(name, from, src.main);
@@ -913,9 +1556,11 @@ function doAssemble(toast = true, refresh = true) {
     try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
     r.main = src.main;
   }
-  result = r;
+  ownResult = r;
+  const key = diskRun && diskKey(diskRun.id, diskRun.path);
+  result = !key || !diskFiles.has(key) ? r : BATCH_RE.test(key) ? batchResult(key, programBytes(key)) : binaryResult(key);
   if (refresh) renderPairBar(); // the source changed: does it still build its executable?
-  $('run-file').textContent = r.main ? baseOf(r.main) : '';
+  $('run-file').textContent = result.main ? baseOf(result.main) : '';
   const where = (er) => er.file || r.main;
   editor.setErrors(r.errors.filter((er) => where(er) === activePath));
   const ul = $('errors');
@@ -932,18 +1577,20 @@ function doAssemble(toast = true, refresh = true) {
   sp.textContent = n ? `${n} problem${n > 1 ? 's' : ''}` : 'No problems';
   sp.disabled = !n;
   sp.onclick = n ? () => openFile(where(r.errors[0]), { line: r.errors[0].line }) : null;
-  if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
+  if (result !== r) { /* (the status is about the program on the disk) */ }
+  else if (!src) status(project ? 'No .asm file to run yet: create one with + File' : 'No project open', project ? 'err' : '');
   else if (r.ok && r.binary) status(`${baseOf(r.main)} · ${r.bytes.length} bytes · ${r.format === 'mz' ? '.EXE' : r.org === 0x7c00 ? 'boot sector' : '.COM'}, no source: the debugger shows the disassembly`, 'ok');
+  else if (r.batch) status(`${baseOf(r.main)}: a batch file`, 'ok');
   else if (r.ok) status(`OK · ${baseOf(r.main)} · ${r.bytes.length} bytes · org 0x${hex(r.org, 4)}`, 'ok');
   else status(`${r.errors.length} error${r.errors.length > 1 ? 's' : ''} — ${label(r.errors[0]).toLowerCase()}: ${r.errors[0].msg}`, 'err');
   if (refresh && (wide() ? $('codemain').dataset.pane === 'export' : document.querySelector('.panel.active')?.dataset.panel === 'export')) refreshExport();
-  return r;
+  return own ? r : result;
 }
 
 /** Status bar: line and column; on a line with an error, its message. */
 function caretMoved() {
-  const ta = editor.ta, pos = ta.selectionStart, line = editor.cursorLine();
-  $('sb-pos').textContent = `Ln ${line}, Col ${pos - ta.value.lastIndexOf('\n', pos - 1)}`;
+  const line = editor.cursorLine();
+  $('sb-pos').textContent = `Ln ${line}, Col ${editor.cursorColumn()}`;
   if (editor.errors.has(line)) status(`Line ${line}: ${editor.errors.get(line)}`, 'err');
 }
 for (const ev of ['keyup', 'click', 'select', 'focus']) editor.ta.addEventListener(ev, caretMoved);
@@ -1083,13 +1730,17 @@ const ipText = (ip) => (codeView().bits === 32 ? hex(ip >>> 0, 8) : hex4(ip));
  * Their code is debugged like the program's: breakpoints, the current line, step over.
  */
 let autoexecProgs = [];
+/** The source files a batch file can start, assembled when it was loaded: file -> their assembly. */
+let batchSources = new Map();
+/** Where the programs a batch file started from source are now, like autoexecProgs. */
+const batchProgs = () => (machine.batch?.programs ?? []).flatMap(({ key, base }) => (batchSources.has(key) ? [{ file: key, r: batchSources.get(key), base }] : []));
 /** The statement at CS:IP, if it's in the loaded program (or in a resident autoexec program made from source: then a copy with `file`). */
 function stmtAt(cs, ip) {
   if (!loaded || !result || machine.exited) return null;
   const lin = linOf(cs, ip);
   const s = result.stmts.find((st) => st.bytes.length && stmtLin(st) === lin);
   if (s) return s;
-  for (const a of autoexecProgs) {
+  for (const a of [...autoexecProgs, ...batchProgs()]) {
     const t = a.r.stmts.find((st) => st.bytes.length && a.base + (st.lin ?? st.addr) === lin);
     if (t) return { ...t, file: t.file || a.file };
   }
@@ -1098,6 +1749,7 @@ function stmtAt(cs, ip) {
 
 const addrBps = new Set(); // breakpoints set in the disassembly (linear addresses)
 function applyBreakpoints() {
+  machine.batchBreakpoints = {};
   machine.breakpoints.clear();
   for (const lin of addrBps) machine.breakpoints.add(lin);
   if (!result || !result.ok) return;
@@ -1109,21 +1761,30 @@ function applyBreakpoints() {
         const t = a.r.stmts.find((st) => st.line === line && st.bytes.length && (st.file || a.file) === file);
         if (t) machine.breakpoints.add(a.base + (t.lin ?? t.addr));
       }
+      for (const [key, r] of batchSources) {
+        const t = r.stmts.find((st) => st.line === line && st.bytes.length && (st.file || key) === file);
+        if (t) (machine.batchBreakpoints[key] ??= []).push(t.lin ?? t.addr);
+      }
     }
   }
 }
 
-async function start() {
+async function start({ collect = false } = {}) {
+  if (!collect) finishCollecting(); // (another run)
   clearTimeout(asmTimer); // assembling now; a pending background assemble would overwrite the status
   commitEditor();
   flushSettings();
+  await disksReady;
+  await diskSaved; // (programs find what the editor has)
+  if (diskRun && !(await readDiskProgram(diskRun.id, diskRun.path))) { diskRun = null; return false; }
   const r = doAssemble();
+  if (diskRun && !r.ok) { status(`${dosKey(r.main)}: ${r.errors[0].msg}`, 'err'); return false; }
   if (!r.main) return false;
   if (!r.ok) { showTab('code'); openFile(r.errors[0].file || r.main, { line: r.errors[0].line }); return false; }
   if (!r.bytes.length) { status('Nothing to run', 'err'); return false; }
   stopRun();
-  if (!r.binary) writeOutput(r);
-  const run = project.config.run || {};
+  if (!r.binary && !r.batch) writeOutput(r);
+  const run = diskRun ? {} : project.config.run || {}; // (the command line and so on are the main file's)
   let stdin = null;
   if (run.stdin) {
     const f = project.findPath(String(run.stdin));
@@ -1134,10 +1795,17 @@ async function start() {
   if (where.error) { status(where.error, 'err'); return false; }
   const autoexec = autoexecPrograms();
   if (autoexec.error) { status(autoexec.error, 'err'); return false; }
+  const batch = r.batch ? batchFile(r, where, String(run.args ?? '')) : null;
+  if (batch?.error) {
+    if (batch.file) { showTab('code'); openFile(batch.file, { line: batch.line }); }
+    status(batch.error, 'err');
+    return false;
+  }
   try {
     await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path,
-      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory() });
+      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, collect });
   } catch (e) { status(e.message, 'err'); return false; }
+  batchSources = batch?.assembled ?? new Map();
   // resident autoexec programs made from source: where their code is (for breakpoints and source lines)
   autoexecProgs = autoexec.list.flatMap((a, i) => {
     const at = machine.autoexecInfo?.[i];
@@ -1145,8 +1813,9 @@ async function start() {
   });
   applySpeed();
   // the memory view starts at the entry point (cs:100h for a COM file) unless the user typed an address
-  if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.org, 4);
+  if (!memAddrEdited) $('memaddr').value = 'cs:' + hex(r.batch ? 0x100 : r.org, 4);
   loaded = true;
+  runHint = hiddenFromDos(r);
   loadedBytes = r.bytes; loadedOrg = r.org; loadedMain = r.main; loadedFormat = r.format || null;
   knownStarts.clear();
   knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip)); // the entry point
@@ -1162,16 +1831,17 @@ async function start() {
  * the assembled main file's name with .COM/.EXE), { cwd } the folder it starts in (pasm.json run.cwd, else its own folder).
  */
 function programLocation(r) {
+  if (diskRun) return { path: dosKey(r.main), cwd: dosKey(r.main).replace(/[^\\]*$/, '').replace(/([^:])\\$/, '$1') };
   const out = String(project.config.output || '').trim();
   let file = r.main;
-  if (!r.binary) {
+  if (!r.binary && !r.batch) {
     if (out) file = project.findPath(out) ?? normalize(out.replace(/\\/g, '/'));
     else {
       const stem = baseOf(r.main).replace(/\.[^.]*$/, '').toUpperCase().replace(/[^A-Z0-9_$~!#%&\-{}()@'`^]/g, '').slice(0, 8) || 'PROGRAM';
       file = joinPath(parentOf(r.main), stem + (r.format === 'mz' ? '.EXE' : r.org === 0x100 ? '.COM' : '.BIN'));
     }
   }
-  const path = project.dosPathOf(file) ?? '';
+  const path = project.dosPathOf(file) ?? '', folder = parentOf(file) || '';
   const want = String(project.config.run?.cwd ?? '').trim();
   if (want) {
     const dir = project.findPath(normalize(want.replace(/\\/g, '/')));
@@ -1179,7 +1849,16 @@ function programLocation(r) {
     if (!cwd) return { error: `Current directory: folder “${want}” not found, or not an 8.3 name (pasm.json run.cwd)` };
     return { path, cwd };
   }
-  return { path, cwd: path.slice(0, path.lastIndexOf('\\') + 1) };
+  return { path, cwd: project.dosPathOf(folder) ?? '' }; // (the folder can be visible when the file's own name isn't)
+}
+
+/** A program without source that DOS can't see (its name or a folder isn't 8.3) runs, but often fails: says why, or ''. */
+function hiddenFromDos(r) {
+  if (diskRun || !r.binary || project.dosPathOf(r.main) !== null) return '';
+  const folder = parentOf(r.main) || '';
+  if (project.dosPathOf(folder) !== null) return `DOS can't see “${baseOf(r.main)}” (not an 8.3 name). Rename it if the program fails`;
+  const name = folder.split('/').find((x) => !isDosName(x)) ?? folder;
+  return `DOS can't see the folder “${name}” (not an 8.3 name). Rename it if the program doesn't find its files`;
 }
 
 /**
@@ -1213,12 +1892,48 @@ function autoexecPrograms() {
   return { list };
 }
 
+/**
+ * A batch file (the main file, or one on a disk): assembles the source files it and the project's other batch files name.
+ * Returns { load (for machine.load), assembled: Map of file -> assembly }, or { error, file, line } if one that it names
+ * itself has errors (those of the others only matter once they're called).
+ */
+function batchFile(r, where, args) {
+  if (!where.path) return { error: `DOS can't see “${baseOf(r.main)}” (its name or a folder isn't 8.3): rename it` };
+  const base = (w) => w.slice(Math.max(w.lastIndexOf('\\'), w.lastIndexOf(':')) + 1);
+  const words = (text) => (text ?? '').toUpperCase().split(/[\s,;=()<>|@"]+/).map(base);
+  const own = new Set(words(new TextDecoder().decode(r.bytes))), all = new Set(own);
+  for (const f of project.allFiles()) if (BATCH_RE.test(f) && f !== r.main) for (const w of words(project.readText(f))) all.add(w);
+  const sources = [], assembled = new Map();
+  for (const f of project.allFiles()) {
+    const name = baseOf(f).toUpperCase(), path = SOURCE_RE.test(f) && all.has(name) ? project.dosPathOf(f) : null;
+    if (!path) continue;
+    const a = assembleFile(f), e = a.errors[0];
+    const error = !a.ok ? `${e.file || f}, line ${e.line}: ${e.msg}`
+      : a.format !== 'mz' && a.org !== 0x100 ? `${f} must be a .COM (org 100h) or an .EXE program` : null;
+    if (error && own.has(name)) return { error, file: e?.file || f, line: e?.line ?? 1 };
+    if (!error) assembled.set(f, a);
+    sources.push({ path, key: f, bytes: error ? null : a.bytes, exe: a.format === 'mz', error });
+  }
+  return { load: { path: where.path, args, sources }, assembled };
+}
+
 /** pasm.json "memory": { "xms": KB, "ems": KB } (0 = no driver); missing ones keep the default. */
 function extMemory() {
   const m = project.config.memory, out = {};
   if (m && typeof m === 'object') for (const k of ['xms', 'ems']) if (Number.isFinite(+m[k]) && m[k] !== '') out[k] = +m[k];
   return out;
 }
+
+let runHint = ''; // why the loaded program may fail (hiddenFromDos), shown while it runs and when it ends
+const withHint = (msg) => (runHint ? `${msg} · ${runHint}` : msg);
+/** The line of the batch file that runs, for the status line: " · START.BAT, line 3". */
+const batchLine = () => (machine.batch?.line && !machine.batch.done ? ` · ${machine.batch.file}, line ${machine.batch.line}` : '');
+/** The programs collected so far, for the status line: " · 5 programs collected". */
+const collectLine = () => (collecting && !collecting.ended ? ` · ${count(collecting.found, 'program')} collected` : '');
+const count = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
+const progressLine = () => batchLine() + collectLine();
+const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '');
+const runningText = () => withHint(`Running${diskRun && result?.main ? ` ${dosKey(result.main)}` : '…'}${progressLine()}${readingLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
 function stopRun() {
@@ -1253,20 +1968,20 @@ if (!$('speed').value) $('speed').value = '20000';
 
 // While running, the display follows the worker's snapshots: draw the newest one once per display frame, and ask
 // for the next (so the pictures come at the display's pace, not the worker's clock).
-let drawnVersion = -1, waitShown = false;
+let drawnVersion = -1, waitShown = false, progressShown = '';
 function renderLoop() {
   if (!running) return;
   machine.requestFrame?.();
   if (machine.version !== drawnVersion) { drawnVersion = machine.version; render(); if ($('speed').value === 'max') showMaxSpeed(); }
   const now = performance.now();
   if (now - lastDbg > 250) { updateDebug(); lastDbg = now; }
-  if (machine.cpu.waiting !== waitShown) {
-    waitShown = machine.cpu.waiting;
-    status(waitShown ? 'Waiting for a key… (click the screen first)' : 'Running…');
+  if (machine.cpu.waiting !== waitShown || progressLine() + readingLine() !== progressShown) {
+    waitShown = machine.cpu.waiting; progressShown = progressLine() + readingLine();
+    status(waitShown ? `Waiting for a key…${matchMedia('(pointer: coarse)').matches ? '' : ' (click the screen first)'}${progressShown}` : runningText());
   }
   rafId = raf(renderLoop);
 }
-function startRenderLoop() { cancelRaf(); waitShown = false; rafId = raf(renderLoop); }
+function startRenderLoop() { cancelRaf(); waitShown = false; progressShown = ''; rafId = raf(renderLoop); }
 machine.onStop = (res) => { if (running) handleStop(res); };
 
 function handleStop(res) {
@@ -1275,13 +1990,14 @@ function handleStop(res) {
   render(); updateDebug(true, true);
   const cpu = machine.cpu;
   switch (res) {
-    case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}`); break;
+    case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}${batchLine()}`); break;
     case 'until': status('Stepped over'); break;
-    case 'exit': status(machine.stopReason || 'Program ended', 'ok'); break;
-    case 'halt': status('CPU halted (HLT)', 'ok'); break;
-    case 'error': status(cpu.error || 'CPU error', 'err'); break;
+    case 'exit': status(withHint(machine.stopReason || 'Program ended'), 'ok'); break;
+    case 'halt': status(withHint('CPU halted (HLT)'), 'ok'); break;
+    case 'error': status(withHint(cpu.error || 'CPU error'), 'err'); break;
     default: status(res);
   }
+  if (res === 'exit' || res === 'halt' || res === 'error') finishCollecting();
 }
 
 async function go() {
@@ -1289,7 +2005,7 @@ async function go() {
   if (!loaded && !(await start())) return;
   if (machine.exited || machine.cpu.error) { if (!(await start())) return; }
   setRunning(true);
-  status('Running…');
+  status(runningText());
   canvas.focus({ preventScroll: true });
   machine.go();
   startRenderLoop();
@@ -1299,6 +2015,7 @@ async function runFresh() {
   if (pendingResume && (await resumeState())) return;
   await stopRun();
   loaded = false;
+  if (diskRun) { diskRun = null; explorer.render(); } // Run is the main file, Restart the program that ran
   if (!(await start())) return;
   showTab('run');
   await go();
@@ -1307,7 +2024,7 @@ $('btn-run').addEventListener('click', runFresh);
 $('btn-reset').addEventListener('click', async () => {
   pendingResume = null;
   await stopRun(); loaded = false;
-  if (await start()) { render(); updateDebug(true, true); status('Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); }
+  if (await start()) { render(); updateDebug(true, true); status(result.batch ? `Reset — ready to run ${baseOf(result.main)}` : 'Reset — ready at ' + hex4(machine.cpu.s[CS]) + ':' + hex4(machine.cpu.ip)); }
 });
 $('btn-pause').addEventListener('click', async () => {
   if (running) { await stopRun(); render(); status('Paused'); updateDebug(true, true); } else runOrContinue();
@@ -1333,6 +2050,8 @@ function applySound(on) {
   if (sws) iconLabel(sws, on ? 'sound' : 'mute', 'Sound');
   $('run-sound').setAttribute('aria-pressed', on ? 'true' : 'false');
   iconLabel($('run-sound'), on ? 'sound' : 'mute', 'Sound');
+  $('large-sound').setAttribute('aria-pressed', on ? 'true' : 'false');
+  iconLabel($('large-sound'), on ? 'sound' : 'mute', 'Sound');
 }
 applySound(store.get('sound', 'on') !== 'off');
 // MIDI: the device lists are filled (and access requested) only when the user opens a list, or a device was chosen before
@@ -1408,7 +2127,7 @@ function finishStep(res) {
   render();
   updateDebug(true, true);
   if (res === 'ok') status(`Step · ${hex4(machine.cpu.s[CS])}:${hex4(machine.cpu.ip)}`);
-  else if (res === 'wait') status('Waiting for a key (press one, then step again)');
+  else if (res === 'wait') status(machine.reading ? `Still reading ${machine.reading} (step again)` : 'Waiting for a key (press one, then step again)');
   else handleStop(res);
 }
 $('btn-step').addEventListener('click', stepInto);
@@ -1417,8 +2136,15 @@ $('btn-over').addEventListener('click', stepOver);
 /* ------------------------------------------------------------------ saved states */
 
 /** Is the program as it is now (assembled, or the executable) the one a saved state ran? */
-function sameProgram(rec) {
-  const r = doAssemble(false), p = rec.program;
+async function sameProgram(rec) {
+  const p = rec.program, before = diskRun;
+  diskRun = p.disk ?? null;
+  if (!p.disk || ((await disksFor(rec)) && (await readDiskProgram(p.disk.id, p.disk.path)))) { if (same(doAssemble(false), p)) return true; }
+  diskRun = before;
+  doAssemble(false);
+  return false;
+}
+function same(r, p) {
   return !!r.ok && r.main === p.main && r.org === p.org && (r.format || null) === (p.format || null) && r.bytes.length === p.bytes.length && r.bytes.every((b, i) => b === p.bytes[i]);
 }
 /** Saves the machine into `slot` of the project (it keeps running if it ran). Returns true if it saved. */
@@ -1426,8 +2152,8 @@ let saving = null; // the save in progress (one at a time)
 async function saveState(slot) {
   if (!project || !loaded || machine.exited || machine.cpu.error) return false;
   await saving;
-  const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes,
-    autoexec: autoexecProgs.map(({ file, base }) => ({ file, base })) };
+  const proj = project.id, program = { main: loadedMain, org: loadedOrg, format: loadedFormat, bytes: loadedBytes, disk: diskRun,
+    autoexec: autoexecProgs.map(({ file, base }) => ({ file, base })), batch: [...batchSources.keys()] };
   const job = (async () => {
     // the worker copies the machine between two time slices (a running program goes on); compressed here
     const state = await machine.saveState();
@@ -1442,10 +2168,12 @@ async function saveState(slot) {
 /** Puts a saved state into the machine, paused. */
 async function loadState(rec) {
   await stopRun();
+  finishCollecting();
   try { await machine.loadState({ ...rec.state, mem: await gunzip(rec.state.mem) }); } catch (e) { status(e.message, 'err'); return false; }
   loaded = true;
   loadedBytes = rec.program.bytes; loadedOrg = rec.program.org; loadedMain = rec.program.main; loadedFormat = rec.program.format || null;
   autoexecProgs = (rec.program.autoexec || []).flatMap(({ file, base }) => { const r = project.files.has(file) && assembleFile(file); return r?.ok ? [{ file, r, base }] : []; });
+  batchSources = new Map((rec.program.batch || []).flatMap((file) => { const r = project.files.has(file) && assembleFile(file); return r?.ok ? [[file, r]] : []; }));
   knownStarts.clear();
   knownStarts.add(linOf(machine.cpu.s[CS], machine.cpu.ip));
   applySpeed(); applyBreakpoints();
@@ -1454,13 +2182,27 @@ async function loadState(rec) {
   return true;
 }
 const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+/** The disks a saved state needs (open files, its own changes): there, at the same letter, and allowed? Asks for the permission. */
+async function disksFor(rec) {
+  await disksReady;
+  const own = rec.program.disk?.id, need = Object.entries(rec.state.disks ?? {});
+  if (own && !need.some(([, id]) => id === own)) need.push([null, own]);
+  for (const [letter, id] of need) {
+    const disk = project?.meta.disks?.find((d) => d.id === id);
+    if (!disk || (letter && diskLetters.get(disk) !== letter)) return false;
+    if (!lockedDisks.includes(disk)) continue;
+    if (!(await askFor(disk))) return false;
+    await syncDisks();
+  }
+  return true;
+}
 /** Run after opening a project: continue where it was left, if the program is still the same. Returns true if it did. */
 async function resumeState() {
   const proj = project.id;
   pendingResume = null;
   const rec = await getState(proj, 'resume').catch(() => null);
   if (!rec || project?.id !== proj) return false;
-  if (!sameProgram(rec)) { deleteState(proj, 'resume').catch(() => {}); return false; }
+  if (!(await sameProgram(rec)) || !(await disksFor(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
   showTab('run');
   if (!(await loadState(rec))) { deleteState(proj, 'resume').catch(() => {}); return false; }
   await go();
@@ -1521,7 +2263,8 @@ $('states-list').addEventListener('click', async (e) => {
   } else if (b.dataset.act === 'load') {
     const rec = await getState(proj, slot);
     if (!rec) { await renderStates(); return; }
-    if (!sameProgram(rec)) { note('The program changed since this state was saved, so it can’t continue it. Undo the changes, or start the program and save a new state.'); return; }
+    if (!(await disksFor(rec))) { note(`The program used ${Object.keys(rec.state.disks ?? {}).map((l) => `${l}:`).join(', ') || 'a disk'}, which isn’t there now or not allowed. Add or allow the disk in the settings, with the same letter.`); return; }
+    if (!(await sameProgram(rec))) { note('The program changed since this state was saved, so it can’t continue it. Undo the changes, or start the program and save a new state.'); return; }
     if (slot === 'resume') pendingResume = null;
     if (await loadState(rec)) {
       $('states').close();
@@ -1604,6 +2347,7 @@ function guestKey(e, down) {
   if (!(running || (loaded && !machine.exited))) return;
   if (document.querySelector('.panel.active')?.dataset.panel !== 'run' && !wide()) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (down) hardwareKey(e);
   machine.key(e.code, e.key, down);
   if (CAPTURE.has(e.code) || e.key.length === 1) e.preventDefault();
 }
@@ -1628,14 +2372,22 @@ function onKeyDown(e) {
   if (e.key === 'F2' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); resetProgram(); return; }
   const action = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && DEBUG_KEYS.get(e.key);
   if (action) { e.preventDefault(); action(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyF') editor.foldAll(false); // (the browser's search finds only what is in the text field)
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runFresh(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === 'KeyB') { e.preventDefault(); build(); return; }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); saveNow(); return; }
   guestKey(e, true);
 }
 const onKeyUp = (e) => guestKey(e, false);
 document.addEventListener('keydown', onKeyDown);
 document.addEventListener('keyup', onKeyUp);
-canvas.addEventListener('pointerdown', () => { canvas.focus(); if (running) setCapture(true); });
+let captureClick = false; // this mouse click only captures: its button doesn't reach the program (it would skip an intro)
+canvas.addEventListener('pointerdown', (e) => {
+  if (typing()) return; // (the keyboard stays open, and what is typed goes to the program already)
+  canvas.focus();
+  captureClick = running && !captured && e.pointerType === 'mouse';
+  if (running) setCapture(true);
+});
 
 /*
  * Input capture: while it's on, every key goes to the program (Ctrl, Alt, Esc, Tab, F1-F12 too); Ctrl+Alt releases it,
@@ -1643,7 +2395,7 @@ canvas.addEventListener('pointerdown', () => { canvas.focus(); if (running) setC
  * Esc and the browser's shortcuts through as well; holding Esc leaves full screen.
  */
 const screenDoc = () => canvas.ownerDocument;
-const isFullscreen = () => screenDoc().fullscreenElement === SCREENWRAP;
+const isFullscreen = () => { const el = fullscreenEl(screenDoc()); return !!el && (el === SCREENWRAP || el === LARGE); };
 function setCapture(on) {
   on = !!on && running;
   if (captured === on) return;
@@ -1685,6 +2437,7 @@ function capturedKey(e, down) {
   // Ctrl+Alt: release (AltGr reports itself as AltGraph, so it doesn't count)
   if (down && ((e.key === 'Control' && e.altKey) || (e.key === 'Alt' && e.ctrlKey))) { setCapture(false); return; }
   if (down && e.key === 'Escape' && isFullscreen()) updateCaptureHint('esc');
+  if (down) hardwareKey(e);
   machine.key(e.code, e.key, down);
 }
 /** Capture also works in the screen window: its keys, clicks and focus. */
@@ -1810,7 +2563,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'touch') { touchDown(e); return; }
   lockPointer();
   if (!pointerLocked()) mouseAt(e);
-  setMouseButtons(e.buttons & 7);
+  if (!captureClick) setMouseButtons(e.buttons & 7);
 });
 const pointerUp = (e) => {
   if (e.pointerType === 'touch') {
@@ -1826,20 +2579,161 @@ canvas.addEventListener('contextmenu', (e) => { if (running || loaded) e.prevent
 
 
 // on-screen keys for touch devices
+let padKeys = 0; // how many were pressed (without Shift, Ctrl and Alt)
 const PAD_NAMES = { ArrowLeft: 'Left arrow', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowRight: 'Right arrow' };
 const PAD = [['arrowLeft', 'ArrowLeft', 'ArrowLeft'], ['arrowUp', 'ArrowUp', 'ArrowUp'], ['arrowDown', 'ArrowDown', 'ArrowDown'], ['arrowRight', 'ArrowRight', 'ArrowRight'],
   ['Space', 'Space', ' '], ['Enter', 'Enter', 'Enter'], ['Esc', 'Escape', 'Escape'], ['Y', 'KeyY', 'y'], ['N', 'KeyN', 'n'],
   // held like the others while touched: many games read them as buttons (INT 16h AH=02h)
   ['Shift', 'ShiftLeft', ''], ['Ctrl', 'ControlLeft', ''], ['Alt', 'AltLeft', ''], ['R Shift', 'ShiftRight', '']];
-for (const [label, code, key] of PAD) {
-  const b = document.createElement('button');
-  if (PAD_NAMES[code]) iconLabel(b, label, PAD_NAMES[code]); else b.textContent = label;
-  b.type = 'button';
-  const down = (e) => { e.preventDefault(); machine.key(code, key, true); };
-  const up = (e) => { e.preventDefault(); machine.key(code, key, false); };
-  b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
-  $('pad').append(b);
+// the second page (F1…): the same Shift, Ctrl, Alt and Esc, and the keys that a device's keyboard doesn't have
+const PAD_F = [...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`, `F${i + 1}`]),
+  ['Tab', 'Tab', 'Tab'], ['Esc', 'Escape', 'Escape'], ['Shift', 'ShiftLeft', ''], ['Ctrl', 'ControlLeft', ''], ['Alt', 'AltLeft', '']];
+const HOLD_KEYS = { ShiftLeft: 'Shift', ControlLeft: 'Ctrl', AltLeft: 'Alt', ShiftRight: 'R Shift' };
+const held = new Map(); // Shift, Ctrl, Alt from the on-screen keys: code -> 'touch' (a finger is on it) or 'tap' (down until the next key)
+const shiftHeld = () => held.has('ShiftLeft') || held.has('ShiftRight');
+function setHeld(code, how) {
+  if (how) held.set(code, how); else held.delete(code);
+  for (const b of $('pad').querySelectorAll(`[data-code=${code}]`)) b.classList.toggle('held', held.get(code) === 'tap');
+  const waiting = Object.keys(HOLD_KEYS).filter((c) => held.get(c) === 'tap').map((c) => HOLD_KEYS[c]);
+  $('run-held').textContent = waiting.length ? `${waiting.join(' + ')} + next key…` : '';
+  $('run-held').hidden = !waiting.length;
 }
+/** The next key was pressed (or the program stopped): tapped Shift, Ctrl and Alt are released. */
+function releaseHeld() {
+  for (const [code, how] of [...held]) if (how === 'tap') { machine.key(code, '', false); setHeld(code, null); }
+}
+function padButton(label, page) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = page;
+  if (label) b.textContent = label;
+  $('pad').append(b);
+  return b;
+}
+function padPage(f) {
+  const h = $('pad').offsetHeight;
+  $('pad').classList.toggle('fkeys', f);
+  $('pad').style.minHeight = f ? h + 'px' : ''; // (what is below doesn't move)
+}
+for (const [page, keys] of [['p1', PAD], ['p2', PAD_F]]) {
+  for (const [label, code, key] of keys) {
+    const b = padButton(PAD_NAMES[code] ? '' : label, page);
+    if (PAD_NAMES[code]) iconLabel(b, label, PAD_NAMES[code]);
+    b.dataset.code = code;
+    let pressed = false, since = 0, wasTapped = false, others = 0;
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (pressed) return;
+      pressed = true; since = e.timeStamp;
+      if (HOLD_KEYS[code]) {
+        wasTapped = held.get(code) === 'tap'; others = padKeys;
+        if (wasTapped) machine.key(code, '', false); // (pressed anew: a game that takes it as a button sees each tap)
+        setHeld(code, 'touch');
+        machine.key(code, '', true);
+      } else { padKeys++; machine.key(code, shiftHeld() ? key.length === 1 ? key.toUpperCase() : key : key, true); }
+    });
+    const up = (e) => {
+      e.preventDefault();
+      if (!pressed) return;
+      pressed = false;
+      // a short tap on Shift, Ctrl or Alt keeps it down until the next key; a second tap releases it
+      if (HOLD_KEYS[code] && running && e.type === 'pointerup' && !wasTapped && padKeys === others && e.timeStamp - since < TAP_MS) { setHeld(code, 'tap'); return; }
+      machine.key(code, key, false);
+      if (HOLD_KEYS[code]) setHeld(code, null); else releaseHeld();
+    };
+    for (const t of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(t, up);
+  }
+  padButton(page === 'p1' ? 'F1…' : 'Back', page).addEventListener('click', () => padPage(page === 'p1'));
+}
+
+/*
+ * Phones: the device's keyboard (#162). It opens for a text field only, so the button focuses a hidden one, and what is typed
+ * there goes to the program. While it's open, the run screen takes the height that it leaves (visualViewport), and the
+ * on-screen keys hide.
+ */
+const typingField = $('typing');
+const typist = new Typist({ send: (code, key, down) => machine.key(code, key, down), shiftHeld, onKey: releaseHeld });
+let typed = '', tallest = 0; // the field's text so far; the page's height without the keyboard
+const typing = () => document.body.classList.contains('typing');
+function resetField() { typingField.value = typed = FILLER; typingField.setSelectionRange(typed.length, typed.length); }
+function setTyping(on) {
+  if (on === typing()) return;
+  document.body.classList.toggle('typing', on);
+  $('run-keys').setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (on) { setCapture(false); resetField(); tallest = 0; $('panel-run').scrollTop = 0; } else typist.clear();
+  placeTyping();
+}
+const stopTyping = () => { typingField.blur(); setTyping(false); };
+/** Fits the run screen into the height above the keyboard: without the Step bar when it's low, without both bars sideways. */
+function placeTyping() {
+  const vv = visualViewport, panel = $('panel-run'), cls = document.body.classList;
+  if (!typing()) { cls.remove('typing-low', 'typing-side'); for (const p of ['top', 'height']) panel.style.removeProperty(p); return; }
+  // Android's back button closes the keyboard, but the field keeps the focus
+  const w = vv.width * vv.scale, h = vv.height * vv.scale;
+  if (tallest && placeTyping.width === w && placeTyping.low && h > tallest - 80) { stopTyping(); return; }
+  if (placeTyping.width !== w) { tallest = 0; placeTyping.low = false; }
+  placeTyping.width = w;
+  tallest = Math.max(tallest, h);
+  if (h < tallest - 120) placeTyping.low = true;
+  panel.style.top = vv.offsetTop + 'px'; panel.style.height = vv.height + 'px';
+  cls.toggle('typing-side', w > h * 1.5);
+  cls.remove('typing-low');
+  cls.toggle('typing-low', !cls.contains('typing-side') && SCREENWRAP.clientHeight < Math.min(SCREENWRAP.clientWidth, 720) * 0.75 - 1);
+}
+visualViewport.addEventListener('resize', placeTyping);
+visualViewport.addEventListener('scroll', placeTyping);
+$('run-keys').addEventListener('click', () => { if (typing()) stopTyping(); else if (running) { placeTyping.width = 0; typingField.focus({ preventScroll: true }); } else status('Press Continue first, then type'); });
+typingField.addEventListener('focus', () => setTyping(true));
+typingField.addEventListener('blur', () => setTyping(false));
+// (taps on the picture and the buttons keep the keyboard open)
+$('panel-run').addEventListener('mousedown', (e) => { if (typing() && !e.target.closest('select, #typing')) e.preventDefault(); });
+typingField.addEventListener('input', (e) => {
+  const now = typingField.value;
+  typist.type(typedText(typed, now));
+  typed = now;
+  if (!e.isComposing) resetField(); // (changing the text would end a composition: Android's keyboards compose each word)
+});
+typingField.addEventListener('compositionend', resetField);
+// keys without a character
+const FIELD_KEYS = new Set(['ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight', 'Escape', 'Tab', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete']);
+typingField.addEventListener('keydown', (e) => {
+  if (!FIELD_KEYS.has(e.key) || e.isComposing) return;
+  e.preventDefault(); e.stopPropagation();
+  typist.press(e.code || e.key, e.key);
+});
+
+/*
+ * Phones and tablets: while the device's keyboard is open for the editor, the page is as high as the space above it (#169), so
+ * the cursor's line stays in view. The browsers cover the page with the keyboard and only shrink the visual viewport.
+ */
+function placeEditing() {
+  const vv = visualViewport, body = document.body, h = vv.height;
+  const on = document.activeElement === editor.ta && touchDevice() && document.documentElement.clientHeight - h * vv.scale > 120;
+  body.classList.toggle('editing', on);
+  body.classList.toggle('editing-low', on && h < 300); // (a phone sideways)
+  body.style.height = on ? h + 'px' : '';
+  body.style.top = on ? vv.offsetTop + 'px' : '';
+  if (on && placeEditing.height !== h) editor.follow();
+  placeEditing.height = on ? h : 0;
+}
+visualViewport.addEventListener('resize', placeEditing);
+visualViewport.addEventListener('scroll', placeEditing);
+editor.ta.addEventListener('focus', placeEditing);
+editor.ta.addEventListener('blur', placeEditing);
+
+// The on-screen keys, shown or hidden on this device. No browser says whether a keyboard is connected, but the device's own
+// one only opens for text fields: a key for the emulated screen comes from a real keyboard, and the on-screen keys hide.
+// The button brings them back (a detached keyboard can't be noticed, and some tablet keyboards have no Esc).
+function showPad(on) {
+  document.body.classList.toggle('nopad', !on);
+  $('btn-keys').setAttribute('aria-pressed', on ? 'true' : 'false');
+  store.set('screenkeys', on ? '1' : '0');
+}
+/** A key press for the program (not the volume keys and the like). */
+function hardwareKey(e) {
+  if (touchDevice() && !document.body.classList.contains('nopad') && (CAPTURE.has(e.code) || e.key.length === 1)) showPad(false);
+}
+showPad(store.get('screenkeys', '1') !== '0');
+$('btn-keys').addEventListener('click', () => { showPad(document.body.classList.contains('nopad')); canvas.focus({ preventScroll: true }); });
 
 // game controllers (Gamepad API): polled once per frame while one is connected; the mapping is the project's
 const gamepad = new GamepadInput((code, key, down) => machine.key(code, key, down));
@@ -1870,17 +2764,18 @@ function updateDebug(force = false, reveal = false) {
   const stmt = stmtAt(cpu.s[CS], cpu.ip);
   const file = stmt ? fileOf(stmt) : null, line = stmt ? stmt.line : 0;
   // stopped in another file (an include): show that one
-  if (file && file !== activePath && reveal && project?.files.has(file)) openFile(file);
+  const onScreen = $('codemain').dataset.pane === 'screen'; // (the Screen tab stays: it shows the source below the picture)
+  if (file && file !== activePath && reveal && project?.files.has(file)) { openFile(file); if (onScreen) showScreenPane(); }
   editor.setCurrent(file === activePath ? line : 0, reveal);
   // a program without source (.COM/.EXE/.IMG): the disassembly opens by itself (desktop: a tab of its own). A source
   // program paused elsewhere (the BIOS waiting for a key, …) keeps the editor: View → Disassembly shows it.
   const noSource = !stmt && loaded && !running && !machine.exited;
   if (reveal) showCpu = false; // a new stop: back to the program's code
-  if (reveal && noSource && result?.binary) showDisasmPane(result.main);
+  if (reveal && noSource && !onScreen && (result?.binary || (result?.batch && machine.batch?.program))) showDisasmPane();
   else if (reveal && wide() && stmt && $('codemain').dataset.pane === 'disasm' && disasmKey === RUN_TAB) showEditorPane();
   if (!running) renderDisasm();
 
-  const visible = wide() ? !$('side').hidden && $('side').dataset.view === 'debug' : document.querySelector('.panel.active')?.dataset.panel === 'run';
+  const visible = wide() ? onScreen || (!$('side').hidden && $('side').dataset.view === 'debug') : document.querySelector('.panel.active')?.dataset.panel === 'run';
   if (!force && !visible) return;
   const cur = [...cpu.r, ...cpu.s, cpu.ip, cpu.fl];
   const parts = [];
@@ -2189,21 +3084,34 @@ function renderPairBar() {
   if (exe !== pairExe) { pairExe = exe; pairShowDiffs = false; pairConfirm = null; }
   if (!exe) { bar.hidden = true; bar.textContent = ''; return; }
   if (unpacking === exe) { bar.className = 'pairbar'; bar.innerHTML = `<span class="msg">Unpacking <b>${esc(baseOf(exe))}</b>…</span>`; bar.hidden = false; return; }
+  if (collecting?.exe === exe) {
+    const n = count(collecting.found, 'program');
+    bar.className = 'pairbar';
+    bar.innerHTML = collecting.ended ? `<span class="msg">Unpacking what <b>${esc(baseOf(exe))}</b> started: ${count(collecting.saved, 'program')} of ${collecting.found.toLocaleString('en')} saved…</span>`
+      : `<span class="msg">Collecting from <b>${esc(baseOf(exe))}</b>: ${n} so far</span><span class="acts"><button type="button" data-pair="collect-stop">Stop</button></span>`;
+    bar.hidden = false;
+    return;
+  }
   if (disassembling === exe) { bar.className = 'pairbar'; bar.innerHTML = `<span class="msg">Disassembling <b>${esc(baseOf(exe))}</b>…</span>`; bar.hidden = false; return; }
   const c = pairCheck(exe), name = baseOf(exe), srcName = c.src && baseOf(c.src);
   const btn = (act, label, primary = false) => `<button type="button" data-pair="${act}"${primary ? ' class="primary"' : ''}>${esc(label)}</button>`;
   let msg = '', acts = '', cls = '', extra = '';
   const packer = pane === 'disasm' ? packerOf(c.data) : null, unpacked = packer && joinPath(parentOf(exe), unpackedName(name));
-  const unpackBtn = (primary) => (packer ? btn('unpack', `Unpack to ${baseOf(unpacked)}`, primary) : '');
+  const behind = pane === 'disasm' ? dataBehind(c.data) : 0, collects = behind >= COLLECT_FROM, from = partOf(exe);
+  const unpackBtn = (primary) => (collects ? btn('collect', 'Collect programs', primary) : packer ? btn('unpack', `Unpack to ${baseOf(unpacked)}`, primary) : '');
   if (packer && pairConfirm === 'unpack') {
     msg = `There is a <b>${esc(baseOf(unpacked))}</b> already. Replace it with <b>${esc(name)}</b> unpacked?`;
     acts = btn('unpack-yes', 'Replace', true) + btn('replace-no', 'Cancel');
+  } else if (collects && c.state === 'none') {
+    msg = `Behind the program in <b>${esc(name)}</b> are ${Math.round(behind / 1024).toLocaleString('en')} KB of data. There can be more programs in it: collecting runs ${esc(name)} and saves each one that starts.`;
+    acts = unpackBtn(true) + btn('create', `Create ${newSourceName(exe)} from it`);
   } else if (packer && c.state === 'none') {
     msg = `<b>${esc(name)}</b> is packed with ${packer}: only its unpacker is readable.`;
     acts = unpackBtn(true) + btn('create', `Create ${newSourceName(exe)} from it`);
   } else if (c.state === 'none') {
     const want = newSourceName(exe);
-    msg = `No source for <b>${esc(name)}</b> next to it.`;
+    msg = from ? (from.main ? `<b>${esc(name)}</b> is the main program of <b>${esc(from.name)}</b>, without the data behind it.` : `<b>${esc(name)}</b> was started by <b>${esc(from.name)}</b>.`) + ' It may not run on its own.'
+      : `No source for <b>${esc(name)}</b> next to it.`;
     acts = btn('create', `Create ${want} from it`, true);
   } else if (c.state === 'match') {
     cls = ' ok';
@@ -2277,6 +3185,97 @@ async function unpackExe(exe) {
   if ($('codemain').dataset.pane === 'disasm' && disasmKey === exe) showDisasmPane(path); // (not when the user went elsewhere meanwhile)
   status(`${baseOf(path)}: ${baseOf(exe)} unpacked, ${out.bytes.length.toLocaleString('en')} bytes${out.extra ? `, the last ${out.extra.toLocaleString('en')} are data kept from the packed file` : ''}${out.still ? `. It’s still packed with ${out.still}: that part couldn’t be unpacked` : ''}`, out.still ? 'err' : 'ok');
 }
+
+// Collecting the programs inside an .exe (js/collect.js): it runs as always, and each program it starts comes from the
+// worker as a file. They're unpacked in another worker, one after the other, and go into a folder next to the .exe.
+const COLLECT_FROM = 64 * 1024; // bytes of data behind a program that can hold more programs
+let collecting = null; // { exe, project, folder, found, saved, added, packed: [names], ended, queue, worker }
+/** The .exe that an opened program was collected from: { name, main } or null. */
+function partOf(path) {
+  const m = /^(?:(main)|part\d+)\.(?:exe|com)$/i.exec(baseOf(path)), folder = parentOf(path);
+  if (!m || !folder) return null;
+  const from = [...project.files.keys()].find((f) => parentOf(f) === parentOf(folder) && /\.exe$/i.test(f) && partsFolder(baseOf(f)) === baseOf(folder));
+  return from ? { name: baseOf(from), main: !!m[1] } : null;
+}
+async function startCollecting(exe) {
+  finishCollecting();
+  if (collecting) { status(`Still unpacking what ${baseOf(collecting.exe)} started`); return; }
+  const p = project, folder = joinPath(parentOf(exe), partsFolder(baseOf(exe)));
+  if (p.files.has(folder)) { status(`${folder} is a file: the programs need a folder of that name`, 'err'); return; }
+  machine.enableAudio(); // (now: browsers want it in the click)
+  pendingResume = null;
+  await stopRun();
+  loaded = false;
+  if (p.mainFile() !== exe) { p.setConfig({ main: exe }); explorer.render(); renderTabs(); }
+  const c = collecting = { exe, project: p, folder, found: 0, saved: 0, added: 0, packed: [], ended: false, queue: Promise.resolve(), worker: null };
+  if (!(await start({ collect: true }))) { if (collecting === c) collecting = null; renderPairBar(); return; }
+  if (collecting !== c) return;
+  const data = p.read(exe);
+  saveCollected(c, { bytes: data.slice(0, data.length - dataBehind(data)), exe: true }, true);
+  showTab('run');
+  await go();
+}
+machine.onProgram = (program) => { if (collecting && !collecting.ended) saveCollected(collecting, program); };
+/** Unpacks a collected program and saves it: as MAIN.EXE, or as the next PART01.EXE, PART02.EXE, … unless it's there already. */
+function saveCollected(c, { bytes, exe }, main = false) {
+  c.found++;
+  renderPairBar();
+  c.queue = c.queue.then(async () => {
+    const p = c.project;
+    let still = packerOf(bytes);
+    if (still) try { ({ bytes, still } = await unpackInWorker(c, bytes)); } catch { /* (saved as it is) */ }
+    if (project !== p) return;
+    const lower = /[a-z]/.test(baseOf(c.folder)), named = (stem) => joinPath(c.folder, lower ? `${stem}.${exe ? 'exe' : 'com'}` : `${stem}.${exe ? 'EXE' : 'COM'}`.toUpperCase());
+    const same = (f) => { const d = p.read(f); return d.length === bytes.length && d.every((v, i) => v === bytes[i]); };
+    let path = [...p.files.keys()].find((f) => parentOf(f) === c.folder && same(f));
+    if (!path) {
+      const taken = new Set([...p.files.keys()].filter((f) => parentOf(f) === c.folder).map((f) => baseOf(f).replace(/\.[^.]*$/, '').toLowerCase()));
+      let stem = 'main';
+      if (!main || taken.has(stem)) for (let n = 1; taken.has(stem = `part${String(n).padStart(2, '0')}`);) n++;
+      path = named(stem);
+      p.write(path, bytes, 'ui');
+      c.added++;
+    }
+    c.saved++;
+    if (still) c.packed.push(baseOf(path));
+    renderPairBar();
+  }).catch((e) => status(`Couldn’t save a program: ${e.message}`, 'err'));
+}
+/** unpack() in the collecting's worker: { bytes, still }. */
+async function unpackInWorker(c, bytes) {
+  if (!c.worker) {
+    c.worker = new Worker(new URL('./unpack-worker.js', import.meta.url), { type: 'module' });
+    await new Promise((resolve, reject) => { c.worker.onmessage = resolve; c.worker.onerror = () => reject(new Error('the unpacker could not be loaded')); });
+  }
+  return new Promise((resolve, reject) => {
+    c.worker.onmessage = ({ data }) => (data.out ? resolve(data.out) : reject(new Error(data.error)));
+    c.worker.onerror = (e) => reject(new Error(e.message));
+    c.worker.postMessage({ bytes });
+  });
+}
+/** The Stop button: the program stops too. */
+async function stopCollecting() {
+  await stopRun();
+  render(); updateDebug(true, true);
+  finishCollecting();
+}
+/** No more programs are collected; the ones found are still unpacked and saved, then the status line sums up. */
+function finishCollecting() {
+  const c = collecting;
+  if (!c || c.ended) return;
+  c.ended = true;
+  machine.collectStop();
+  renderPairBar();
+  c.queue.then(() => {
+    c.worker?.terminate();
+    if (collecting === c) collecting = null;
+    if (project !== c.project) return;
+    explorer.render();
+    renderPairBar();
+    const others = c.found - 1, packed = c.packed.length ? `. Still packed, unpacking failed: ${c.packed.join(', ')}` : '';
+    status(`${baseOf(c.folder)}: ${others ? `the main program and ${count(others, 'program')} that ${baseOf(c.exe)} started` : `only the main program, ${baseOf(c.exe)} started no others`}${c.added < c.saved ? ` (${c.added.toLocaleString('en')} new)` : ''}${packed}`, c.packed.length ? 'err' : 'ok');
+  });
+}
 async function writeDisassembly(exe, path) {
   if (disassembling) { status(`Still disassembling ${baseOf(disassembling)}`); return; }
   const c = pairCheck(exe), p = project;
@@ -2314,11 +3313,13 @@ $('pairbar').addEventListener('click', (e) => {
     case 'create': writeDisassembly(exe, joinPath(parentOf(exe), newSourceName(exe))); return;
     case 'unpack': if (!project.files.has(joinPath(parentOf(exe), unpackedName(baseOf(exe))))) { unpackExe(exe); return; } pairConfirm = 'unpack'; break;
     case 'unpack-yes': pairConfirm = null; unpackExe(exe); return;
+    case 'collect': startCollecting(exe); return;
+    case 'collect-stop': stopCollecting(); return;
     case 'open': openFile(c.src); return;
     case 'openexe': showDisasmPane(exe); return;
     case 'build':
       if (!c.r?.ok) return;
-      project.write(exe, c.r.bytes, 'ui');
+      writeBuilt(exe, c.r.bytes);
       status(`${baseOf(exe)} built from ${baseOf(c.src)}`, 'ok');
       break;
     case 'runexe': project.setConfig({ main: exe }); explorer.render(); renderTabs(); runFresh(); return;
@@ -2334,7 +3335,7 @@ $('pairbar').addEventListener('click', (e) => {
 /** An executable that isn't running: its bytes as they'll be in memory, decoded from the entry point. */
 const staticCache = { path: null, data: null, view: null };
 function staticView(path) {
-  const data = project?.read(path);
+  const data = programBytes(path);
   if (!data?.length) return null;
   if (staticCache.path === path && staticCache.data === data) return staticCache.view;
   const mem = new Uint8Array(0x100000);
@@ -2358,7 +3359,7 @@ function staticView(path) {
     mem.set(data.subarray(0, 0xff00), 0x10100);
     view = { mem, cs: 0x1000, ip: 0x100, kind: '.COM', from: '1000:0100' };
   }
-  view.size = data.length;
+  view.size = diskFiles.get(path)?.size ?? data.length;
   Object.assign(staticCache, { path, data, view });
   return view;
 }
@@ -2442,39 +3443,142 @@ let memAddrEdited = false;
 let memWinAsked = null; // the linear address asked from the worker (-1: asked to stop), until the answer is here
 $('memaddr').addEventListener('input', () => { memAddrEdited = $('memaddr').value.trim() !== ''; updateDebug(true); });
 
+/* ------------------------------------------------------------------ sections of the open file */
+
+let sectionList = [], sectionsDrawn = '', sectionsTimer = 0, cursorTimer = 0, sectionShown = -1;
+const HAS_SECTIONS = /\.(asm|inc|s|nasm|fasm|mac)$/i;
+const sectionsVisible = () => (wide() ? !$('side').hidden && $('side').dataset.view === 'sections' : $('sections').classList.contains('open'));
+/** Finds the sections again a moment after a change: for folding, and for the list if it's in view. */
+function sectionsSoon(ms = 300) { clearTimeout(sectionsTimer); sectionsTimer = setTimeout(renderSections, ms); }
+function renderSections() {
+  clearTimeout(sectionsTimer);
+  sectionList = activePath && HAS_SECTIONS.test(activePath) ? sections(editor.value) : [];
+  editor.setSections(sectionList);
+  if (!sectionsVisible()) return;
+  const now = JSON.stringify([activePath, sectionList]);
+  if (now !== sectionsDrawn) {
+    sectionsDrawn = now; sectionShown = -1;
+    const ul = $('seclist');
+    ul.textContent = '';
+    for (const [i, s] of sectionList.entries()) {
+      const li = document.createElement('li'), b = document.createElement('button');
+      li.className = s.kind + (s.level ? ' in' : '');
+      b.type = 'button'; b.dataset.i = i; b.title = s.about;
+      const part = (tag, t) => { const el = document.createElement(tag); el.textContent = t; b.append(el); };
+      part('b', s.name); part('i', s.line);
+      if (s.about) part('small', s.about);
+      li.append(b); ul.append(li);
+    }
+    if (!sectionList.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = activePath ? 'No routines or long data blocks in this file.' : 'No file is open.'; ul.append(li); }
+  }
+  markSection();
+}
+/** Marks the section that the cursor is in. */
+function markSection() {
+  const at = sectionAt(sectionList, editor.cursorLine()), rows = $('seclist').children;
+  if (at === sectionShown) return;
+  rows[sectionShown]?.firstChild.removeAttribute?.('aria-current');
+  sectionShown = at;
+  if (at >= 0) { rows[at].firstChild.setAttribute('aria-current', 'true'); rows[at].scrollIntoView({ block: 'nearest' }); }
+}
+document.addEventListener('selectionchange', () => {
+  if (!sectionsVisible()) return;
+  clearTimeout(cursorTimer); cursorTimer = setTimeout(markSection, 100);
+});
+function openSections(on) {
+  $('sections').classList.toggle('open', on);
+  $('btn-sections').setAttribute('aria-expanded', on ? 'true' : 'false');
+  if (on) renderSections();
+}
+$('btn-sections').addEventListener('click', () => openSections(!sectionsVisible()));
+document.addEventListener('pointerdown', (e) => { if (!wide() && !e.target.closest('#sections, #btn-sections')) openSections(false); });
+for (const [id, on] of [['btn-foldall', true], ['btn-unfoldall', false]]) $(id).addEventListener('click', () => { editor.foldAll(on); openSections(false); });
+$('sections').addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wide()) { openSections(false); $('btn-sections').focus(); } });
+$('seclist').addEventListener('click', (e) => {
+  const s = sectionList[e.target.closest('button')?.dataset.i];
+  if (!s) return;
+  if ($('codemain').dataset.pane !== 'editor') openFile(activePath);
+  editor.jump(s.line, { focus: wide(), above: Math.min(s.line - s.start, 6) });
+  openSections(false);
+  if (wide()) markSection();
+});
+
 /* ------------------------------------------------------------------ snippets */
 
 let userSnippets = loadUserSnippets();
 
+const snippetById = (id) => { const u = userSnippets.find((s) => s.id === id); return u ? { ...u, user: true } : BUILTIN_SNIPPETS.find((s) => s.id === id); };
+const snippetAbout = (s) => (s.user ? s.description || '' : SNIPPET_DOCS[s.id].text);
+/** The list: a click opens the snippet's page. */
 function renderSnippets() {
   const q = $('snipsearch').value.trim().toLowerCase();
   const ul = $('sniplist');
   ul.textContent = '';
-  const all = [...userSnippets.map((s) => ({ ...s, user: true })), ...BUILTIN_SNIPPETS];
-  for (const s of all) {
-    const code = snippetCode(s);
-    if (q && !(s.name + ' ' + (s.tags || '')).toLowerCase().includes(q) && !code.toLowerCase().includes(q)) continue;
-    const li = document.createElement('li');
-    const nm = document.createElement('div');
-    nm.className = 'nm';
-    nm.innerHTML = '<span></span><small></small>';
-    nm.firstChild.textContent = s.name;
-    nm.lastChild.textContent = (s.user ? 'yours · ' : '') + code.split('\n').find((l) => l.trim())?.trim().slice(0, 60);
-    li.append(nm);
-    li.addEventListener('click', () => { editor.insertSnippet(snippetText(code, editor.value)); showTab('code'); status(`Inserted “${s.name}”`); });
-    if (s.user) {
-      const d = document.createElement('button');
-      d.className = 'del'; iconLabel(d, 'close', `Delete snippet “${s.name}”`, false, 14); d.title = 'Delete snippet';
-      d.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (confirm(`Delete snippet “${s.name}”?`)) { userSnippets = userSnippets.filter((u) => u.id !== s.id); saveUserSnippets(userSnippets); renderSnippets(); }
-      });
-      li.append(d);
-    }
+  for (const s of [...userSnippets.map((u) => ({ ...u, user: true })), ...BUILTIN_SNIPPETS]) {
+    const code = snippetCode(s), about = snippetAbout(s);
+    if (q && ![s.name, s.tags || '', about, code].some((t) => t.toLowerCase().includes(q))) continue;
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.type = 'button';
+    b.className = s.id === snipOpen ? 'open' : '';
+    b.innerHTML = '<span></span><small></small>';
+    b.firstChild.textContent = s.name;
+    b.lastChild.textContent = (s.user ? 'yours · ' : '') + (about ? firstSentence(about) : code.split('\n').find((l) => l.trim())?.trim().slice(0, 60) ?? '');
+    b.addEventListener('click', () => { showSnippet(s.id); renderSnippets(); });
+    li.append(b);
     ul.append(li);
   }
-  if (!ul.children.length) ul.innerHTML = '<li>No snippets found.</li>';
+  if (!ul.children.length) ul.innerHTML = '<li class="none">No snippets found.</li>';
 }
+/** The page of the open snippet: what it does, its code and Copy. It never changes the open file. */
+function renderSnippetPage() {
+  const page = $('snippage'), s = snipOpen && snippetById(snipOpen);
+  $('panel-snippets').classList.toggle('reading', !!s && !wide());
+  page.textContent = '';
+  if (!s) return;
+  const code = snippetCode(s), d = s.user ? null : SNIPPET_DOCS[s.id];
+  const fact = (name, text) => (text ? `<dt>${name}</dt><dd>${esc(text)}</dd>` : '');
+  const lang = s.user && s.syntax === 'fasm' ? 'fasm' : s.user && !s.syntax ? '' : syntax; // (as snippetCode() shows it)
+  page.innerHTML = `<div class="snip-top"><button type="button" class="icon" data-snip="back" title="Back to the list">${icon('arrowLeft', 20)}<span class="visually-hidden">Back to the list</span></button><h2>${esc(s.name)}</h2></div>`
+    + (s.tags ? `<p class="tags">${s.tags.split(/\s+/).filter(Boolean).map((t) => `<button type="button" data-snip="tag" data-tag="${esc(t).replace(/"/g, '&quot;')}">${esc(t)}</button>`).join('')}</p>` : '')
+    + (d ? `<p>${esc(d.text)}</p><dl>${fact('Expects', d.expects)}${fact('Gives', d.gives)}${fact('Changes', d.changes)}</dl>`
+      : '<label class="snip-desc">What it does<textarea rows="3" placeholder="A description, for you"></textarea></label>')
+    + `<div class="snip-code"><div class="snip-bar"><span>${lang.toUpperCase()}</span><button type="button" data-snip="copy">Copy</button></div><pre tabindex="0" aria-label="Code"><code>${code.replace(/\n+$/, '').split('\n').map(highlightLine).join('\n')}</code></pre></div>`
+    + (d?.see.length ? `<p class="see">See also: ${d.see.map((id) => `<button type="button" class="link" data-snip="see" data-id="${id}">${esc(snippetById(id).name)}</button>`).join(', ')}</p>` : '')
+    + (s.user ? '<p><button type="button" data-snip="delete">Delete this snippet</button></p>' : '');
+  const ta = page.querySelector('.snip-desc textarea');
+  if (ta) {
+    ta.value = s.description || '';
+    ta.addEventListener('input', () => { const u = userSnippets.find((x) => x.id === s.id); if (u) { u.description = ta.value; saveUserSnippets(userSnippets); renderSnippets(); } });
+  }
+}
+$('snippage').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-snip]'), s = snipOpen && snippetById(snipOpen);
+  if (!b || !s) return;
+  switch (b.dataset.snip) {
+    case 'back': closeSnippet(); renderSnippets(); break;
+    case 'see': showSnippet(b.dataset.id); renderSnippets(); break;
+    case 'tag':
+      $('snipsearch').value = b.dataset.tag;
+      if (wide()) setView('snippets'); else closeSnippet();
+      renderSnippets();
+      break;
+    case 'copy':
+      try { await navigator.clipboard.writeText(snippetCode(s)); } catch {
+        getSelection().selectAllChildren($('snippage').querySelector('code')); // (not allowed: the old way, from a selection)
+        if (!document.execCommand?.('copy')) { status('Couldn’t copy: the code is selected, copy it with Ctrl+C', 'err'); return; }
+      }
+      status(`Copied “${s.name}”`, 'ok');
+      b.textContent = 'Copied';
+      setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+      break;
+    case 'delete':
+      if (!confirm(`Delete snippet “${s.name}”?`)) return;
+      userSnippets = userSnippets.filter((u) => u.id !== s.id);
+      saveUserSnippets(userSnippets);
+      closeSnippet(); renderSnippets();
+      break;
+  }
+});
 $('snipsearch').addEventListener('input', renderSnippets);
 /**
  * A snippet's code in the selected syntax. Built-in snippets are NASM and converted for FASM mode; your own snippets
@@ -2485,14 +3589,15 @@ function snippetCode(s) {
   return s.syntax === 'nasm' && syntax === 'fasm' ? nasmToFasm(s.code) : s.code;
 }
 $('btn-snip-save').addEventListener('click', () => {
-  const ta = editor.ta;
-  const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+  const { start, end } = editor.selection, sel = editor.value.slice(start, end);
   const code = sel.trim() ? sel : editor.value;
   if (!code.trim()) return;
   const name = prompt(sel.trim() ? 'Name for the selected code:' : 'No selection — save the whole program as a snippet. Name:');
   if (!name) return;
-  userSnippets.unshift({ id: newSnippetId(), name: name.trim(), tags: '', code: code.replace(/\n+$/, '') + '\n', syntax });
+  const id = newSnippetId();
+  userSnippets.unshift({ id, name: name.trim(), tags: '', code: code.replace(/\n+$/, '') + '\n', syntax });
   saveUserSnippets(userSnippets);
+  showSnippet(id); // (its page: to describe it)
   renderSnippets();
 });
 $('btn-snip-export').addEventListener('click', () => download('pocketasm-snippets.json', JSON.stringify(userSnippets, null, 2), 'application/json'));
@@ -2504,7 +3609,7 @@ $('snipfile').addEventListener('change', async (e) => {
     const list = JSON.parse(await f.text());
     if (!Array.isArray(list)) throw new Error('not a list');
     let n = 0;
-    for (const s of list) if (s && typeof s.name === 'string' && typeof s.code === 'string') { userSnippets.push({ id: newSnippetId(), name: s.name, tags: s.tags || '', code: s.code, ...(s.syntax === 'nasm' || s.syntax === 'fasm' ? { syntax: s.syntax } : {}) }); n++; }
+    for (const s of list) if (s && typeof s.name === 'string' && typeof s.code === 'string') { userSnippets.push({ id: newSnippetId(), name: s.name, tags: typeof s.tags === 'string' ? s.tags : '', code: s.code, ...(typeof s.description === 'string' ? { description: s.description } : {}), ...(s.syntax === 'nasm' || s.syntax === 'fasm' ? { syntax: s.syntax } : {}) }); n++; }
     saveUserSnippets(userSnippets); renderSnippets(); status(`Imported ${n} snippet${n === 1 ? '' : 's'}`, 'ok');
   } catch (err) { status('Import failed: ' + err.message, 'err'); }
 });
@@ -2565,7 +3670,7 @@ function fillProjectSettings() {
   main.textContent = '';
   const auto = project.mainFile(null);
   main.append(option('', `Automatic${auto && !c.main ? ` (${auto})` : ''}`));
-  for (const f of files.filter((x) => SOURCE_RE.test(x) || BINARY_RE.test(x))) main.append(option(f, f));
+  for (const f of files.filter((x) => SOURCE_RE.test(x) || BINARY_RE.test(x) || BATCH_RE.test(x))) main.append(option(f, f));
   main.value = c.main && project.findPath(String(c.main)) ? project.findPath(String(c.main)) : '';
   for (const r of document.querySelectorAll('#set-syntax input')) r.checked = r.value === project.syntaxOf(project.mainFile(activePath) || '', syntax);
   if (document.activeElement !== $('set-args')) $('set-args').value = c.run?.args ?? '';
@@ -2669,25 +3774,53 @@ for (const k of ['xms', 'ems']) {
   $('set-' + k).addEventListener('change', saveMemory);
 }
 
-/** pasm.json "drives": one row per drive letter (letter, folder of the project, remove). */
+/** One row per drive letter: the disks of this device (letter, name, remove), then pasm.json "drives" (letter, folder of the project, remove). */
 function renderDrives() {
   const box = $('set-drives');
   box.textContent = '';
   const drives = project.config.drives && typeof project.config.drives === 'object' ? project.config.drives : {};
   const folders = [...project.dirs].filter(Boolean).sort();
-  const used = new Set(Object.keys(drives).map((k) => k.replace(/:$/, '').toUpperCase()));
+  const disks = project.meta.disks ?? [], letterOf = (d) => diskLetters.get(d) ?? d.letter;
+  const used = new Set([...projectLetters(project.config), ...disks.map(letterOf)]);
+  const letterSelect = (letter) => {
+    const s = document.createElement('select'); s.setAttribute('aria-label', 'Drive letter');
+    for (const l of 'DEFGHIJKLMNOPQRSTUVWXYZ') if (l === letter || !used.has(l)) s.append(option(l, l + ':'));
+    s.value = letter;
+    return s;
+  };
+  const button = (text, label, onClick) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; if (label) b.setAttribute('aria-label', label); b.addEventListener('click', onClick); return b; };
   const save = (next) => { project.setConfig({ drives: undefined }); if (Object.keys(next).length) project.setConfig({ drives: next }); };
+  for (const disk of disks) {
+    const letter = letterOf(disk), name = disk.handle.name;
+    const row = document.createElement('div'); row.className = 'row';
+    const ls = letterSelect(letter);
+    ls.addEventListener('change', () => changeDisks(disks.map((d) => (d === disk ? { ...d, letter: ls.value } : d))));
+    const what = document.createElement('span'); what.className = 'disk';
+    const b = document.createElement('b'), small = document.createElement('small');
+    b.textContent = name; small.textContent = lockedDisks.includes(disk) ? 'needs permission' : 'this device';
+    what.append(iconEl('states', 14), b, small);
+    row.append(ls, what);
+    if (lockedDisks.includes(disk)) row.append(button('Allow…', `Allow ${letter}: ${name}`, () => allowDisk(disk)));
+    row.append(button('Remove', `Remove drive ${letter}:`, () => {
+      if (diskChanges[disk.id] && !confirm(`Programs changed files in a copy (${unwritten([disk])}). Remove the disk without writing them to the folder?`)) return;
+      changeDisks(disks.filter((d) => d !== disk));
+    }));
+    box.append(row);
+    const trust = document.createElement('label'), tick = document.createElement('input'), off = document.createElement('small');
+    trust.className = 'check'; tick.type = 'checkbox'; tick.checked = !!disk.trusted;
+    off.textContent = 'Off: programs work on a copy; you apply or discard their changes.';
+    trust.append(tick, ` Programs may change the files on ${letter}:`, off);
+    tick.addEventListener('change', async () => { await trustDisk(disk, tick.checked); renderDrives(); });
+    box.append(trust);
+  }
   for (const [k, v] of Object.entries(drives)) {
     const letter = k.replace(/:$/, '').toUpperCase();
     const row = document.createElement('div'); row.className = 'row';
-    const ls = document.createElement('select'); ls.setAttribute('aria-label', 'Drive letter');
-    for (const l of 'DEFGHIJKLMNOPQRSTUVWXYZ') if (l === letter || !used.has(l)) ls.append(option(l, l + ':'));
-    ls.value = letter;
+    const ls = letterSelect(letter);
     const fs = document.createElement('select'); fs.setAttribute('aria-label', `Folder for ${letter}:`);
     for (const f of folders) fs.append(option(f, f));
     if (!folders.includes(String(v))) fs.append(option(String(v), `${v} (not found)`));
     fs.value = String(v);
-    const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Remove'; x.setAttribute('aria-label', `Remove drive ${letter}:`);
     const rebuild = (drop) => {
       const next = {};
       for (const [k2, v2] of Object.entries(drives)) {
@@ -2698,17 +3831,40 @@ function renderDrives() {
     };
     ls.addEventListener('change', () => rebuild(false));
     fs.addEventListener('change', () => rebuild(false));
-    x.addEventListener('click', () => rebuild(true));
-    row.append(ls, fs, x);
+    row.append(ls, fs, button('Remove', `Remove drive ${letter}:`, () => rebuild(true)));
     box.append(row);
   }
   const add = document.createElement('button');
   add.type = 'button'; add.id = 'set-drive-add'; add.append(iconEl('plus', 14), ' Add drive');
   const free = [...'DEFGHIJKLMNOPQRSTUVWXYZ'].find((l) => !used.has(l));
-  add.disabled = !folders.length || !free;
-  add.addEventListener('click', () => save({ ...Object.fromEntries(Object.entries(drives).map(([k, v]) => [k.replace(/:$/, '').toUpperCase(), v])), [free]: folders[0] }));
+  const addFolder = () => save({ ...Object.fromEntries(Object.entries(drives).map(([k, v]) => [k.replace(/:$/, '').toUpperCase(), v])), [free]: folders[0] });
+  const hint = (text) => { const h = document.createElement('span'); h.className = 'hint'; h.textContent = text; box.append(h); return h; };
   box.append(add);
-  if (!folders.length) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = 'A drive shows a folder of the project: create a folder first.'; box.append(h); }
+  if (!canAddDisks()) {
+    add.disabled = !folders.length || !free;
+    add.addEventListener('click', addFolder);
+    if (!folders.length) hint('A drive shows a folder of the project: create a folder first.');
+    return;
+  }
+  // a folder of the project, or one of this device
+  const kinds = document.createElement('div'); kinds.className = 'drive-kinds'; kinds.id = 'set-drive-kinds'; kinds.hidden = true;
+  const kind = (id, icon, text, sub, onClick) => {
+    const b = document.createElement('button'), t = document.createElement('span'), s = document.createElement('small');
+    b.type = 'button'; b.id = id; t.textContent = text; s.textContent = sub; t.append(s); b.append(iconEl(icon), t);
+    b.addEventListener('click', onClick); kinds.append(b);
+    return b;
+  };
+  kind('set-drive-folder', 'files', 'A folder of the project', folders.length ? 'Saved in pasm.json' : 'Create a folder in the project first', addFolder).disabled = !folders.length;
+  kind('set-drive-disk', 'states', 'A folder of this device…', 'Remembered in this browser only', async () => {
+    const problem = await addDisk();
+    if (problem && $('settings').open) $('set-drive-problem').textContent = problem;
+  });
+  add.disabled = !free;
+  add.setAttribute('aria-controls', kinds.id); add.setAttribute('aria-expanded', 'false');
+  add.addEventListener('click', () => { kinds.hidden = !kinds.hidden; add.setAttribute('aria-expanded', String(!kinds.hidden)); });
+  box.append(kinds);
+  const problem = hint(''); problem.id = 'set-drive-problem'; problem.classList.add('err'); problem.setAttribute('role', 'status');
+  if (disks.length) hint('Folders of this device stay in this browser, not in pasm.json: other devices don’t have them.');
 }
 
 /** pasm.json "gamepad": a key for each button of a game controller (only changes from the default are saved). */
@@ -2811,6 +3967,21 @@ const explorer = new Explorer({
   runFile: (path) => { project.setConfig({ main: path }); explorer.render(); renderTabs(); runFresh(); },
   download: (name, data) => download(name, data),
   status,
+  // disks: folders of this device
+  canAddDisks: canAddDisks(),
+  disks: () => (project?.meta.disks ?? []).filter((d) => diskLetters.get(d)).map((d) => ({ id: d.id, name: d.handle.name, letter: diskLetters.get(d), locked: lockedDisks.includes(d) })),
+  listDisk: (id, path) => machine.listDisk(id, path),
+  readDisk: (id, path, max) => machine.readDisk(id, path, max),
+  openDiskProgram: async (id, path) => { const key = await readDiskProgram(id, path); if (key) showDisasmPane(key); },
+  openDiskText: async (id, path) => { const yes = await openDiskText(id, path); if (yes && !wide()) showTab('code'); return yes; },
+  diskTextOpen: (id, path) => openTabs.includes(diskKey(id, path)),
+  isActiveOnDisk: (id, path) => !!activePath && activePath === diskKey(id, path),
+  changeOnDisk,
+  countOnDisk: (id, path) => machine.editDisk(id, 'count', path),
+  runDisk,
+  allowDisk: (id) => allowDisk(project.meta.disks.find((d) => d.id === id)),
+  addDisk: async () => { const problem = await addDisk(); if (problem) status(problem, 'err'); },
+  diskSettings: () => { openSettings(); $('set-drives').scrollIntoView({ block: 'center' }); $('set-drives').querySelector('select')?.focus(); },
 });
 // desktop: the explorer, snippets, debugger and export go into the sidebar and the editor area; phones: tabs
 placeLayout();
@@ -2825,15 +3996,70 @@ function writeOutput(r) {
   if (!out) return;
   const path = project.findPath(out) ?? normalize(out.replace(/\\/g, '/'));
   if (!path || project.dirs.has(path)) { status(`Output file: “${out}” is not a file name`, 'err'); return; }
-  const old = project.read(path);
-  if (old && old.length === r.bytes.length && old.every((b, i) => b === r.bytes[i])) return;
-  project.write(path, r.bytes, 'ui');
+  writeBuilt(path, r.bytes);
 }
+
+/* Build: the open source file's program goes into the project, next to it, without running it. */
+const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+// what was built in this browser ({ path: checksum }): such a file is replaced without asking, any other one isn't
+const builtKey = () => 'built.' + project.id;
+const builtFiles = () => { try { return JSON.parse(store.get(builtKey(), '{}')); } catch { return {}; } };
+const checksum = (bytes) => { let h = 0x811c9dc5; for (const b of bytes) h = Math.imul(h ^ b, 0x01000193); return `${bytes.length}-${(h >>> 0).toString(16)}`; };
+function writeBuilt(path, bytes) {
+  const old = project.read(path);
+  if (!old || !sameBytes(old, bytes)) project.write(path, bytes, 'ui');
+  store.set(builtKey(), JSON.stringify({ ...builtFiles(), [path]: checksum(bytes) }));
+}
+/** The source file that Build takes: the open one (of an executable's tab: its source), or the main file when the open one is a part of that. */
+function buildSource() {
+  const pane = $('codemain').dataset.pane, main = ownResult?.main && SOURCE_RE.test(ownResult.main) ? ownResult.main : null;
+  // (a source on a disk isn't built: the program would have to go there, too)
+  const open = pane === 'disasm' && project.files.has(disasmKey) ? sourceFor(disasmKey) : project.files.has(activePath) && SOURCE_RE.test(activePath) ? activePath : null;
+  return !open || ownResult?.stmts?.some((st) => st.file === open) ? main : open;
+}
+/** MODE13.COM for mode13.asm: a DOS name, by what the source makes; the main file's is pasm.json's "output" if there is one. */
+function buildTarget(src, r) {
+  const out = src === ownResult?.main ? String(project.config.output || '').trim() : '';
+  const stem = stemOf(src).toUpperCase().replace(/[^A-Z0-9_$~!#%&\-{}()@'`^]/g, '').slice(0, 8) || 'PROGRAM';
+  const want = out ? normalize(out.replace(/\\/g, '/')) : joinPath(parentOf(src), `${stem}.${r.format === 'mz' ? 'EXE' : r.org === 0x100 ? 'COM' : r.org === 0x7c00 ? 'IMG' : 'BIN'}`);
+  return { path: want && (project.findPath(want) ?? want), chosen: !!out };
+}
+function build() {
+  if (!project) return;
+  commitEditor();
+  flushSettings();
+  doAssemble(false);
+  const src = buildSource();
+  if (!src) { status('Open a source file (.asm) to build it', 'err'); return; }
+  const r = assembleFile(src);
+  if (!r.ok) {
+    const e = r.errors[0], file = e.file || src;
+    showTab('code');
+    openFile(file, { line: e.line });
+    status(`${baseOf(src)} not built: ${file === src ? '' : `${file}, `}line ${e.line}: ${e.msg}`, 'err');
+    return;
+  }
+  if (!r.bytes.length) { status(`${baseOf(src)} makes no bytes: nothing to build`, 'err'); return; }
+  const { path, chosen } = buildTarget(src, r);
+  if (!path || project.dirs.has(path)) { status(`Can’t write ${path || 'the output file'}: it’s a folder or not a file name`, 'err'); return; }
+  const old = project.read(path);
+  if (old && !chosen && !sameBytes(old, r.bytes) && builtFiles()[path] !== checksum(old)
+    && !confirm(`There is a ${baseOf(path)} already, and Build didn’t write it (${old.length.toLocaleString('en')} bytes). Replace it with the program from ${baseOf(src)}?`)) { status(`${baseOf(path)} kept as it is`); return; }
+  writeBuilt(path, r.bytes);
+  explorer.render();
+  renderPairBar();
+  status(`${baseOf(path)} built, ${r.bytes.length.toLocaleString('en')} byte${r.bytes.length === 1 ? '' : 's'}`, 'ok');
+}
+$('btn-build').addEventListener('click', build);
+$('btn-build-file').addEventListener('click', build);
 
 /** Ctrl+S: everything is saved automatically; this writes the pending changes right away. */
 async function saveNow() {
   if (!project) return;
   commitEditor();
+  for (const key of unsavedTexts()) saveDiskText(key, { ask: true });
+  await diskSaved;
+  if (diskTexts.has(activePath)) { if (textOf(activePath) === diskTexts.get(activePath).saved) status(`Saved ${dosKey(activePath)}`, 'ok'); await project.flush(); return; }
   await project.flush();
   status(project.kind === 'folder' ? `Saved to the folder ${project.name}` : `Saved ${project.name} in this browser`, 'ok');
 }
@@ -2846,9 +4072,13 @@ if (!$('fmt').value) $('fmt').value = 'listing';
 $('fmt').addEventListener('change', () => { store.set('fmt', $('fmt').value); refreshExport(); });
 
 function refreshExport() {
-  const r = doAssemble(false, false);
-  const out = $('exportout');
+  const r = doAssemble(false, false, true);
+  const out = $('exportout'), src = project && buildSource();
+  $('btn-build-file').disabled = !src;
+  $('btn-build-file').textContent = src ? `Build ${baseOf(src)} into the project` : 'Build into the project';
   if (!r.ok) { out.value = r.errors.map((e) => `Line ${e.line}: ${e.msg}`).join('\n'); $('exportinfo').textContent = 'Fix the errors first.'; return; }
+  $('btn-dl-bin').disabled = !!r.batch;
+  if (r.batch) { out.value = ''; $('exportinfo').textContent = 'The main file is a batch file: there is no program to export.'; return; }
   const f = FORMATS.find((x) => x.id === $('fmt').value) || FORMATS[0];
   out.value = f.make(r);
   const com = r.org === 0x100, exe = r.format === 'mz';
@@ -2860,7 +4090,7 @@ $('btn-copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('exportout').value); status('Copied', 'ok'); }
   catch { $('exportout').select(); document.execCommand && document.execCommand('copy'); status('Copied', 'ok'); }
 });
-const baseName = () => (baseOf(result?.main || 'program').replace(/\.[^.]*$/, '') || 'program').replace(/[^\w.-]+/g, '_').slice(0, 8) || 'program';
+const baseName = () => (baseOf(ownResult?.main || 'program').replace(/\.[^.]*$/, '') || 'program').replace(/[^\w.-]+/g, '_').slice(0, 8) || 'program';
 $('btn-dl-bin').addEventListener('click', () => {
   const r = doAssemble(false);
   if (!r.ok) return;
@@ -2893,14 +4123,19 @@ menuBar($('menubar'), [
     { label: 'Close project', action: () => closeProject(), disabled: noProject() },
   ] },
   { label: 'Edit', items: () => [
-    { label: 'Undo', kbd: 'Ctrl+Z', action: () => { editor.ta.focus(); document.execCommand('undo'); } },
-    { label: 'Redo', kbd: 'Ctrl+Y', action: () => { editor.ta.focus(); document.execCommand('redo'); } },
+    { label: 'Undo', kbd: 'Ctrl+Z', action: () => { editor.ta.focus(); editor.undo(); } },
+    { label: 'Redo', kbd: 'Ctrl+Y', action: () => { editor.ta.focus(); editor.redo(); } },
     '-',
-    { label: 'Insert a snippet…', action: () => setView('snippets') },
+    { label: 'Fold here', kbd: 'Ctrl+Shift+[', action: () => { editor.foldHere(true); editor.ta.focus({ preventScroll: true }); }, disabled: !activePath },
+    { label: 'Fold all', action: () => editor.foldAll(true), disabled: !activePath },
+    { label: 'Unfold all', action: () => editor.foldAll(false), disabled: !editor.folded },
+    '-',
+    { label: 'Snippets', action: () => setView('snippets') },
     { label: 'Toggle breakpoint', kbd: 'F2', action: toggleBreakpointAtCursor, disabled: !activePath },
   ] },
   { label: 'View', items: () => [
     { label: 'Files', action: () => setView('files') },
+    { label: 'Sections', action: () => setView('sections') },
     { label: 'Snippets', action: () => setView('snippets') },
     { label: 'Debug', action: () => setView('debug') },
     { label: 'Export', action: () => showTab('export'), disabled: noProject() },
@@ -2911,6 +4146,7 @@ menuBar($('menubar'), [
   ] },
   { label: 'Run', items: () => [
     { label: 'Run', kbd: 'Ctrl+Enter', action: runFresh, disabled: noProject() },
+    { label: 'Build', kbd: 'Ctrl+Shift+B', action: build, disabled: noProject() },
     { label: running ? 'Pause' : 'Continue', kbd: 'F9', action: toggleRun, disabled: noProject() },
     { label: 'Step into', kbd: 'F7', action: stepInto, disabled: noProject() },
     { label: 'Step over', kbd: 'F8', action: stepOver, disabled: noProject() },

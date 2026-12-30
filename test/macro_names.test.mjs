@@ -48,6 +48,13 @@ const compare = (list, cmd, args) => { for (const [src, want] of list) if (/^\d+
 describe('macro names', () => {
   it('NASM: named like an instruction, %rmacro, %unmacro, %imacro, %idefine', () => { for (const [src, want] of NASM) assert.equal(run(src, 'nasm'), want, src); });
   it('the same as nasm', { skip: skipUnless('nasm', ['-v']) }, () => compare(NASM, 'nasm', ['-f', 'bin', '-o']));
+  it('NASM: a %%label does not end the reach of the .labels around the macro, also in the converted source', () => {
+    const src = '%macro skip 1\n jz %%over\n %1\n%%over:\n%endmacro\nmain:\n.loop: skip nop\n skip cld\n loop .loop\n jmp main.loop\n', want = '74019074 01fce2f8ebf6'.replace(' ', '');
+    assert.equal(run(src, 'nasm'), want);
+    assert.equal(run(nasmToFasm(src), 'fasm'), want, nasmToFasm(src));
+    if (!skipUnless('nasm', ['-v'])) assert.equal(reference('nasm', ['-f', 'bin', '-o'], src), want);
+    if (!skipUnless(FASM)) assert.equal(reference(FASM, [], nasmToFasm(src)), want);
+  });
   it('FASM: named like an instruction, purge, restruc', () => { for (const [src, want] of FASM_SYNTAX) assert.equal(run(src, 'fasm'), want, src); });
   it('the same as fasm', { skip: skipUnless(FASM) }, () => compare(FASM_SYNTAX, FASM, []));
   it('NASM to FASM: %unmacro becomes purge, %idefine a constant with one spelling', () => {

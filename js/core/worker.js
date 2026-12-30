@@ -13,7 +13,9 @@
 import { adaptIpf, AUTO_START, AUTO_WINDOW_MS } from './pace.js';
 import { Machine } from './machine.js';
 import { Drive, ATTR } from './dosfs.js';
+import { DiskDrive } from './diskdrive.js';
 import { MEM_SIZE } from '../x86.js';
+import { collectPrograms } from '../collect.js';
 
 const m = new Machine();
 m.jitEnabled = true; // (compiled hot code: on by default, Settings can turn it off)
@@ -21,15 +23,38 @@ m.jitDeferred = true; // (compiled between frames, a few ms at a time: a burst o
 
 // DOS drives: the project's drives (C: and pasm.json "drives") come from the UI, which owns the project; what a program
 // changes on them goes back to the UI ({type: 'fs'}), which saves it.
+// Folders of the device (disks) are read here, when a program needs something (diskdrive.js).
 let fsVersion = 0;
+const disks = new Map(); // drive letter -> DiskDrive
+let disksChanged = false; // the UI doesn't know yet how many files programs changed on them
 let uiChange = false; // changes the UI makes aren't reported back
 const pendingFs = new Map();
 const written = new Map(); // what the program changed since it was loaded (goes into a saved state)
 m.dos.onChange = (letter, path) => {
   fsVersion++;
+  const d = m.dos.drives[letter];
+  if (d?.lazy) { d.touched.add(path); disksChanged = true; written.set(`${letter}:${path}`, { letter, path }); return; }
   if (!uiChange) { pendingFs.set(`${letter}:${path}`, { letter, path }); written.set(`${letter}:${path}`, { letter, path }); }
 };
+/**
+ * A program renames a folder: the UI does the same with the project's folder, which can have files that DOS doesn't see
+ * (long names). Everything before it is sent first. In a saved state, it's the files that went and the ones that came.
+ */
+m.dos.onRenameDir = (letter, from, to) => {
+  const d = m.dos.drives[letter];
+  if (uiChange) return;
+  if (!d.lazy) {
+    sendFsChanges();
+    postMessage({ type: 'fs', changes: [{ letter, path: to, from }] });
+  }
+  const inside = [...d.dirs, ...d.files.keys()].filter((p) => p.startsWith(from + '\\'));
+  for (const p of [from, ...inside]) for (const path of [p, to + p.slice(from.length)]) written.set(`${letter}:${path}`, { letter, path });
+};
 function sendFsChanges() {
+  if (disksChanged) {
+    disksChanged = false;
+    postMessage({ type: 'disks', changed: Object.fromEntries([...disks.values()].map((d) => [d.id, d.changes().length])) });
+  }
   if (!pendingFs.size) return;
   const changes = [];
   for (const { letter, path } of pendingFs.values()) {
@@ -44,15 +69,18 @@ function fileChange(letter, path) {
   const d = m.dos.drives[letter];
   if (!d) return null;
   const f = d.files.get(path);
+  if (f && !f.data) return null; // (a file of a disk that only got another time)
   return f ? { letter, path, data: f.data.slice(0, f.size) } : d.dirs.has(path) ? { letter, path, dir: true } : { letter, path, deleted: true };
 }
-/** Applies a change from the UI: { letter, path, data } (write), { dir: true } (mkdir) or { deleted: true }. */
-function applyFs({ letter, path, data, dir, deleted }) {
+/** Applies a change from the UI: { letter, path, data } (write), { dir: true } (mkdir) or { deleted: true }; { letter, hidden }: see Drive.hidden. */
+function applyFs({ letter, path, data, dir, deleted, hidden }) {
   const d = m.dos.drives[letter];
   if (!d) return;
-  for (let p = d.parent(path); p && !d.dirs.has(p); p = d.parent(p)) d.dirs.add(p);
+  if (hidden) { d.hidden = new Set(hidden); return; }
+  if (!deleted) for (let p = d.parent(path); p && !d.dirs.has(p); p = d.parent(p)) d.dirs.add(p);
   if (deleted) {
     d.files.delete(path);
+    d.forgetHidden(path);
     for (const k of [...d.files.keys()]) if (k.startsWith(path + '\\')) d.files.delete(k);
     for (const k of [...d.dirs]) if (k === path || k.startsWith(path + '\\')) d.dirs.delete(k);
   } else if (dir) d.dirs.add(path);
@@ -74,6 +102,8 @@ const SILENCE_HOLD_MS = 1000;
 const MIDI_LATENCY_MS = 40; // external MIDI is sent this far ahead, so the bytes of a time slice keep their relative timing
 const PIT_HZ = 1193182; // keep streaming (silence too) this long after the last sound, so short gaps don't drain the worklet
 
+const STEP_WAIT_MS = 2000;
+const DISK_SHOWN_MS = 300; // the UI hears of a DOS call that waits for a disk after this long
 const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (pause, keys) get through
 
 let fontSent = -1; // font RAM version the UI has
@@ -102,6 +132,8 @@ function snapshot() {
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
+      batch: m.batch?.info ?? null,
+      reading: m.dos.waiting && performance.now() - m.dos.waiting.since > DISK_SHOWN_MS ? m.dos.waiting.path : null,
       mouse: m.mouse, fpu: m.fpu, sse: m.sse, pm: m.pm,
       memWin: memWin ? { addr: memWin.addr, ...m.peekLinear(memWin.addr, memWin.len) } : null,
     },
@@ -138,6 +170,7 @@ function tick() {
   while (budget > 0) {
     const n = Math.min(budget, chunk);
     res = m.run(Math.ceil(n));
+    checkPrograms();
     budget -= n;
     // 'wait' (a BIOS service waiting for a key or a delay) lets virtual time pass like 'ok': keep going, or the
     // machine falls behind real time (and the sound runs dry)
@@ -220,15 +253,40 @@ function startRunning() {
   if (!timer) timer = setTimeout(tick, 0);
 }
 
+// Breakpoints: linear addresses, and offsets in the programs a batch file starts from source ({ key: [offset] }): those
+// are set the moment such a program starts, before its first instruction.
+let bpList = [], bpSources = {}, bpPrograms = '';
+function setBreakpoints() {
+  const programs = m.batch?.info.programs ?? [];
+  bpPrograms = JSON.stringify(programs);
+  m.breakpoints.clear();
+  for (const a of bpList) m.breakpoints.add(a);
+  for (const { key, base } of programs) for (const o of bpSources[key] ?? []) m.breakpoints.add(base + o);
+}
+m.onProgram = setBreakpoints;
+/** After running: has a batch file's program made from source ended? */
+function checkPrograms() { if (m.batch && JSON.stringify(m.batch.info.programs) !== bpPrograms) setBreakpoints(); }
+
+let stopCollecting = null;
+function diskById(id) {
+  const d = [...disks.values()].find((x) => x.id === id);
+  if (!d) throw new Error('The disk isn\'t there any more');
+  return d;
+}
 const COMMANDS = {
-  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {} }) {
+  async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false }) {
     running = false;
-    m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory });
+    COMMANDS.collectStop();
+    await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
+    setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;
     written.clear();
+    // each program this one loads and starts itself goes to the UI: {type: 'program'}
+    if (collect) stopCollecting = collectPrograms(m, (program) => postMessage({ type: 'program', program }));
     return { autoexec: m.autoexecInfo };
   },
+  collectStop() { stopCollecting?.(); stopCollecting = null; },
   /**
    * The whole machine, for a saved state: { coreId, mem (a copy of the core's memory, transferred), dos, output, files
    * (what the program wrote since it was loaded) }. Taken between two time slices: a running program goes on.
@@ -236,11 +294,18 @@ const COMMANDS = {
   saveState() {
     const st = m.saveState();
     const files = [...written.values()].map(({ letter, path }) => fileChange(letter, path)).filter(Boolean);
-    return { ...st, files };
+    // the disks it needs: with open files or its own changes, or where it is, or that the rest of a batch file names
+    const used = new Set([...files.map((c) => c.letter), ...st.dos.entries.map((e) => e.letter), st.dos.drive, ...Object.keys(st.dos.cwd).filter((l) => st.dos.cwd[l]), ...(m.batch?.letters ?? [])]);
+    return { ...st, files, disks: Object.fromEntries([...disks].filter(([l, d]) => used.has(l) && m.dos.drives[l] === d).map(([l, d]) => [l, d.id])) };
   },
   /** Restores saveState()'s machine (paused); the files it wrote are written again (and reported to the UI like a program's writes). */
-  loadState({ state }) {
+  async loadState({ state }) {
     running = false;
+    COMMANDS.collectStop();
+    // its folders and files on disks have to be known first
+    const lazy = (l) => (m.dos.drives[l]?.lazy ? m.dos.drives[l] : null);
+    for (const [l, dir] of Object.entries(state.dos.cwd)) await lazy(l)?.ready(dir ? dir + '\\X' : 'X');
+    for (const { letter, path } of state.files || []) await lazy(letter)?.ready(path);
     m.loadState(state);
     written.clear();
     for (const c of state.files || []) {
@@ -250,25 +315,60 @@ const COMMANDS = {
     outSent = 0;
     m.syncAudio();
   },
-  // the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } replaces all of them
+  // the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path], hidden: [path] }, D: … } replaces all of them
   setDrives({ letters }) {
     sendFsChanges(); // a program's last changes still go to the UI first
     for (const l of Object.keys(m.dos.drives)) m.dos.unmount(l);
     for (const [letter, v] of Object.entries(letters)) {
       const d = new Drive();
       for (const p of v.dirs) d.dirs.add(p);
+      d.hidden = new Set(v.hidden);
       for (const f of v.files) d.put(f.path, f.data, ATTR.ARCHIVE, f.mtime);
       m.dos.mount(letter, d);
     }
     if (!m.dos.drives.C) m.dos.mount('C', new Drive());
+    for (const [letter, d] of disks) if (!m.dos.drives[letter]) m.dos.mount(letter, d); // (the project's own letters come first)
     fsVersion++;
+  },
+  /** The folders of the device that are drives: [{ letter, id, handle }] replaces all of them. One with the same id goes on with what programs wrote to it. */
+  setDisks({ list }) {
+    const old = new Map([...disks.values()].map((d) => [d.id, d]));
+    for (const [l, d] of disks) if (m.dos.drives[l] === d) m.dos.unmount(l);
+    disks.clear();
+    for (const { letter, id, handle } of list) {
+      const d = old.get(id) ?? Object.assign(new DiskDrive(handle), { id });
+      disks.set(letter, d);
+      if (!m.dos.drives[letter]) m.dos.mount(letter, d);
+    }
+    fsVersion++;
+  },
+  /** Writes what programs changed on a disk to its folder (see DiskDrive.apply). It doesn't hold up other commands. */
+  async applyDisk({ disk, force }) {
+    const d = [...disks.values()].find((x) => x.id === disk);
+    try { return await d?.apply({ force }); } finally { disksChanged = true; sendFsChanges(); }
+  },
+  /** A folder of a disk for the explorer (DiskDrive.explore), and the start of a file (DiskDrive.peek). */
+  listDisk({ disk, path }) { return diskById(disk).explore(path); },
+  readDisk({ disk, path, max }) { return diskById(disk).peek(path, max); },
+  /** What the user does with files on a disk, or a look for changes from outside: one of EDITS, a method of DiskDrive. */
+  async editDisk({ disk, what, args }) {
+    if (!EDITS.has(what)) throw new Error(`editDisk: ${what}`);
+    const d = diskById(disk);
+    let r;
+    try { return (r = await d[what](...args)); } finally {
+      if (what !== 'edit' && what !== 'count' && !(what === 'refresh' && !r?.length)) { disksChanged = true; fsVersion++; sendFsChanges(); }
+    }
+  },
+  async discardDisk({ disk }) {
+    await [...disks.values()].find((x) => x.id === disk)?.discard();
+    disksChanged = true; fsVersion++;
   },
   fsApply({ changes }) { uiChange = true; try { for (const c of changes) applyFs(c); } finally { uiChange = false; } fsVersion++; },
   speed({ ipf, frameDiv: fd, auto = false }) {
     if (!(auto && autoSpeed)) m.ipf = auto ? AUTO_START : ipf; // (Max keeps the speed it found)
     autoSpeed = auto; frameDiv = fd; paceBusy = paceSpan = paceRan = 0; paceDropped = false; paceHistory.length = 0;
   },
-  breakpoints({ list }) { m.breakpoints.clear(); for (const a of list) m.breakpoints.add(a); },
+  breakpoints({ list, sources = {} }) { bpList = list; bpSources = sources; setBreakpoints(); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
   mouse({ to, by, buttons }) {
     if (to) m.mouseTo(to[0], to[1]);
@@ -277,10 +377,19 @@ const COMMANDS = {
   },
   go() { startRunning(); },
   pause() { running = false; m.until = null; },
-  step() { running = false; const r = m.stepOne(); sendMidi(); return r; },
+  async step() {
+    running = false;
+    let r = m.stepOne();
+    // a DOS call that reads a disk is one step (if the disk doesn't answer for a while, the next step goes on waiting)
+    for (const end = performance.now() + STEP_WAIT_MS; r === 'wait' && m.dos.waiting && performance.now() < end; r = m.stepOne()) {
+      await Promise.race([m.dos.settled(), new Promise((resolve) => setTimeout(resolve, STEP_WAIT_MS))]);
+    }
+    checkPrograms(); sendMidi(); return r;
+  },
   stepOver({ nextAddr }) {
     running = false;
     const r = m.stepOver(nextAddr);
+    checkPrograms();
     if (r === 'running') startRunning();
     return r;
   },
@@ -303,12 +412,18 @@ const COMMANDS = {
 };
 let memWin = null;
 
-const QUIET = new Set(['saveState', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
+const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
 
+const EDITS = new Set(['edit', 'save', 'make', 'rename', 'remove', 'count', 'refresh']);
+const ASIDE = new Set(['applyDisk', 'listDisk', 'readDisk', 'editDisk']);
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();
 onmessage = (e) => {
   const msg = e.data;
+  if (ASIDE.has(msg.cmd)) { // (can take a while: the program and its keys go on)
+    (async () => COMMANDS[msg.cmd](msg))().then((result) => postMessage({ type: 'reply', id: msg.id, result, error: null }), (err) => postMessage({ type: 'reply', id: msg.id, error: err.message }));
+    return;
+  }
   queue = queue.then(async () => {
     const fn = COMMANDS[msg.cmd];
     let result, error = null;

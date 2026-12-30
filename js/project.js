@@ -149,45 +149,176 @@ class BrowserBackend {
   }
 }
 
-class FolderBackend {
+const gone = (e) => e?.name === 'NotFoundError' || e?.name === 'TypeMismatchError'; // (a folder there now, or a file)
+const readFile = async (file) => new Uint8Array(await file.arrayBuffer());
+
+/**
+ * A folder of this device. Other programs can change it too, so `p.disk` holds each file as it was last seen there
+ * (path -> { data, mtime, size }) and `p.diskDirs` the folders: load() and rescan() compare the folder with them, and
+ * persist() doesn't write or delete a file that has changed since.
+ */
+export class FolderBackend {
   constructor(handle) { this.handle = handle; }
-  async load(p) {
-    let files = 0, bytes = 0;
+
+  /**
+   * What's in the folder now: { files: path -> File, dirs, unread: paths that are there but can't be read, skipped }.
+   * limited: null as soon as it's more than a project can have.
+   */
+  async listing({ limited = false } = {}) {
+    const files = new Map(), dirs = new Set(), unread = new Set();
+    let skipped = 0, count = 0, bytes = 0;
+    const isFile = (name, h) => h.kind !== 'directory' && !name.startsWith('.') && !name.endsWith('.crswap'); // (.crswap: Chrome's, while a page writes a file)
+    const over = () => limited && (count > MAX_FILES || bytes > MAX_BYTES);
     const walk = async (dir, path) => {
-      for await (const [name, h] of dir.entries()) {
-        if (name.startsWith('.') || (h.kind === 'directory' && SKIP_DIRS.has(name))) { p.skipped++; continue; }
+      const entries = [];
+      try { for await (const e of dir.entries()) { entries.push(e); if (isFile(...e)) count++; if (over()) return; } } catch (e) {
+        if (!path || !gone(e)) throw e; // (the project's folder itself is gone, or there's no access: that's no empty folder)
+        dirs.delete(path); // deleted meanwhile
+        return;
+      }
+      await Promise.all(entries.map(async ([name, h]) => {
+        if (!isFile(name, h)) return;
         const sub = joinPath(path, name);
-        if (h.kind === 'directory') { p.dirs.add(sub); await walk(h, sub); continue; }
-        const file = await h.getFile();
-        if (files >= MAX_FILES || bytes + file.size > MAX_BYTES) { p.skipped++; continue; }
-        files++; bytes += file.size;
-        p.files.set(sub, { data: new Uint8Array(await file.arrayBuffer()), mtime: file.lastModified });
+        try { const file = await h.getFile(); files.set(sub, file); bytes += file.size; } catch (e) {
+          if (e?.name === 'NotAllowedError') throw e;
+          if (!gone(e)) unread.add(sub);
+        }
+      }));
+      for (const [name, h] of entries) {
+        if (over()) return;
+        if (name.startsWith('.') || (h.kind === 'directory' && SKIP_DIRS.has(name))) { skipped++; continue; }
+        if (h.kind === 'directory') { const sub = joinPath(path, name); dirs.add(sub); await walk(h, sub); }
       }
     };
     await walk(this.handle, '');
+    if (over()) return null;
+    return { files, dirs, unread, skipped };
   }
+
+  async load(p) {
+    const now = await this.listing();
+    p.skipped = now.skipped + now.unread.size;
+    for (const d of now.dirs) { p.dirs.add(d); p.diskDirs.add(d); }
+    const { files, over } = await this.changed(p, now);
+    p.skipped += over;
+    for (const [path, seen] of files) {
+      p.files.set(path, { data: seen.data, mtime: seen.mtime });
+      p.disk.set(path, seen);
+    }
+  }
+
+  /** What differs from `p.disk`, read: { files: path -> { data, mtime, size } | null (deleted), dirs, over (the limits) }. */
+  async changed(p, now) {
+    const files = new Map();
+    let count = p.disk.size, bytes = 0, over = 0;
+    for (const f of p.disk.values()) bytes += f.size;
+    for (const path of p.disk.keys()) if (!now.files.has(path) && !now.unread.has(path)) files.set(path, null);
+    for (const [path, file] of now.files) {
+      const was = p.disk.get(path);
+      if (was && was.mtime === file.lastModified && was.size === file.size) continue;
+      if ((!was && count >= MAX_FILES) || bytes + file.size - (was?.size ?? 0) > MAX_BYTES) { over++; continue; }
+      let data;
+      try { data = await readFile(file); } catch { continue; } // being written right now, or deleted: the next look finds it
+      if (!was) count++;
+      bytes += data.length - (was?.size ?? 0);
+      files.set(path, { data, mtime: file.lastModified, size: file.size });
+    }
+    return { files, dirs: now.dirs, over };
+  }
+
+  async rescan(p) { return this.changed(p, await this.listing()); }
+
   async dirHandle(path, create) {
     let h = this.handle;
     for (const part of path ? path.split('/') : []) h = await h.getDirectoryHandle(part, { create });
     return h;
   }
-  async persist(p, paths) {
-    for (const path of [...paths].sort((a, b) => a.length - b.length)) { // parents first
-      try {
-        const f = p.files.get(path);
-        if (f) {
-          const fh = await (await this.dirHandle(parentOf(path), true)).getFileHandle(baseOf(path), { create: true });
-          const w = await fh.createWritable();
-          await w.write(f.data);
-          await w.close();
-        } else if (p.dirs.has(path)) {
-          await this.dirHandle(path, true);
-        } else {
-          await (await this.dirHandle(parentOf(path), false)).removeEntry(baseOf(path), { recursive: true });
-        }
-      } catch (e) { p.onError?.(`Couldn't write ${path}: ${e.message}`); }
+  /** The file as it is in the folder now (a File), or null. */
+  async current(path) {
+    try { return await (await (await this.dirHandle(parentOf(path), false)).getFileHandle(baseOf(path))).getFile(); } catch (e) {
+      if (gone(e)) return null;
+      throw e;
     }
   }
+
+  /** May this file be written or deleted? Not when it has changed in the folder since it was last seen: the user decides. */
+  async unchanged(p, path, data) {
+    const file = await this.current(path), was = p.disk.get(path);
+    if (file ? was && was.mtime === file.lastModified && was.size === file.size : !was) return true;
+    p.sawOnDisk(path, file && { data: await readFile(file), mtime: file.lastModified, size: file.size });
+    if (sameData(p.disk.get(path)?.data, data)) return true;
+    p.conflict(path);
+    return false;
+  }
+
+  async persist(p, paths) {
+    const failed = (path, e) => p.onError?.(`Couldn't write ${path}: ${e.message}`);
+    const own = [...paths].map((path) => [path, p.own(path)]);
+    // deletions first, children before their folder (a new name may differ only in case, or a file replace a folder)
+    const drop = own.filter(([, o]) => !o).map(([path]) => path).sort((a, b) => b.length - a.length);
+    for (const path of drop) {
+      try {
+        if (p.diskDirs.has(path)) { await this.removeDir(p, path); continue; }
+        if (p.conflicts.has(path) || !(await this.unchanged(p, path, undefined)) || !p.disk.has(path)) continue;
+        await (await this.dirHandle(parentOf(path), false)).removeEntry(baseOf(path));
+        p.sawOnDisk(path, null);
+      } catch (e) { if (gone(e)) p.sawOnDisk(path, null); else failed(path, e); }
+    }
+    for (const [path, o] of own.filter(([, o]) => o).sort((a, b) => a[0].length - b[0].length)) { // parents first
+      try {
+        if (o.dir) { await this.dirHandle(path, true); p.sawDir(path); continue; }
+        const { data } = o.file;
+        if (p.conflicts.has(path)) { if (sameData(p.disk.get(path)?.data, data)) p.settled(path); continue; }
+        if (!(await this.unchanged(p, path, data))) continue;
+        if (p.disk.has(path) && sameData(p.disk.get(path).data, data)) continue; // it's there already
+        const fh = await (await this.dirHandle(parentOf(path), true)).getFileHandle(baseOf(path), { create: true });
+        const w = await fh.createWritable();
+        await w.write(data);
+        await w.close();
+        const file = await fh.getFile();
+        // (another size: somebody wrote after us; the next look reads it)
+        p.sawOnDisk(path, { data, mtime: file.size === data.length ? file.lastModified : -1, size: data.length });
+        p.sawDir(parentOf(path));
+      } catch (e) { failed(path, e); }
+    }
+  }
+
+  /** Deletes a folder that's empty here. Files in it that this project doesn't know stay, and the folder with them. */
+  async removeDir(p, path) {
+    p.diskDirs.delete(path); // if it stays, the next look shows it again
+    let dir;
+    try { dir = await this.dirHandle(path, false); } catch (e) { if (gone(e)) return; throw e; }
+    const left = [];
+    for await (const [name] of dir.entries()) if (name !== '.DS_Store') left.push(name);
+    if (left.length) { p.onError?.(`${path} stays in the folder: it has files that aren't in the project (${left.slice(0, 3).join(', ')}${left.length > 3 ? ', …' : ''})`); return; }
+    await (await this.dirHandle(parentOf(path), false)).removeEntry(baseOf(path), { recursive: true });
+  }
+
+  /** Calls `changed` when something in the folder changes (Chrome 133 and later). Resolves to a function that stops it, or null. */
+  async watch(changed) {
+    if (!globalThis.FileSystemObserver) return null;
+    try {
+      const o = new FileSystemObserver(() => changed());
+      await o.observe(this.handle, { recursive: true });
+      return () => o.disconnect();
+    } catch { return null; }
+  }
+}
+
+const sameData = (a, b) => a === b || (!!a && !!b && a.length === b.length && sameBytes(a, b));
+function sameBytes(a, b) {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Has this folder more than a project can have (it's read into memory)? Stops looking as soon as it knows; reads no file. */
+export const tooBig = async (handle) => !(await new FolderBackend(handle).listing({ limited: true }));
+
+/** Gets access to a project's folder; asks for the permission if needed (call from a click). Throws if there's none. */
+export async function openFolderAccess(meta, { ask = true } = {}) {
+  const h = meta.handle;
+  if (meta.kind !== 'folder' || !h.queryPermission || (await h.queryPermission({ mode: 'readwrite' })) === 'granted') return;
+  if (!ask || (await h.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error(`No access to the folder ${meta.name}`);
 }
 
 /* ------------------------------------------------------------------ a project */
@@ -204,13 +335,114 @@ export class Project {
     this.dirty = new Set();
     this.timer = 0;
     this.saving = Promise.resolve();
-    /** Called with (path, source) after a change; source: 'ui' | 'editor' | 'program'. */
+    /** Called with (path, source) after a change; source: 'ui' | 'editor' | 'program' | 'disk' (changed in the folder). */
     this.onChange = null;
     this.onError = null;
     // An untrusted folder: what programs change stays in memory (the overlay) until it's applied or discarded.
     this.untrusted = meta.kind === 'folder' && !meta.trusted;
     this.overlay = new Map(); // path -> what was there before: { file } | { dir: true } | null (nothing)
+    // An opened folder can change from outside:
+    this.disk = new Map();      // path -> { data, mtime, size }: the file as last seen in the folder
+    this.diskDirs = new Set();  // the folders seen there
+    this.conflicts = new Set(); // changed here and in the folder: not written until resolve()
+    this.stale = new Set();     // changed by a program (overlay), and since then in the folder
+    this.onConflict = null;     // called when `conflicts` changes
+    this.beforeSync = null;     // called before changes from the folder come in (the editor's text goes into the project)
+    this.stopWatching = null;
+    this.closed = false;
   }
+
+  /* -------------------------------------------------------------- changes from outside (an opened folder) */
+
+  /** What the user has at a path, without what programs changed in an untrusted folder: { file } | { dir: true } | null. */
+  own(path) {
+    if (this.overlay.has(path)) return this.overlay.get(path);
+    const f = this.files.get(path);
+    return f ? { file: f } : this.dirs.has(path) ? { dir: true } : null;
+  }
+  sawOnDisk(path, seen) { if (seen) this.disk.set(path, seen); else this.disk.delete(path); }
+  sawDir(path) { for (let d = path; d; d = parentOf(d)) this.diskDirs.add(d); }
+  conflict(path) { if (!this.conflicts.has(path)) { this.conflicts.add(path); this.onConflict?.(); } }
+  settled(path) { if (this.conflicts.delete(path)) this.onConflict?.(); }
+
+  /** Makes the folder's version of a file the project's. A program's version stays in front of it (overlay). */
+  takeFromDisk(path) {
+    const seen = this.disk.get(path), file = seen && { data: seen.data, mtime: seen.mtime };
+    this.dirty.delete(path);
+    if (this.overlay.has(path)) { this.overlay.set(path, file ? { file } : null); return; }
+    if (file) {
+      for (let d = parentOf(path); d; d = parentOf(d)) this.dirs.add(d);
+      this.files.set(path, file);
+    } else this.files.delete(path);
+    if (path === CONFIG_FILE) this.readConfig();
+    this.onChange?.(path, 'disk');
+  }
+
+  /** Changed on both sides: keep this project's version (true) or take the folder's (false). */
+  resolve(path, mine) {
+    if (!this.conflicts.delete(path)) return;
+    if (mine) this.markDirty(path); else this.takeFromDisk(path);
+    this.onConflict?.();
+  }
+
+  /**
+   * Looks at the folder and takes over what changed there. Resolves to the changed paths (files). It takes turns with
+   * saving, so what this project writes doesn't count as a change from outside.
+   */
+  sync() {
+    if (!this.backend.rescan) return Promise.resolve([]);
+    this.nextSync ??= new Promise((resolve, reject) => {
+      this.saving = this.saving.then(async () => {
+        this.nextSync = null; // (a change after this needs another look)
+        const found = await this.backend.rescan(this);
+        resolve(this.closed ? [] : this.takeOver(found));
+      }).catch(reject);
+    });
+    return this.nextSync;
+  }
+
+  takeOver({ files, dirs }) {
+    this.beforeSync?.();
+    const taken = [];
+    const conflicts = this.conflicts.size;
+    let asked = false;
+    for (const [path, seen] of [...files].sort((a, b) => !!a[1] - !!b[1])) { // deleted ones first
+      if (this.overlay.has(path) && sameData(this.files.get(path)?.data, seen?.data)) { this.overlay.delete(path); this.stale.delete(path); }
+      const was = this.disk.get(path), own = this.own(path)?.file;
+      this.sawOnDisk(path, seen);
+      if (sameData(own?.data, seen?.data)) { if (this.conflicts.delete(path)) asked = true; continue; } // the same on both sides
+      if (this.overlay.has(path)) this.stale.add(path);
+      if (this.conflicts.has(path)) { asked = true; continue; } // (still to be answered, with the folder's newest version)
+      if (sameData(was?.data, seen?.data)) continue;            // only its time changed
+      if (!sameData(own?.data, was?.data)) { this.conflicts.add(path); continue; }
+      this.takeFromDisk(path);
+      if (!this.overlay.has(path)) taken.push(path);
+    }
+    const lost = [...this.diskDirs].filter((d) => !dirs.has(d)).sort((a, b) => b.length - a.length);
+    const added = [...dirs].filter((d) => !this.diskDirs.has(d)).sort((a, b) => a.length - b.length);
+    this.diskDirs = new Set(dirs);
+    for (const d of lost) {
+      if (this.overlay.has(d)) { this.overlay.set(d, null); continue; }
+      if (!this.dirs.has(d) || [...this.files.keys(), ...this.dirs].some((k) => k.startsWith(d + '/'))) continue; // in use here
+      this.dirs.delete(d);
+      this.onChange?.(d, 'disk');
+    }
+    for (const d of added) {
+      if (this.overlay.has(d)) { if (!this.overlay.get(d)) this.overlay.set(d, { dir: true }); continue; }
+      if (this.exists(d)) continue;
+      this.dirs.add(d);
+      this.onChange?.(d, 'disk');
+    }
+    if (asked || this.conflicts.size !== conflicts) this.onConflict?.();
+    return taken;
+  }
+
+  /** Reports changes in the folder as they happen, where the browser can. */
+  async watch(changed) {
+    const stop = await this.backend.watch?.(changed);
+    if (this.closed) stop?.(); else this.stopWatching = stop ?? null;
+  }
+  close() { this.closed = true; this.stopWatching?.(); this.stopWatching = null; }
 
   /** Is this change a program's change in an untrusted folder (kept in the overlay, not saved)? */
   held(source) { return this.untrusted && source === 'program'; }
@@ -222,13 +454,21 @@ export class Project {
   /** Marks a change: saved later, or kept in the overlay. */
   touch(path, source) {
     if (this.held(source)) this.remember(path);
-    else { this.overlay.delete(path); this.markDirty(path); }
+    else {
+      this.overlay.delete(path);
+      if (this.stale.delete(path)) this.conflict(path); // a program's version, edited: the folder has a newer one
+      this.markDirty(path);
+    }
   }
 
   /** Saves what programs changed (untrusted folder). */
   applyOverlay() {
-    for (const path of this.overlay.keys()) this.markDirty(path);
+    const paths = [...this.overlay.keys()];
     this.overlay.clear();
+    for (const path of paths) {
+      if (this.stale.delete(path)) this.conflict(path); // changed in the folder too: ask
+      this.markDirty(path);
+    }
     return this.flush();
   }
 
@@ -242,6 +482,7 @@ export class Project {
     }
     for (const [path, was] of entries) if (was?.file) for (let d = parentOf(path); d; d = parentOf(d)) this.dirs.add(d);
     this.overlay.clear();
+    this.stale.clear();
     this.readConfig();
   }
 
@@ -259,14 +500,8 @@ export class Project {
 
   /** Opens a project from its meta. For a folder, asks for permission if needed (call from a click). */
   static async open(meta, { ask = true } = {}) {
-    let backend;
-    if (meta.kind === 'folder') {
-      const h = meta.handle;
-      if (h.queryPermission && (await h.queryPermission({ mode: 'readwrite' })) !== 'granted') {
-        if (!ask || (await h.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error(`No access to the folder ${meta.name}`);
-      }
-      backend = new FolderBackend(h);
-    } else backend = new BrowserBackend(meta.id);
+    await openFolderAccess(meta, { ask });
+    const backend = meta.kind === 'folder' ? new FolderBackend(meta.handle) : new BrowserBackend(meta.id);
     const p = new Project(meta, backend);
     await backend.load(p);
     for (const path of p.files.keys()) for (let d = parentOf(path); d && !p.dirs.has(d); d = parentOf(d)) p.dirs.add(d);
@@ -433,7 +668,7 @@ export class Project {
   /**
    * The drives the emulated PC sees: C: = the project, plus pasm.json "drives" ({ "D": "assets" }, folders of the project).
    * Only files and folders whose path consists of valid 8.3 names are visible. Returns
-   * { letters: { C: { root, files: [{ path, data, mtime }], dirs: [path] } }, problems: [text] }.
+   * { letters: { C: { root, files: [{ path, data, mtime }], dirs: [path], hidden: [path] } }, problems: [text] }.
    */
   dosDrives() {
     const { roots, problems } = this.driveRoots();
@@ -493,7 +728,33 @@ export class Project {
       const f = this.files.get(p);
       files.push({ path: dos, data: f.data, mtime: f.mtime });
     }
-    return { root, files, dirs };
+    return { root, files, dirs, hidden: this.hiddenIn(root) };
+  }
+
+  /** The folders of a drive view (rooted at `root`; DOS paths) that have something DOS can't see: long names, or names that differ only in case. */
+  hiddenIn(root) {
+    const pre = root ? root + '/' : '', out = new Set(), seen = new Set();
+    for (const p of [...this.dirs, ...this.files.keys()]) {
+      if (!p || !p.startsWith(pre)) continue;
+      const parts = p.slice(pre.length).split('/'), name = parts.pop();
+      if (!parts.every(isDosName)) continue;
+      const dir = parts.join('\\').toUpperCase(), path = `${dir}\\${name.toUpperCase()}`;
+      if (!isDosName(name) || seen.has(path)) out.add(dir);
+      seen.add(path);
+    }
+    return [...out];
+  }
+
+  /**
+   * A program deleted a file or folder. A folder with files that DOS can't see stays, with those files (DOS doesn't
+   * delete such a folder, but the files can be newer than what it knew). Returns false if it stayed.
+   */
+  removeForDos(path) {
+    const inside = [...this.files.keys(), ...this.dirs].filter((p) => p.startsWith(path + '/'));
+    const visible = (p) => p.slice(path.length + 1).split('/').every(isDosName);
+    if (inside.every(visible)) { this.remove(path, 'program'); return true; }
+    for (const p of inside) if (this.files.has(p) && visible(p)) this.remove(p, 'program');
+    return false;
   }
 
   /** The project path of a DOS path on a drive view (rooted at `root`): an existing file whose name matches, or a new name. */

@@ -109,6 +109,14 @@ EXPORT(pa_set_seg) void pa_set_seg(int seg, uint32_t v) { if (!M.cpu.pe()) M.cpu
 EXPORT(pa_mouse_info) int32_t *pa_mouse_info() { M.mouseSnap(); return M.mouseInfo; }
 /** After an autoexec program ended: the machine goes on (its memory and interrupt vectors stay). */
 EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.exitCode = 0; M.cpu.halted = 0; }
+// batch files (js/core/batch.js): text as a DOS program prints it (from the load buffer), and CLS
+EXPORT(pa_dos_print) void pa_dos_print(uint32_t len) { M.dosPrint(loadBuf, len < sizeof loadBuf ? len : sizeof loadBuf); }
+EXPORT(pa_cls) void pa_cls() { M.dosCls(); }
+EXPORT(pa_stdout_redirect) void pa_stdout_redirect(int on) { M.stdoutRedirected = on != 0; }
+/** Standard input's redirected bytes (-1: the keyboard) and how many of them were read. */
+EXPORT(pa_stdin_len) int pa_stdin_len() { return M.stdinRedirected ? int(M.stdinLen) : -1; }
+EXPORT(pa_stdin_pos) uint32_t pa_stdin_pos() { return M.stdinPos; }
+EXPORT(pa_stdin_seek) void pa_stdin_seek(uint32_t pos) { M.stdinPos = pos < M.stdinLen ? pos : M.stdinLen; }
 EXPORT(pa_run) int pa_run(double budget) { return M.run(budget); }
 // the JIT (see Machine::jitLoop): on/off, flush, drop one entry, bytes written by the host (JS), where things are
 EXPORT(pa_jit_enable) void pa_jit_enable(int on) { M.jitEnable(on != 0); }
@@ -185,6 +193,8 @@ EXPORT(pa_get_out_len) uint32_t pa_get_out_len() { return M.outLen; }
 EXPORT(pa_clear_out) void pa_clear_out() { M.outLen = 0; }
 EXPORT(pa_get_skip_bp) int pa_get_skip_bp() { return M.skipBreakpointOnce; }
 EXPORT(pa_set_skip_bp) void pa_set_skip_bp(int v) { M.skipBreakpointOnce = uint8_t(v != 0); }
+/** Whether run() stops (R_START) where a program starts that the running one loaded itself. */
+EXPORT(pa_collect) void pa_collect(int on) { M.collecting = uint8_t(on != 0); if (!on) M.startPsp = 0; }
 EXPORT(pa_set_stop_on_int3) void pa_set_stop_on_int3(int v) { M.stopOnInt3 = uint8_t(v != 0); }
 
 // CPU
@@ -212,6 +222,8 @@ EXPORT(pa_audio_render) int pa_audio_render() { return M.renderAudio(audioSilent
 EXPORT(pa_audio_silent) int pa_audio_silent() { return audioSilent; }
 EXPORT(pa_audio_sync) void pa_audio_sync() { M.syncAudio(); }
 EXPORT(pa_pit_now) double pa_pit_now() { return M.pitNow(); }
+/** Skipping rounds of loops that only wait (on by default; the result is the same either way). */
+EXPORT(pa_idle_skip) void pa_idle_skip(int on) { M.idleSkip = on != 0; }
 EXPORT(pa_idled) double pa_idled() { return M.idled; }
 
 // MIDI

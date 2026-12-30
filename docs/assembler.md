@@ -311,6 +311,22 @@ a `%define` with parameters is written out where it's used.
 When NASM macros are converted to FASM, the parameters take their names from the
 comment of the `%macro` line (as above) when it lists one name per parameter.
 
+### Macros that FASM can't express
+
+FASM has nothing like `%0`, `%rotate`, `%-1`, `%push` or `%rmacro`. When NASM source is converted, a macro that needs one of
+them becomes a comment, and so does each use, followed by the instructions it makes. The program stays the same:
+
+```nasm
+; %macro cc 1
+; j%-1 %%s
+; %%s:
+; %endmacro
+
+; cc e
+        jne ..@1.s
+..@1.s:
+```
+
 ## Structures
 
 Names for the places in a block of data, instead of numbers.
@@ -407,8 +423,8 @@ Each has an opposite with `n` (`%ifndef`, `%ifnidn`, …) and a form for further
 - `a eqtype b`: the same kind of operand (number, register, text, memory)?
 - `defined name`: does the label or constant exist? `used name`: does anything use it?
 
-When NASM source is converted to FASM, conditions inside macros become `if`; those FASM has nothing for (such as
-`%ifnum`) stay as they are and need a change by hand.
+When NASM source is converted to FASM, conditions inside macros become `if`. FASM has nothing for some of them (such
+as `%ifnum`): a macro with one of those is [written out where it's used](#macros-that-fasm-cant-express).
 
 ## Repeating
 

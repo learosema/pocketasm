@@ -55,8 +55,14 @@ export class RemoteMachine {
     this.breakpoints = new RemoteBreakpoints(() => {
       if (bpQueued) return;
       bpQueued = true;
-      queueMicrotask(() => { bpQueued = false; this._post({ cmd: 'breakpoints', list: [...this.breakpoints] }); });
+      queueMicrotask(() => { bpQueued = false; this._post({ cmd: 'breakpoints', list: [...this.breakpoints], sources: this.batchBreakpoints }); });
     });
+    /** Breakpoints in programs that a batch file starts from source: { file: [offsets] }, sent along with `breakpoints`. */
+    this.batchBreakpoints = {};
+    /** The batch file that runs: { file, line, program, done, programs: [{ key, base }] } or null (see core/batch.js). */
+    this.batch = null;
+    /** What a DOS call of the program is waiting for ('D:\\GAMES'), if it takes a while, else null. */
+    this.reading = null;
     this.ready = new Promise((resolve) => { this._readyResolve = resolve; });
     this.worker.onmessage = (e) => this._message(e.data);
     this.worker.onerror = (e) => { console.error('emulator worker:', e.message); };
@@ -89,6 +95,8 @@ export class RemoteMachine {
       for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
       if (s.frame) this.frame = s.frame;
       if (s.video) this.video = s.video;
+      this.batch = s.batch;
+      this.reading = s.reading;
       this.mouse = s.mouse;
       this.fpu = s.fpu;
       this.sse = s.sse;
@@ -109,8 +117,12 @@ export class RemoteMachine {
       if (msg.error) p?.reject(new Error(msg.error)); else p?.resolve(msg.result);
     } else if (msg.type === 'fs') {
       this.onFsChanges?.(msg.changes); // what the program changed on the project's drives
+    } else if (msg.type === 'disks') {
+      this.onDiskChanges?.(msg.changed); // { disk id: how many files and folders programs changed }
     } else if (msg.type === 'midi') {
       this.onMidi?.(msg.messages);
+    } else if (msg.type === 'program') {
+      this.onProgram?.(msg.program);
     } else if (msg.type === 'stop') {
       this.onStop?.(msg.result);
     }
@@ -120,15 +132,19 @@ export class RemoteMachine {
    * Load a program (resets the machine). Rejects if it doesn't fit into memory. Options: cmdline (the PSP command
    * line), stdin (text read as standard input, like `prog < file`; empty or null = the keyboard), exe (an MZ file),
    * cwd (the current directory it starts in, e.g. 'C:\\GAMES'), path (its own full DOS path, after the environment),
-   * autoexec (programs that run first and may stay resident: [{ bytes, cmdline, path, cwd }]), memory ({ xms, ems } in KB).
+   * autoexec (programs that run first and may stay resident: [{ bytes, cmdline, path, cwd }]), memory ({ xms, ems } in KB),
+   * batch (a batch file instead of a program: { path, args, sources }),
+   * collect (onProgram(program) gets each program that this one loads and starts itself, see collect.js, until collectStop()).
    */
-  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {} } = {}) {
+  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory });
+    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch, collect });
     /** Where the autoexec programs ended up: [{ psp, resident }]. */
     this.autoexecInfo = res?.autoexec || [];
   }
+
+  collectStop() { return this._call('collectStop'); }
 
   /** The whole machine (see Machine.saveState, plus the files the program wrote). A running program goes on. */
   saveState() { return this._call('saveState'); }
@@ -141,9 +157,21 @@ export class RemoteMachine {
 
   /* ------------------------------------------------------------ DOS drives */
 
-  /** Replaces the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } (DOS paths). */
+  /** Replaces the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path], hidden: [folders with files DOS can't see] }, D: … } (DOS paths). */
   setDrives(letters) { return this._call('setDrives', { letters }); }
-  /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true }]. */
+  /** Folders of the device as drives: [{ letter, id, handle (a FileSystemDirectoryHandle) }] replaces all of them. A project's drive with the same letter hides one. */
+  setDisks(list) { return this._call('setDisks', { list }); }
+  /** Writes what programs changed on a disk to its folder: { written, conflicts, errors, denied } (see DiskDrive.apply). */
+  applyDisk(disk, force = false) { return this._call('applyDisk', { disk, force }); }
+  /** A folder of a disk (a DOS path, '' = the root): [{ name, path, dir, size, changed } | { name, dir, hidden: true }]. */
+  listDisk(disk, path) { return this._call('listDisk', { disk, path }); }
+  /** The first `max` bytes of a file on a disk: { data, size }, or null. */
+  readDisk(disk, path, max) { return this._call('readDisk', { disk, path, max }); }
+  /** What the user does with a disk's files: 'edit', 'save', 'make', 'rename', 'remove', 'count', 'refresh' with DiskDrive's arguments. */
+  editDisk(disk, what, ...args) { return this._call('editDisk', { disk, what, args }); }
+  /** Forgets what programs changed on a disk. */
+  discardDisk(disk) { return this._call('discardDisk', { disk }); }
+  /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true } | { letter, hidden: [path] }]. */
   fsApply(changes) { if (changes.length) this._post({ cmd: 'fsApply', changes }); }
 
   /** Instructions per virtual video frame (the CPU speed). */

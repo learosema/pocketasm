@@ -96,6 +96,8 @@ const KNOWN = [
   /^fprem1? \(-1e-300, 1e-310\): r0/,                   // QEMU computes x - y * trunc(x / y) in doubles; this is exact
   /^fprem1? \([^,]+, 1e-310\): r0/,                    // a huge quotient: QEMU's x / y overflows (inf, NaN)
   /^fprem1 \(1e300, /,                                  // fprem1's partial step: QEMU differs
+  // Unicorn's build for Windows takes the wrong neighbour sometimes: -7.25 rem 2 = 2.75 (it's 0.75, as we and Linux say)
+  ...(process.platform === 'win32' ? [/^fprem1 /] : []),
   /^ffree, fincstp, fdecstp: r1/,                       // a freed register is empty (a stack fault); QEMU ignores the tags
 ];
 

@@ -13,7 +13,7 @@
 
 namespace pa {
 
-enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING };
+enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING, R_START };
 
 class Machine {
 public:
@@ -98,11 +98,18 @@ public:
   /* DOS memory and processes (dos.cpp) */
   uint32_t curPsp = 0;      // the running program's PSP
   uint32_t lastReturn = 0;  // INT 21h/4Dh: the last program's return code (AL) and how it ended (AH: 0 normal, 3 resident)
+  // collecting (js/collect.js): programs that the running one loads itself and starts with a jump, without EXEC
+  uint8_t collecting = 0;   // set by the host: run() returns R_START at the first instruction of such a program
+  uint32_t startPsp = 0;    // a PSP that INT 21h/55h or 50h made current, until its program starts (0: none)
+  void awaitStart(uint32_t psp);
+  bool startsAt(uint32_t sel) const;
   void dosInit();
   uint32_t startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_t envSeg, const uint8_t *tail, bool fromGuest, bool loadOnly = false);
   uint32_t loadedRegs[4] = {}; // INT 21h/4B01h: the loaded program's SS, SP, CS, IP
   uint32_t loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t seg, uint32_t reloc);
   void endProgram(uint32_t code, bool resident, uint32_t keep, const char *reason);
+  void dosPrint(const uint8_t *s, uint32_t len); // (for batch files: text on the screen, CLS)
+  void dosCls();
   bool atTopLevel() const { return execDepth == 0; }
 
   /* memory above 1 MB (extmem.cpp): XMS and EMS sizes in KB, applied by reset() */
@@ -165,6 +172,10 @@ public:
   uint8_t stdinBuf[STDIN_CAP];
   uint32_t stdinLen = 0, stdinPos = 0;
   bool stdinRedirected = false;
+  bool stdoutRedirected = false; // batch files: "program > file"
+  static constexpr int32_t EV_STDOUT = 0x2000; // host_dos(): a character for standard output (returns 0: to the screen)
+  static constexpr int32_t HOST_WAIT = 0x4000; // host_dos() returns it: the drive has to be read first, try the call again
+  void stdoutChar(uint32_t c);
 
   /*
    * The JIT (the x86 -> wasm generator is in JS: js/core/jit/). In plain real mode, without breakpoints or stepping,
@@ -222,6 +233,7 @@ public:
   void poke(uint32_t a, uint8_t v); // the debugger edits a byte (a physical address)
   JitEntry &jitSlot(uint32_t key) { return jitE[(key ^ (key >> 14) ^ (key >> 20)) & (JIT_SLOTS - 1)]; }
 
+  uint8_t idleSkip = 1;
   uint32_t portIn(uint32_t p, int sz);
   void portOut(uint32_t p, int sz, uint32_t v);
   bool hle(int n);
@@ -349,6 +361,17 @@ private:
   void jitLoop(double limit);
   bool canWake() const;
   void idleUntil(double limit);
+  // idle skipping (skipIdle)
+  double idleNext = 0, idleGap = 0;   // instruction count of the next try, and how far the one after it is if it fails
+  double watchUntil = 0;              // what the watched round read stays the same until this instruction count
+  bool watchPhase = false;            // it read the display enable bit, which changes every 16 instructions
+  static constexpr uint32_t WATCH_MAX = 64;
+  uint32_t watchAddr[WATCH_MAX], watchN = 0; // the bytes it wrote
+  uint8_t watchVal[WATCH_MAX];
+  void watchPort(uint32_t p);
+  bool watchCall(int n) const;
+  void watchWrite(uint32_t a, uint32_t n);
+  void skipIdle(double limit);
   bool int10(uint32_t ah, uint32_t al);
   void int10Palette(uint32_t al);
   bool int1a(uint32_t ah);

@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skipReason, startServer, launch, openApp, setSource, app, waitForStop, ready, run } from './harness.mjs';
+import { part, demo, demoExe } from '../parts_demo.mjs';
 import { EXAMPLES } from '../../js/examples.js';
 import { assemble } from '../../js/asm.js';
 import { makeZip } from '../../js/zip.js';
@@ -298,8 +299,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
         const before = (await page.evaluate(() => window.__pocketasm.machine.audioStats())).underruns;
         await page.waitForTimeout(3000);
         const after = (await page.evaluate(() => window.__pocketasm.machine.audioStats())).underruns;
+        await page.click('#btn-pause'); // (first: a melody that goes on would take the next tests' keys)
         assert.ok(after - before <= 1, `${after - before} audio underruns in 3 s`);
-        await page.click('#btn-pause');
       });
     });
 
@@ -341,39 +342,74 @@ describe('UI (browser)', { skip: skipReason }, () => {
     });
 
     describe('snippets and templates', () => {
-      it('shows and inserts the snippets in FASM syntax in FASM mode (macro parameters named, comments kept)', async () => {
+      it('shows the snippets in FASM syntax in FASM mode (macro parameters named, comments kept)', async () => {
         page.once('dialog', (d) => d.dismiss()); // don't convert the current program
         await settings(page, () => page.check('#set-syntax input[value=fasm]'));
         await openView(page, 'snippets');
         await page.fill('#snipsearch', 'setdac');
-        await page.waitForFunction(() => /macro setdac index, r, g, b/.test(document.querySelector('#sniplist').textContent));
-        await setSource(page, '');
         await page.click('#sniplist li:has-text("setdac")');
-        const code = await app(page, (p) => p.editor.value);
+        const code = await page.textContent('#snippage code');
         assert.match(code, /macro setdac index, r, g, b \{\s*; index, r, g, b/);
         assert.doesNotMatch(code, /%macro|%1/);
+        assert.equal(await page.textContent('.snip-bar span'), 'FASM');
         await settings(page, () => page.check('#set-syntax input[value=nasm]')); // (no question when switching to NASM)
-        await page.evaluate(() => { const i = document.querySelector('#snipsearch'); i.value = ''; i.dispatchEvent(new Event('input')); });
+        assert.match(await page.textContent('#snippage code'), /%macro setdac 4/); // (the open page follows)
+        await page.fill('#snipsearch', '');
       });
 
-      const insertSkeleton = async () => {
+      it('a source with an error is not converted to FASM: the syntax stays, and a message says where', async () => {
+        const src = 'org 100h\n%rmacro m 1\n  m %1\n%endmacro\n  m 1';
+        await setSource(page, src);
+        const messages = [], answer = (d) => { messages.push(d.message()); d.accept(); };
+        page.on('dialog', answer);
+        await settings(page, async () => {
+          await page.click('#set-syntax input[value=fasm]');
+          assert.equal(await page.isChecked('#set-syntax input[value=nasm]'), true);
+        });
+        page.off('dialog', answer);
+        assert.match(messages[1], /can't be converted\. Line 5: macro nesting too deep/);
+        assert.equal(await app(page, (p) => p.editor.value), src);
+      });
+
+      it('a click opens a page: the text, the code, Copy, related ones; the source stays as it is', async () => {
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        const src = 'org 100h\n        nop\n';
+        await setSource(page, src);
         await openView(page, 'snippets');
-        await page.locator('#sniplist li', { hasText: 'COM program skeleton' }).click();
-        return app(page, (p) => p.editor.value);
-      };
-
-      it('inserts the COM skeleton without a second org into existing code', async () => {
-        await setSource(page, 'org 100h\n        nop\n');
-        const text = await insertSkeleton();
-        assert.equal((text.match(/^\s*org\b/gm) || []).length, 1, text);
+        await page.click('#sniplist li:has-text("COM program skeleton")');
+        assert.ok(await page.locator('#snippage').isVisible() && await page.locator('#editor').isHidden());
+        assert.match(await page.textContent('#snippage'), /The start of a \.COM program\..*Changes.*nothing.*See also/s);
+        await page.click('#snippage [data-snip=copy]');
+        await page.waitForFunction(() => /^Copied “COM program skeleton”$/.test(document.getElementById('status').textContent));
+        const copied = (await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n'); // (Windows' clipboard has its own line ends)
+        assert.match(copied, /^org 100h\nbits 16\n[^]*\bret\b/);
+        assert.equal(copied.trimEnd(), await page.textContent('#snippage code'));
+        await page.click('#snippage [data-snip=see]:has-text("Exit to DOS")');
+        assert.match(await page.textContent('#snippage h2'), /Exit to DOS/);
+        assert.equal(await page.locator('.edtab:has-text("COM program skeleton")').count(), 0); // (one tab for the snippets)
+        await page.click('#snippage [data-tag=dos]');
+        assert.equal(await page.inputValue('#snipsearch'), 'dos');
+        await page.fill('#snipsearch', '');
+        await page.click('.edtab button[aria-label^="Close Exit to DOS"]');
+        assert.ok(await page.locator('#editor').isVisible() && await page.locator('#snippage').isHidden());
+        assert.equal(await app(page, (p) => p.editor.value), src);
       });
 
-      it('inserts the full COM skeleton, ending with ret, into an empty editor', async () => {
-        await setSource(page, '');
-        const text = await insertSkeleton();
-        assert.match(text, /org 100h/);
-        assert.match(text, /\bret\b/);
-        assert.doesNotMatch(text, /4C00h/i);
+      it('your own snippets have a description to edit, and are deleted on their page', async () => {
+        const src = 'org 100h\n        inc ax\n        ret\n';
+        await setSource(page, src);
+        page.once('dialog', (d) => d.accept('My <own> one'));
+        await openView(page, 'snippets');
+        await page.click('#btn-snip-save');
+        assert.equal(await page.textContent('#snippage h2'), 'My <own> one');
+        assert.equal(await page.textContent('#snippage code'), src.trimEnd());
+        await page.fill('#snippage textarea', 'Adds one. Twice is two.');
+        assert.match(await page.textContent('#sniplist li:first-child'), /My <own> oneyours · Adds one\.$/);
+        assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('pocketasm.snippets'))[0].description), 'Adds one. Twice is two.');
+        page.once('dialog', (d) => d.accept());
+        await page.click('#snippage [data-snip=delete]');
+        assert.equal(await page.locator('#sniplist li:has-text("My <own> one")').count(), 0);
+        assert.ok(await page.locator('#editor').isVisible());
       });
     });
 
@@ -428,7 +464,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.keyboard.press('Escape');
       assert.ok(await page.locator('#about').isHidden());
       await page.click('#btn-settings');
-      assert.ok(await page.locator('#set-about').isHidden(), 'the menu bar has it');
+      await page.locator('#set-about').scrollIntoViewIfNeeded();
+      assert.match(await page.locator('#set-about').innerText(), /About PocketASM\s+Local copy$/, 'the settings show the version too');
       assert.deepEqual(page.errors, []);
       await page.context().close();
     });
@@ -509,6 +546,59 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.equal(await page.locator('.edtab:has-text("Export")').count(), 0);
     });
 
+    it('Build writes the open source file\'s program next to it, without running it', async () => {
+      const files = () => app(page, (p) => [...p.project.files.keys()].filter((f) => /\.(com|exe|img)$/i.test(f)).sort());
+      const open = (name, src) => app(page, `(p) => { p.project.write('${name}', ${JSON.stringify(src)}); p.explorer.render(); p.openFile('${name}'); }`);
+      const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      const mainFile = await app(page, (p) => p.project.config.main);
+      await open('sub/mode13.asm', 'org 100h\n mov ax, 13h\n int 10h\n ret\n');
+      await page.click('#btn-build');
+      await says(/^MODE13\.COM built, 6 bytes$/);
+      assert.deepEqual(await app(page, (p) => [...p.project.read('sub/MODE13.COM')]), [0xb8, 0x13, 0, 0xcd, 0x10, 0xc3]);
+      assert.equal(await app(page, (p) => p.project.config.main), mainFile);
+      assert.equal(await app(page, (p) => !!p.machine.coreRunning), false);
+      // changed (typed, not saved yet) and built again with the key: its own file is replaced without a question
+      const asked = [];
+      let answer = false;
+      const onDialog = (d) => { asked.push(d.message()); return answer ? d.accept() : d.dismiss(); };
+      page.on('dialog', onDialog);
+      await setSource(page, 'org 100h\n mov ax, 3\n int 10h\n nop\n ret\n');
+      await page.keyboard.press('Control+Shift+B');
+      await says(/^MODE13\.COM built, 7 bytes$/);
+      assert.deepEqual(asked, []);
+      // one that Build didn't write: it asks
+      await app(page, (p) => p.project.write('sub/MODE13.COM', new Uint8Array([0x90, 0xc3])));
+      await page.click('#btn-build');
+      await says(/^MODE13\.COM kept as it is$/);
+      assert.match(asked[0], /There is a MODE13\.COM already, and Build didn’t write it \(2 bytes\)/);
+      assert.equal(await app(page, (p) => p.project.read('sub/MODE13.COM').length), 2);
+      answer = true;
+      await page.click('#btn-build');
+      await says(/^MODE13\.COM built, 7 bytes$/);
+      page.off('dialog', onDialog);
+      // a boot sector, an .exe (from the menu), an error
+      await open('boot.asm', 'org 7C00h\n jmp $\n');
+      await page.click('#btn-build');
+      await says(/^BOOT\.IMG built/);
+      await open('big.asm', 'segment code\n..start: mov ax, 4C00h\n int 21h\nsegment stack stack\n resb 64\n');
+      await app(page, (p) => p.project.setConfig({ files: { 'big.asm': { format: 'mz' } } }));
+      await page.click('#menubar > button:has-text("Run")');
+      await page.click('.menu-drop button:has-text("Build")');
+      await says(/^BIG\.EXE built/);
+      await open('bad.asm', 'org 100h\n nop\n bogus\n');
+      await page.click('#btn-build');
+      await says(/^bad\.asm not built: line 3: /);
+      assert.deepEqual(await files(), ['BIG.EXE', 'BOOT.IMG', 'sub/MODE13.COM']);
+      // a file that the main file includes: the main file is built, with the name in "output"
+      await open('part.asm', ' nop\n');
+      await app(page, (p) => { p.project.write('whole.asm', 'org 100h\n%include "part.asm"\n ret\n'); p.project.setConfig({ main: 'whole.asm', output: 'bin/GAME.COM' }); p.openFile('part.asm'); });
+      await page.click('#btn-build');
+      await says(/^GAME\.COM built, 2 bytes$/);
+      // back to how the other tests need it
+      await app(page, `(p) => { p.project.setConfig({ main: ${JSON.stringify(mainFile)}, output: undefined, files: undefined }); for (const f of ['sub', 'bin', 'boot.asm', 'BOOT.IMG', 'big.asm', 'BIG.EXE', 'bad.asm', 'part.asm', 'whole.asm']) p.project.remove(f); p.explorer.render(); p.openFile('main.asm'); }`);
+      assert.deepEqual(page.errors, []);
+    });
+
     it('counts the problems in the status bar and goes to the first one', async () => {
       await setSource(page, 'org 100h\n  nop\n  bogus\n  ret\n');
       await page.waitForFunction(() => document.querySelector('#sb-problems').textContent === '1 problem');
@@ -586,6 +676,309 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('Import: a START.BAT next to a program becomes the main file; Run works through it (#98)', async () => {
+    const page = await openApp(browser, server.url);
+    const com = assemble('org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  ret\nmsg db "demo$"\n').bytes;
+    await page.setInputFiles('#ld-file', [
+      { name: 'DEMO.COM', mimeType: 'application/octet-stream', buffer: Buffer.from(com) },
+      { name: 'START.BAT', mimeType: 'application/octet-stream', buffer: Buffer.from('@echo off\r\necho go\r\ndemo\r\n') },
+    ]);
+    await page.waitForFunction(() => window.__pocketasm.project?.config?.main === 'START.BAT' && window.__pocketasm.settled);
+    assert.match(await page.textContent('#sb-status'), /START\.BAT is the main file/);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'go\r\ndemo', null, { timeout: 5000 });
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('phone and tablet: the editor uses the height above the device\'s keyboard, the cursor line stays in view (#169)', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true, init: () => {
+      let h = 0;
+      const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+      Object.defineProperty(visualViewport, 'height', { get() { return real.call(this) - h; } });
+      window.keyboardHeight = (n) => { h = n; visualViewport.dispatchEvent(new Event('resize')); };
+    } });
+    await setSource(page, 'org 100h\n' + '        nop\n'.repeat(120));
+    /** The cursor's line on the page: top and bottom. */
+    const cursor = () => page.evaluate(() => {
+      const ed = window.__pocketasm.editor, r = ed.ta.getBoundingClientRect(), lh = ed.lineHeight(), box = ed.scroll.getBoundingClientRect();
+      const top = r.top + (ed.cursorLine() - 1) * lh;
+      return { line: ed.cursorLine(), top, bottom: top + lh, from: box.top, to: box.bottom };
+    });
+    const inView = async (limit, what) => {
+      const c = await cursor();
+      assert.ok(c.top >= c.from - 1 && c.bottom <= c.to + 1 && c.to <= limit, `${what}: ${JSON.stringify(c)}`);
+      return c;
+    };
+    const full = (await cursor()).to;
+    // a tap near the lower end, where the keyboard opens
+    const box = await page.locator('#editor').boundingBox();
+    await page.touchscreen.tap(200, box.y + box.height - 30);
+    const line = (await cursor()).line;
+    assert.ok(line > 15, `line ${line}`);
+    await page.evaluate(() => window.keyboardHeight(336));
+    assert.equal((await inView(508, 'keyboard open')).line, line);
+    // new lines, indented like the one before
+    for (let i = 0; i < 8; i++) await page.keyboard.press('Enter');
+    assert.equal((await inView(508, 'after Enter')).line, line + 8);
+    // sideways there is little room: the header and the tabs give way
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(() => window.keyboardHeight(200));
+    const low = await inView(190, 'sideways');
+    assert.ok(low.to - low.from >= 60, `${low.to - low.from}px for the code`);
+    assert.ok(await page.locator('header').isHidden());
+    // closed: the page as before, also when the field keeps the focus (Android's back button)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.keyboardHeight(0));
+    assert.equal((await cursor()).to, full);
+    assert.ok(await page.locator('header').isVisible());
+    // a tablet held sideways
+    await page.setViewportSize({ width: 1180, height: 740 });
+    await page.evaluate(() => { window.__pocketasm.editor.ta.focus(); window.keyboardHeight(400); });
+    await inView(340, 'tablet');
+    await page.evaluate(() => document.activeElement.blur());
+    assert.ok((await cursor()).to > 600, 'without the focus, the page has its height back');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('phone: the device\'s keyboard types into the program; tapped Ctrl holds for one key; F1… has F-keys and Tab (#162)', async () => {
+    // (headless Chromium has no on-screen keyboard: the test sets the height it would leave)
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true, init: () => {
+      let h = 0;
+      const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+      Object.defineProperty(visualViewport, 'height', { get() { return real.call(this) - h; } });
+      window.keyboardHeight = (n) => { h = n; visualViewport.dispatchEvent(new Event('resize')); };
+    } });
+    // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
+    await setSource(page, 'org 100h\n  xor di, di\nagain:\n  mov ah, 10h\n  int 16h\n  mov [1000h+di], ax\n  add di, 2\n  mov [0FFEh], di\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.waitForFunction(() => document.querySelector('#run-status').textContent === 'Waiting for a key…');
+    let n = 0;
+    const keys = async (count) => {
+      n += count;
+      await page.waitForFunction((n) => { const m = window.__pocketasm.machine.mem, b = window.__pocketasm.machine.loadSeg << 4; return (m[b + 0xffe] | (m[b + 0xfff] << 8)) === n * 2; }, n, { timeout: 5000 });
+      return page.evaluate(([n, count]) => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return Array.from({ length: count }, (_, i) => { const o = b + (n - count + i) * 2; return (m[o] | (m[o + 1] << 8)).toString(16).padStart(4, '0'); }); }, [n, count]);
+    };
+    const pad = page.locator('#pad'), box = (sel) => page.locator(sel).boundingBox();
+    const open = async (h) => { await page.tap('#run-keys'); await page.evaluate((h) => window.keyboardHeight(h), h); };
+    // F1…: the second page is as high as the first
+    const height = (await box('#pad')).height;
+    await pad.getByText('F1…').tap();
+    await pad.getByText('F10', { exact: true }).tap();
+    await pad.getByText('Tab', { exact: true }).tap();
+    assert.deepEqual(await keys(2), ['4400', '0f09']);
+    // what is below stays there; if the F-keys need another row than the others, it moves instead of covering them
+    const now = (await box('#pad')).height, rows = await pad.locator('.p2').evaluateAll((k) => new Set(k.map((b) => b.offsetTop)).size);
+    assert.ok(Math.abs(now - Math.max(height, rows * 44 - 4)) < 2, `${rows} rows, ${height} px before, ${now} px now`);
+    await pad.getByText('Back').tap();
+    // a tap on Ctrl holds it for the next key, a second tap releases it
+    const ctrl = pad.locator('.p1[data-code=ControlLeft]');
+    await ctrl.tap();
+    assert.equal(await page.textContent('#run-held'), 'Ctrl + next key…');
+    await ctrl.tap();
+    assert.ok(await page.locator('#run-held').isHidden());
+    await pad.getByText('Y', { exact: true }).tap();
+    assert.deepEqual(await keys(1), ['1579']);
+    // Ctrl, then the keyboard: Ctrl+C, once
+    await ctrl.tap();
+    await open(300);
+    assert.equal(await page.getAttribute('#run-keys', 'aria-pressed'), 'true');
+    assert.ok(await pad.isHidden() && await page.locator('#debugview').isHidden());
+    await page.keyboard.insertText('c');
+    await page.keyboard.insertText('c');
+    assert.deepEqual(await keys(2), ['2e03', '2e63']);
+    assert.ok(await page.locator('#run-held').isHidden());
+    await page.keyboard.insertText('Hi?');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowUp');
+    assert.deepEqual((await keys(6)).map((k) => k.toLowerCase()), ['2348', '1769', '353f', '0e08', '1c0d', '4800']);
+    // the whole picture is above the keyboard; a tap on it doesn't close the keyboard
+    let s = await box('#screen');
+    assert.ok(s.width > 350 && Math.abs(s.width / s.height - 4 / 3) < 0.02 && s.y + s.height <= 544, JSON.stringify(s));
+    await page.tap('#screen');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'typing');
+    // a lower one: the bar with Step gives way
+    await page.evaluate(() => window.keyboardHeight(480));
+    assert.ok(await page.locator('#runbar').isHidden());
+    // Android's back button closes the keyboard, the field keeps the focus
+    await page.evaluate(() => window.keyboardHeight(0));
+    await page.waitForFunction(() => !document.body.classList.contains('typing') && document.activeElement.id !== 'typing');
+    assert.ok(await pad.isVisible() && await page.locator('#runbar').isVisible());
+    // one keyboard button; a key of a connected keyboard hides the on-screen keys, and a second button brings them back
+    assert.ok(await page.locator('#btn-keys').isHidden());
+    await page.locator('#screen').focus();
+    await page.keyboard.press('q');
+    await keys(1);
+    assert.ok(await pad.isHidden());
+    await page.tap('#btn-keys');
+    assert.ok(await pad.isVisible() && await page.locator('#btn-keys').isHidden());
+    // sideways: the picture has the full height, Back and the button beside it
+    await page.setViewportSize({ width: 844, height: 390 });
+    await open(200);
+    s = await box('#screen');
+    const back = await box('#run-back'), btn = await box('#run-keys');
+    assert.ok(Math.abs(s.height - 190) < 2 && Math.abs(s.width / s.height - 4 / 3) < 0.02 && s.y >= 0, JSON.stringify(s));
+    assert.ok(back.x + back.width <= s.x && btn.x >= s.x + s.width && btn.y + btn.height <= 190);
+    await page.tap('#run-keys');
+    assert.equal(await page.getAttribute('#run-keys', 'aria-pressed'), 'false', 'the button closes it');
+    // pausing closes it too
+    await open(200);
+    await app(page, (p) => document.getElementById('btn-pause').click());
+    await page.waitForFunction(() => !document.body.classList.contains('typing'));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('Sections: the list of routines and data; a click jumps there; the cursor\'s section is marked; phones: a button (#119)', async () => {
+    const src = ['  org 100h', 'start:', '  call print', '  ret', '', ...Array(60).fill('; filler'), '', '; Prints <SI>', 'print:', '  lodsb', '  ret', 'map:', ...Array(20).fill('  db 1')].join('\n') + '\n';
+    const rows = (page) => page.$$eval('#seclist li', (l) => l.map((x) => [...x.querySelectorAll('b, i, small')].map((e) => e.textContent).join('|')));
+    const marked = (page, name) => page.waitForFunction((n) => (document.querySelector('#seclist [aria-current] b')?.textContent ?? null) === n, name);
+    const inView = (page, line) => page.evaluate((n) => { const e = window.__pocketasm.editor, y = (n - 1) * e.lineHeight() - e.scroll.scrollTop; return y >= 0 && y < e.scroll.clientHeight; }, line);
+    const page = await openApp(browser, server.url);
+    await setSource(page, src);
+    await page.click('#activity [data-view=sections]');
+    assert.deepEqual(await rows(page), ['start|2', 'print|68|Prints <SI>', 'map|71|data, 21 lines']);
+    await page.click('#seclist li:nth-child(2) button');
+    assert.equal(await app(page, (p) => p.editor.cursorLine()), 68);
+    assert.ok(await inView(page, 68));
+    assert.equal(await page.evaluate(() => document.activeElement.className), 'ed-ta', 'type on there');
+    await marked(page, 'print');
+    await app(page, (p) => p.editor.goto(3));
+    await marked(page, 'start');
+    // the list follows what is typed
+    await app(page, (p) => p.editor.insert('  call extra\nextra:\n  nop\n'));
+    await page.waitForFunction(() => document.querySelectorAll('#seclist li').length === 4);
+    // another file
+    await app(page, (p) => p.openFile('pasm.json'));
+    await page.waitForFunction(() => /No routines/.test(document.querySelector('#seclist').textContent));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+
+    const phone = await openApp(browser, server.url, { width: 390, height: 844 });
+    await setSource(phone, src);
+    assert.ok(await phone.locator('#sections').isHidden());
+    await phone.click('#btn-sections');
+    assert.equal((await rows(phone)).length, 3);
+    await phone.click('#seclist li:nth-child(2) button');
+    assert.ok(await phone.locator('#sections').isHidden());
+    assert.ok(await inView(phone, 68));
+    assert.notEqual(await phone.evaluate(() => document.activeElement.className), 'ed-ta', 'the keyboard stays closed');
+    await phone.click('#btn-sections');
+    await phone.mouse.click(60, 700);
+    assert.ok(await phone.locator('#sections').isHidden(), 'a tap elsewhere closes it');
+    assert.deepEqual(phone.errors, []);
+    await phone.context().close();
+  });
+
+  it('folding: arrows, one line with the description, typing, undo, copy, marks, the debugger, search, Fold all (#119)', async () => {
+    const src = ['  org 100h', 'start:', '  call print', '  call wait', '  ret', '', '; Prints an A', 'print:', '  mov ah, 2', "  mov dl, 'A'", '  int 21h', '  ret', '', 'wait:', '  nop', '  ret', ''].join('\n');
+    const page = await openApp(browser, server.url);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await setSource(page, src);
+    const field = () => app(page, (p) => p.editor.ta.value), text = () => app(page, (p) => p.editor.value);
+    const arrow = (line) => page.locator(`.gl[data-line="${line}"] .fold`), numbers = () => page.$$eval('.gl', (l) => l.map((x) => +x.textContent));
+    await page.waitForSelector('.gl[data-line="8"] .fold svg');
+    await arrow(8).click();
+    assert.equal(await field(), src.replace(/; Prints an A\n(print:)[^]*?ret/, '$1'));
+    assert.equal(await text(), src);
+    assert.deepEqual(await numbers(), [1, 2, 3, 4, 5, 6, 8, 13, 14, 15, 16, 17]);
+    assert.equal(await page.textContent('.hl.folded'), 'print:6 linesPrints an A');
+    // the lines, their numbers and the text field stay one above the other
+    const at = await page.evaluate(() => { const y = (e) => e.getBoundingClientRect().top; return [y(document.querySelector('.gl[data-line="14"]')), y([...document.querySelectorAll('.hl')].find((e) => /^wait/.test(e.textContent)))]; });
+    assert.ok(Math.abs(at[0] - at[1]) < 1);
+    // the assembler, the program and the file have the whole text
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    // typing below and above; undo goes back, the fold stays
+    await app(page, (p) => p.editor.goto(15));
+    await page.keyboard.press('End');
+    await page.keyboard.type(' ; x');
+    await page.keyboard.press('Enter');
+    assert.equal(await text(), src.replace('  nop', '  nop ; x\n  '));
+    assert.equal(await app(page, (p) => p.editor.cursorLine()), 16);
+    await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+    assert.equal(await text(), src);
+    await page.keyboard.press('Control+y');
+    assert.equal(await text(), src.replace('  nop', '  nop ; x'));
+    await page.keyboard.press('Control+Shift+Z'); await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+    assert.equal(await text(), src);
+    assert.equal(await page.locator('.hl.folded').count(), 1);
+    // copy and cut take the hidden lines along
+    const line = (n) => src.split('\n').slice(0, n).join('\n').length + (n ? 1 : 0);
+    await app(page, `(p) => p.editor.select(${line(5)}, ${line(13)})`);
+    await page.keyboard.press('Control+c');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), src.slice(line(5), line(13)));
+    await page.keyboard.press('Control+x');
+    assert.equal(await text(), src.slice(0, line(5)) + src.slice(line(13)));
+    await page.keyboard.press('Control+v');
+    assert.equal(await text(), src);
+    await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+    assert.equal(await text(), src);
+    // typing in the folded line opens it
+    await page.waitForSelector('.gl[data-line="8"] .fold svg');
+    await arrow(8).click();
+    await app(page, (p) => p.editor.select(p.editor.value.indexOf('print:') + 6));
+    await page.locator('.ed-ta').focus();
+    await page.keyboard.type('X');
+    assert.equal(await field(), src.replace('print:\n', 'print:X\n'));
+    await page.keyboard.press('Backspace');
+    assert.equal(await field(), src);
+    // a breakpoint inside marks the folded line; a click on the mark opens it
+    await app(page, (p) => p.editor.toggleBreakpoint(10));
+    await page.waitForSelector('.gl[data-line="8"] .fold svg');
+    await arrow(8).click();
+    assert.ok(await page.locator('.gl.bp[data-line="8"]').count());
+    await page.locator('.gl[data-line="8"]').click({ position: { x: 5, y: 5 } });
+    assert.equal(await field(), src);
+    assert.deepEqual(await app(page, (p) => [...p.editor.breakpoints]), [10]);
+    // the debugger opens the part it stops in; "6 lines" opens it too
+    await arrow(8).click();
+    await run(page);
+    await waitForStop(page, 10);
+    assert.ok(await page.locator('.gl.cur[data-line="10"]').isVisible());
+    await arrow(8).click();
+    // (measured in the page in one go: the editor may draw the line anew between finding the element and measuring it)
+    const pill = await (await page.waitForFunction(() => { const r = document.querySelector('.pill')?.getBoundingClientRect(); return r?.width ? { x: r.x, y: r.y, width: r.width, height: r.height } : null; })).jsonValue();
+    await page.mouse.click(pill.x + pill.width / 2, pill.y + pill.height / 2);
+    assert.equal(await field(), src);
+    // keys, the menu, and Ctrl+F, which opens everything for the browser's search
+    await app(page, (p) => p.editor.goto(15));
+    await page.keyboard.press('Control+Shift+BracketLeft');
+    assert.equal(await app(page, (p) => p.editor.cursorLine()), 14);
+    assert.deepEqual((await numbers()).slice(-2), [14, 17]);
+    await page.keyboard.press('Control+Shift+BracketRight');
+    assert.equal(await field(), src);
+    await page.click('#menubar button:has-text("Edit")');
+    await page.click('.menu-drop button:has-text("Fold all")');
+    assert.deepEqual(await numbers(), [1, 2, 6, 8, 13, 14, 17]);
+    await page.locator('.ed-ta').focus();
+    await page.keyboard.press('Control+f');
+    assert.equal(await field(), src);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+
+    const phone = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    await setSource(phone, src);
+    await phone.tap('#btn-sections');
+    await phone.tap('#btn-foldall');
+    assert.equal(await phone.locator('.hl.folded').count(), 3);
+    await phone.locator('.gl[data-line="8"] .fold').tap();
+    assert.equal(await phone.locator('.hl.folded').count(), 2);
+    // a phone's keyboard composes words: typed in a folded line, the fold opens after the word
+    const cdp = await phone.context().newCDPSession(phone);
+    await app(phone, (p) => { p.editor.ta.focus(); p.editor.select(p.editor.value.indexOf('start:') + 6); });
+    for (const w of ['x', 'xy', 'xyz']) await cdp.send('Input.imeSetComposition', { text: w, selectionStart: w.length, selectionEnd: w.length });
+    assert.equal(await phone.locator('.hl.folded').count(), 2);
+    await cdp.send('Input.insertText', { text: 'xyz' });
+    assert.equal(await phone.locator('.hl.folded').count(), 1);
+    assert.equal(await app(phone, (p) => p.editor.value), src.replace('start:', 'start:xyz'));
+    assert.deepEqual(phone.errors, []);
+    await phone.context().close();
+  });
+
   it('captures the keyboard with a click on the screen: Alt, Esc and F7 go to the program; Ctrl+Alt or a click elsewhere releases it', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // stores each key (AX from INT 16h) at 1000h, the count at 0FFEh
@@ -626,7 +1019,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
-  it('mouse (INT 33h): a click on the screen is a left click there, a two-finger tap a right click; the DOS cursor replaces the pointer', async () => {
+  it('mouse (INT 33h): the first click on the screen only captures (#161), the next is a left click there, a two-finger tap a right click; the DOS cursor replaces the pointer', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // left presses at 1000h, their x/y at 1002h/1004h, right presses at 1006h
     await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\n  mov ax, 1\n  int 33h\nagain:\n  mov ax, 5\n  xor bx, bx\n  int 33h\n  add [1000h], bx\n'
@@ -636,7 +1029,13 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.waitForFunction(() => window.__pocketasm.machine.mouse?.visible);
     const w = (a) => app(page, `(p) => { const m = p.machine.mem, b = (p.machine.loadSeg << 4) + ${a}; return m[b] | (m[b + 1] << 8); }`);
     const box = await page.locator('#screen').boundingBox();
+    // the click that captures: the program sees the pointer there, but no button
     await page.mouse.click(box.x + box.width * 0.75 + 2, box.y + box.height * 0.25 + 2);
+    await page.waitForFunction(() => document.querySelector('#screenwrap').classList.contains('captured') && window.__pocketasm.machine.mouse.x === 480);
+    const t0 = await app(page, (p) => p.machine.ticks);
+    await page.waitForFunction((t) => window.__pocketasm.machine.ticks > t + 20, t0);
+    assert.equal(await w(0x1000), 0, 'the capturing click is no click for the program');
+    await page.mouse.down(); await page.mouse.up();
     await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] > 0; });
     assert.equal(await w(0x1002), 480);
     assert.equal(await w(0x1004), 48);
@@ -651,6 +1050,136 @@ describe('UI (browser)', { skip: skipReason }, () => {
     assert.equal(await w(0x1000), 1, 'still one left click');
     await page.context().close();
   });
+
+  it('tablet: the screen is a tab with the on-screen keys, not a window; it stays when the tablet is turned; closing it pauses (#163)', async () => {
+    const page = await openApp(browser, server.url, { width: 1180, height: 740, touch: true });
+    let windows = 0;
+    page.context().on('page', () => windows++);
+    // counts the keys at 1000h, the last one at 1001h
+    await setSource(page, 'org 100h\nagain:\n  mov ah, 1\n  int 16h\n  jz again\n  mov ah, 0\n  int 16h\n  inc byte [1000h]\n  mov [1001h], al\n  jmp again\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    const key = (n, c) => page.waitForFunction(([n, c]) => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] === n && m[b + 1] === c; }, [n, c], { timeout: 5000 });
+    const running = () => app(page, (p) => p.machine.coreRunning);
+    const pane = () => page.getAttribute('#codemain', 'data-pane');
+    const pad = page.locator('#pad');
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    assert.equal(await pane(), 'screen');
+    // the picture and the keys are in view, 4:3
+    const s = await page.locator('#screen').boundingBox(), k = await pad.boundingBox();
+    assert.ok(s.width > 400 && Math.abs(s.width / s.height - 4 / 3) < 0.02, `${s.width} x ${s.height}`);
+    assert.ok(k.y >= s.y + s.height && k.y + k.height <= 740, 'the keys are below the picture, in view');
+    await pad.getByText('Y', { exact: true }).tap();
+    await key(1, 0x79);
+    assert.ok(await pad.isVisible(), 'a tap on them leaves them there');
+    // a key of a real keyboard reaches the program and hides them; the button brings them back
+    await page.keyboard.press('a');
+    await key(2, 0x61);
+    assert.ok(await pad.isHidden());
+    assert.ok((await page.locator('#screen').boundingBox()).height > s.height, 'the picture gets their space');
+    await page.click('#btn-keys');
+    assert.ok(await pad.isVisible());
+    // the code, and back: the program goes on
+    await page.click('#edtabs .edtab:first-child button');
+    assert.equal(await pane(), 'editor');
+    assert.ok(await running());
+    // turned: out of the Screen tab or in it, the running program stays in view
+    await page.setViewportSize({ width: 820, height: 1100 });
+    await page.waitForFunction(() => document.body.classList.contains('runscreen'));
+    assert.ok(await page.locator('#screen').isVisible() && await pad.isVisible() && await running());
+    await page.setViewportSize({ width: 1180, height: 740 });
+    await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'screen');
+    assert.ok(await page.locator('#screen').isVisible() && await running());
+    // paused: the tab stays, with the source below the picture
+    assert.ok(await page.locator('#srcpane').isHidden());
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.equal(await pane(), 'screen');
+    assert.ok(await page.locator('#srcpane').isVisible());
+    await page.click('#btn-pause');
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    await page.click('[aria-label="Close Screen"]');
+    await page.waitForFunction(() => !window.__pocketasm.machine.coreRunning);
+    assert.equal(await pane(), 'editor');
+    assert.equal(windows, 0, 'no window was opened');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  for (const real of [true, false]) {
+    it(`tablet and phone: ${real ? 'full screen' : 'without the Fullscreen API, full screen fills the page'}, with the on-screen keys at the sides of the picture (#163)`, async () => {
+      const page = await openApp(browser, server.url, { width: 1180, height: 740, touch: true, init: real ? null : () => {
+        Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: () => false });
+      } });
+      await setSource(page, 'org 100h\nagain:\n  mov ah, 1\n  int 16h\n  jz again\n  mov ah, 0\n  int 16h\n  inc byte [1000h]\n  mov [1001h], ah\n  jmp again\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok);
+      const key = (n, c) => page.waitForFunction(([n, c]) => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1000; return m[b] === n && m[b + 1] === c; }, [n, c], { timeout: 5000 });
+      const box = (sel) => page.locator(sel).boundingBox(), pad = page.locator('#pad');
+      const isFull = () => page.evaluate(() => document.fullscreenElement?.id ?? null);
+      /** All visible keys are on the page, at least 40px, beside the picture and not on top of each other. */
+      const keysFit = async (what) => {
+        const s = await box('#screen'), vp = page.viewportSize(), all = [];
+        assert.ok(Math.abs(s.width / s.height - 4 / 3) < 0.02, `${what}: 4:3, ${s.width} x ${s.height}`);
+        for (const b of await pad.locator('button:visible').all()) all.push({ ...(await b.boundingBox()), name: await b.textContent() });
+        assert.ok(all.length >= 14, `${what}: ${all.length} keys`);
+        const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+        all.forEach((b, i) => {
+          assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.width <= vp.width && b.y + b.height <= vp.height && b.width >= 40 && b.height >= 38, `${what}: ${b.name} ${JSON.stringify(b)}`);
+          assert.ok(apart(b, s), `${what}: ${b.name} is beside the picture`);
+          for (const c of all.slice(i + 1)) assert.ok(apart(b, c), `${what}: ${b.name} and ${c.name}`);
+        });
+        return { s, all };
+      };
+      await run(page);
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+      const small = await box('#screen');
+      await page.tap('#btn-large');
+      if (real) await page.waitForFunction(() => document.fullscreenElement?.id === 'large');
+      else assert.equal(await isFull(), null);
+      let { s, all } = await keysFit('tablet');
+      assert.ok(s.width > small.width, 'larger than in the tab');
+      assert.ok(all.some((b) => b.x < s.x) && all.some((b) => b.x > s.x + s.width), 'keys at both sides');
+      await pad.locator('.p1[data-code=ArrowUp]').tap();
+      await key(1, 0x48);
+      await pad.getByText('F1…').tap();
+      await keysFit('F-keys');
+      await pad.getByText('F12', { exact: true }).tap();
+      await pad.getByText('F1', { exact: true }).tap();
+      await pad.getByText('Back').tap();
+      // a connected keyboard: the keys go, the picture grows; the button brings them back
+      await page.keyboard.press('a');
+      await page.waitForFunction(() => document.body.classList.contains('nopad'));
+      assert.ok(await pad.isHidden() && (await box('#screen')).height > s.height);
+      await page.tap('#btn-keys');
+      assert.ok(await pad.isVisible());
+      // turned: it stays in full screen, the keys below the picture; and a phone sideways
+      await page.setViewportSize({ width: 820, height: 1100 });
+      await page.waitForFunction(() => document.body.classList.contains('runscreen'));
+      ({ s, all } = await keysFit('upright'));
+      assert.ok(all.every((b) => b.y >= s.y + s.height));
+      await page.setViewportSize({ width: 667, height: 375 });
+      await keysFit('small phone sideways');
+      await page.setViewportSize({ width: 1180, height: 740 });
+      await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'screen');
+      if (real) assert.equal(await isFull(), 'large');
+      assert.ok(await app(page, (p) => p.machine.coreRunning));
+      // back: everything is where it was, also when the browser itself leaves full screen
+      await page.tap('#large-close');
+      await page.waitForFunction(() => !document.fullscreenElement);
+      assert.ok(await page.locator('#large').isHidden() && await page.locator('#btn-step').isVisible() && await pad.isVisible());
+      assert.ok(Math.abs((await box('#screen')).width - small.width) < 2);
+      if (real) {
+        await page.tap('#btn-large');
+        await page.waitForFunction(() => document.fullscreenElement?.id === 'large');
+        await page.evaluate(() => document.exitFullscreen());
+        await page.waitForFunction(() => document.querySelector('#large').hidden);
+        assert.ok(await page.locator('#screenpane #screen').isVisible());
+      }
+      assert.ok(await app(page, (p) => p.machine.coreRunning));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+  }
 
   it('hides the pointer over the screen while the mouse is captured, also when the program draws its own cursor (#132)', async () => {
     const page = await openApp(browser, server.url, { width: 800, height: 900 }); // (wide: the canvas moves to the screen window)
@@ -1112,6 +1641,96 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('programs inside an .exe: collect them while it runs, stop, collect again, one that stays packed', async () => {
+    const page = await openApp(browser, server.url);
+    const put = (name, exe) => app(page, `(p) => { p.project.write('${name}', Uint8Array.from(atob('${Buffer.from(exe).toString('base64')}'), (c) => c.charCodeAt(0))); p.explorer.render(); p.openFile('${name}'); }`);
+    const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+    const inner = part('one'), demos = demoExe(demo(inner, { wait: true }), 70000);
+    await put('DEMO.EXE', demos);
+    await page.waitForSelector('#pairbar [data-pair=collect]');
+    assert.match(await page.textContent('#pairbar'), /Behind the program in DEMO\.EXE are 68 KB of data\./);
+    assert.equal(await page.locator('#pairbar [data-pair=unpack]').count(), 0);
+    await page.click('#pairbar [data-pair=collect]');
+    // it runs and waits for a key: the bar and the status line count
+    await says(/Waiting for a key….* · 2 programs collected/);
+    assert.match(await page.textContent('#pairbar'), /Collecting from DEMO\.EXE: 2 programs so far/);
+    await page.click('#pairbar [data-pair=collect-stop]');
+    await says(/^DEMO_P: the main program and 1 program that DEMO\.EXE started$/);
+    assert.equal(await app(page, (p) => p.machine.coreRunning), false);
+    const files = () => app(page, (p) => [...p.project.files.keys()].filter((f) => f.startsWith('DEMO_P')).sort());
+    assert.deepEqual(await files(), ['DEMO_P/MAIN.EXE', 'DEMO_P/PART01.EXE']);
+    assert.deepEqual(await app(page, (p) => [...p.project.read('DEMO_P/PART01.EXE')]), [...inner]);
+    assert.equal(await app(page, (p) => p.project.read('DEMO_P/MAIN.EXE').length), demos.length - 70000); // (without the data)
+    // again, up to the end of the program: nothing is saved twice
+    await page.click('#pairbar [data-pair=collect]');
+    await says(/Waiting for a key….* · 2 programs collected/);
+    await app(page, (p) => { p.machine.key('Enter', 'Enter', true); p.machine.key('Enter', 'Enter', false); });
+    await says(/^DEMO_P: .* \(0 new\)$/);
+    assert.equal((await files()).length, 2);
+    // a plain run collects nothing
+    await page.click('#btn-pause');
+    await says(/^Waiting for a key…(?!.*collected)/);
+    await page.click('#btn-pause');
+    await says(/^Paused$/); // (pausing shows the paused program's tab: only then open another)
+    // the part says where it comes from
+    await app(page, (p) => p.openFile('DEMO_P/PART01.EXE'));
+    await page.waitForFunction(() => /PART01\.EXE was started by DEMO\.EXE\. It may not run on its own\.Create PART01\.ASM from it/.test(document.getElementById('pairbar').textContent));
+    // one that looks packed and can't be unpacked is saved as it is
+    await put('odd.exe', demoExe(demo(part('PKLITE')), 70000));
+    await page.click('#pairbar [data-pair=collect]');
+    await says(/^odd_p: the main program and 1 program that odd\.exe started\. Still packed, unpacking failed: part01\.exe$/);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('snippets on a phone: the page takes the place of the list, the back arrow returns to it', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    const src = await app(page, (p) => p.editor.value);
+    await page.click('#tabs [data-tab=snippets]');
+    await page.click('#sniplist li:has-text("Wait for vertical retrace")');
+    assert.ok(await page.locator('#snippage').isVisible() && await page.locator('#sniplist').isHidden());
+    assert.match(await page.textContent('#snippage code'), /3DAh/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.click('#snippage [data-snip=back]');
+    assert.ok(await page.locator('#sniplist').isVisible() && await page.locator('#snippage').isHidden());
+    // turned to a wide layout while a page is open, and back
+    await page.click('#sniplist li:has-text("Wait for vertical retrace")');
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.waitForSelector('.edtab.active button:has-text("Wait for vertical retrace")');
+    assert.ok(await page.locator('#codemain > #snippage').isVisible());
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('#tabs [data-tab=snippets]');
+    assert.ok(await page.locator('#panel-snippets > #snippage').isVisible() && await page.locator('#sniplist').isHidden());
+    assert.equal(await app(page, (p) => p.editor.value), src);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('building on a phone: in the Export tab, for the open file', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    assert.ok(await page.locator('#btn-build').isHidden());
+    await app(page, (p) => { p.project.write('mode13.asm', 'org 100h\n mov ax, 13h\n int 10h\n ret\n'); p.explorer.render(); p.openFile('mode13.asm'); });
+    await page.click('#tabs [data-tab=export]');
+    await page.click('#btn-build-file:has-text("Build mode13.asm into the project")');
+    await page.waitForFunction(() => /^MODE13\.COM built, 6 bytes$/.test(document.getElementById('status').textContent));
+    assert.ok(await app(page, (p) => p.project.files.has('MODE13.COM')));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('collecting on a phone: the count on the run screen, Stop in the bar behind the back arrow', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    await app(page, `(p) => { p.project.write('DEMO.EXE', Uint8Array.from(atob('${Buffer.from(demoExe(demo(part('one'), { wait: true }), 70000)).toString('base64')}'), (c) => c.charCodeAt(0))); p.explorer.render(); p.openFile('DEMO.EXE'); }`);
+    await page.click('#pairbar [data-pair=collect]');
+    await page.waitForFunction(() => /2 programs collected/.test(document.getElementById('run-status').textContent));
+    assert.ok(await page.locator('#run-status').isVisible());
+    await page.click('#run-back');
+    await page.click('#pairbar [data-pair=collect-stop]');
+    await page.waitForFunction(() => /^DEMO_P: the main program and 1 program/.test(document.getElementById('status').textContent));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('an executable and its source: create the source from it (same bytes), see that it matches; a changed source differs, with options', async () => {
     const page = await openApp(browser, server.url);
     const bytes = [...assemble("org 100h\n  mov ah, 9\n  mov dx, msg\n  int 21h\n  ret\nmsg db 'Hi!$'\n", { syntax: 'nasm' }).bytes];
@@ -1561,11 +2180,13 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
 
     it('adds and removes drives', async () => {
       await settings(page, async () => {
-        assert.ok(await page.isDisabled('#set-drive-add'), 'no folder yet');
+        await page.click('#set-drive-add');
+        assert.ok(await page.isDisabled('#set-drive-folder'), 'no folder yet');
       });
       await app(page, (p) => { p.project.mkdir('gfx'); p.project.mkdir('sfx'); });
       await settings(page, async () => {
         await page.click('#set-drive-add');
+        await page.click('#set-drive-folder');
         await page.waitForFunction(() => document.querySelectorAll('#set-drives .row').length === 1);
         await page.selectOption('#set-drives .row select[aria-label="Folder for D:"]', 'sfx');
         await page.waitForFunction(() => window.__pocketasm.project.config.drives?.D === 'sfx');
@@ -1713,6 +2334,7 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       page = await openApp(browser, server.url, {
         init: () => {
           // "Open folder" picks a folder of the origin private file system (a real FileSystemDirectoryHandle)
+          window.FileSystemObserver = class { constructor(cb) { window.__folderChanged = cb; } async observe() {} disconnect() { window.__folderChanged = null; } };
           window.showDirectoryPicker = async () => {
             const root = await navigator.storage.getDirectory();
             const dir = await root.getDirectoryHandle('proj', { create: true });
@@ -1801,6 +2423,121 @@ text db '${text}'`;
       assert.ok(await page.locator('#trustbar').isHidden());
     });
 
+    /** Another program writes (or, with null, deletes) a file in the folder. */
+    const outside = (path, text) => page.evaluate(async ([path, text]) => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('proj');
+      if (text === null) { await dir.removeEntry(path); return; }
+      const w = await (await dir.getFileHandle(path, { create: true })).createWritable();
+      await w.write(text); await w.close();
+    }, [path, text]);
+    const comeBack = () => page.evaluate(() => { dispatchEvent(new Event('focus')); });
+    const inProject = (path, want) => page.waitForFunction(([path, want]) => window.__pocketasm.project.readText(path) === want, [path, want], { timeout: 8000 })
+      .catch(() => { throw new Error(`${path} in the project isn't ${JSON.stringify(want)}`); });
+
+    it('shows what another program changed in the folder: the open file, new and deleted files, the DOS drive', async () => {
+      await app(page, (p) => p.openFile('game.asm'));
+      await outside('game.asm', 'org 100h\n; from outside\n  int3\n  ret\n');
+      await outside('NEW.TXT', 'hello');
+      await outside('DIRECT.TXT', null);
+      await comeBack();
+      await inProject('NEW.TXT', 'hello');
+      await inProject('DIRECT.TXT', null);
+      assert.match(await app(page, (p) => p.editor.value), /from outside/);
+      assert.match(await page.textContent('#status'), /3 files changed in the folder/);
+      assert.equal(await app(page, (p) => p.result.bytes.length), 2, 'assembled again');
+      await page.waitForSelector('#ex-tree button:has-text("NEW.TXT")');
+      assert.ok(await page.locator('#conflictbar').isHidden());
+      // a program finds the new file, and writes what it read
+      await setSource(page, `org 100h
+  mov ax, 3D00h
+  mov dx, name1
+  int 21h
+  jc .no
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 5
+  mov dx, buf
+  int 21h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name2
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 5
+  mov dx, buf
+  int 21h
+.no: ret
+name1 db 'NEW.TXT', 0
+name2 db 'COPY.TXT', 0
+buf times 5 db 0`);
+      await run(page);
+      assert.equal(await waitOnHost('COPY.TXT', 'hello'), 'hello');
+    });
+
+    it('looks at the folder when the browser reports a change (FileSystemObserver)', async () => {
+      await outside('NEW.TXT', 'reported');
+      await page.evaluate(() => window.__folderChanged([]));
+      await inProject('NEW.TXT', 'reported');
+    });
+
+    it('asks when a file changed here and in the folder, and overwrites nothing until then', async () => {
+      for (const mine of [true, false]) {
+        await outside('game.asm', `; outside ${mine}`);
+        await setSource(page, `; here ${mine}`);
+        await page.keyboard.press('Control+s');
+        await page.waitForSelector('#conflictbar:not([hidden])');
+        assert.match(await page.textContent('#conflict-text'), /game\.asm was changed here and in the folder/);
+        assert.equal(await onHost('game.asm'), `; outside ${mine}`);
+        await page.click(mine ? '#conflict-mine' : '#conflict-folder');
+        const want = `; ${mine ? 'here' : 'outside'} ${mine}`;
+        assert.equal(await waitOnHost('game.asm', want), want);
+        assert.equal(await app(page, (p) => p.editor.value), want);
+        assert.ok(await page.locator('#conflictbar').isHidden());
+      }
+    });
+
+    it('asks before it closes the project with such a file', async () => {
+      await outside('game.asm', '; newer');
+      await setSource(page, '; unsaved');
+      let said = '';
+      page.once('dialog', (d) => { said = d.message(); d.dismiss(); });
+      await page.evaluate(() => document.getElementById('pm-close').click());
+      await page.waitForSelector('#conflictbar:not([hidden])');
+      for (let i = 0; i < 30 && !said; i++) await page.waitForTimeout(100);
+      assert.match(said, /game\.asm was changed here and in the folder/);
+      assert.equal(await app(page, (p) => p.project?.name), 'proj');
+      await page.click('#conflict-folder');
+      assert.equal(await app(page, (p) => p.editor.value), '; newer');
+    });
+
+    it('leaves a file with Windows line ends as it is, and keeps them in an edit', async () => {
+      await outside('CRLF.ASM', 'org 100h\r\n  ret\r\n');
+      await comeBack();
+      await inProject('CRLF.ASM', 'org 100h\r\n  ret\r\n');
+      await app(page, (p) => p.openFile('CRLF.ASM'));
+      await page.keyboard.press('Control+s');
+      await app(page, (p) => p.project.flush());
+      assert.equal(await onHost('CRLF.ASM'), 'org 100h\r\n  ret\r\n');
+      await setSource(page, 'org 100h\n  nop\n  ret\n');
+      await page.keyboard.press('Control+s');
+      assert.equal(await waitOnHost('CRLF.ASM', 'org 100h\r\n  nop\r\n  ret\r\n'), 'org 100h\r\n  nop\r\n  ret\r\n');
+      await app(page, (p) => p.openFile('game.asm'));
+    });
+
+    it('asks when a draft from before the app closed meets a newer file', async () => {
+      await outside('game.asm', '; newer than the draft');
+      await page.evaluate(() => localStorage.setItem('pocketasm.draft.' + window.__pocketasm.project.id, JSON.stringify({ path: 'game.asm', text: '; draft', base: '1 1' })));
+      await page.reload();
+      await ready(page);
+      await page.waitForSelector('#conflictbar:not([hidden])');
+      assert.equal(await app(page, (p) => p.editor.value), '; draft');
+      await app(page, (p) => p.project.flush());
+      assert.equal(await onHost('game.asm'), '; newer than the draft');
+      await page.click('#conflict-folder');
+      assert.equal(await app(page, (p) => p.editor.value), '; newer than the draft');
+    });
+
     it('reopens the folder after a reload', async () => {
       await page.reload();
       await ready(page);
@@ -1884,6 +2621,797 @@ text db '${text}'`;
 
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
+  describe('a folder of the device as a disk', () => {
+    const init = () => {
+      // the picker gives a folder of the origin private file system; window.__allowed: the browser's permission
+      window.showDirectoryPicker = async () => {
+        const disk = await (await navigator.storage.getDirectory()).getDirectoryHandle('dos', { create: true });
+        const w = await (await (await disk.getDirectoryHandle('games', { create: true })).getFileHandle('track.dat', { create: true })).createWritable();
+        await w.write('the track'); await w.close();
+        return disk;
+      };
+      // (localStorage.__locked: not allowed to read; __write: allowed to write; __no: the user says no)
+      const now = (mode) => !localStorage.__locked && (mode !== 'readwrite' || localStorage.__write);
+      FileSystemHandle.prototype.queryPermission = async ({ mode }) => (now(mode) ? 'granted' : 'prompt');
+      FileSystemHandle.prototype.requestPermission = async ({ mode }) => {
+        if (localStorage.__no) return 'denied';
+        delete localStorage.__locked; if (mode === 'readwrite') localStorage.__write = '1';
+        return 'granted';
+      };
+    };
+    const show = (letter) => `org 100h
+  mov ax, 3D00h
+  mov dx, name
+  int 21h
+  mov dx, none
+  jc say
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 50
+  mov dx, buf
+  int 21h
+  mov dx, buf
+say:
+  mov ah, 9
+  int 21h
+  ret
+name db '${letter}:\\GAMES\\TRACK.DAT', 0
+none db 'none$'
+buf times 51 db '$'`;
+    const prints = async (page, src, text) => {
+      await app(page, (p) => p.openFile('main.asm'));
+      await setSource(page, src);
+      await run(page);
+      await page.waitForFunction((t) => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === t, text);
+    };
+    const rows = (page) => page.$$eval('#set-drives .row', (r) => r.map((x) => `${x.querySelector('select').value} ${x.querySelector('.disk')?.innerText.replace(/\s+/g, ' ').trim() ?? x.querySelectorAll('select')[1].value}`));
+    const addDisk = async (page) => {
+      await page.click('#btn-settings');
+      await page.click('#set-drive-add');
+      await page.click('#set-drive-disk');
+      await page.waitForSelector('#set-drives .disk');
+    };
+
+    it('is added in the settings, and is there again after a restart, once it\'s allowed', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      assert.deepEqual(await rows(page), ['D dos this device']);
+      await page.click('#set-drive-add'); await page.click('#set-drive-disk');
+      await page.waitForFunction(() => /dos is D: already/.test(document.getElementById('set-drive-problem').textContent));
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'the track');
+      assert.equal(await app(page, (p) => p.project.config.drives), undefined, 'not in pasm.json');
+      assert.ok(await page.isHidden('#diskbar'));
+
+      await page.evaluate(() => { localStorage.__locked = '1'; });
+      await page.reload(); await ready(page);
+      await page.waitForSelector('#diskbar:not([hidden])');
+      assert.match(await page.textContent('#disk-text'), /uses the disk D: dos/);
+      await prints(page, show('D'), 'none'); // the project runs without it
+      await page.click('#disk-later');
+      assert.ok(await page.isHidden('#diskbar'));
+      await page.click('#btn-settings');
+      assert.deepEqual(await rows(page), ['D dos needs permission']);
+      await page.click('#set-drives button:has-text("Allow")');
+      await page.waitForFunction(() => /this device/.test(document.querySelector('#set-drives .disk').textContent));
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'the track');
+      await page.click('#btn-settings');
+      await page.click('#set-drives button:has-text("Remove")');
+      await page.waitForFunction(() => !document.querySelector('#set-drives .row'));
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'none');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('moves to the next letter when pasm.json uses its own, and keeps what programs wrote', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      await prints(page, `org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 7
+  mov dx, text
+  int 21h
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+text db 'changed'`, '');
+      await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
+      await page.waitForFunction(() => /uses D: itself, so the disk dos is E: now/.test(document.getElementById('status').textContent));
+      await page.click('#btn-settings');
+      assert.deepEqual(await rows(page), ['E dos this device', 'D data']);
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'none');
+      await prints(page, show('E'), 'changed');
+      await app(page, (p) => p.project.setConfig({ drives: undefined }));
+      await prints(page, show('D'), 'changed');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    const onHost = (page, text) => page.waitForFunction(async (t) => {
+      try {
+        const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('games');
+        return (await (await (await dir.getFileHandle('track.dat')).getFile()).text()) === t;
+      } catch { return false; } // (it's being written right now: look again)
+    }, text);
+    const writes = (text) => `org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, ${text.length}
+  mov dx, text
+  int 21h
+  mov ah, 9          ; (says what it wrote, so the test knows that this program ended, not the one before)
+  mov dx, said
+  int 21h
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+said db 'wrote '
+text db '${text}$'`;
+
+    it('changes by programs: Apply, Discard, Trust this disk', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      await prints(page, writes('one'), 'wrote one');
+      await page.waitForSelector('#trustbar:not([hidden])');
+      assert.match(await page.textContent('#trust-text'), /changed 1 file or folder on D: dos, in a copy/);
+      await onHost(page, 'the track');
+      // the browser's question is answered with no: nothing is written, the bar stays
+      await page.evaluate(() => { localStorage.__no = '1'; });
+      await page.click('#trust-apply');
+      await page.waitForFunction(() => /may not write to D: dos/.test(document.getElementById('status').textContent));
+      assert.ok(await page.isVisible('#trustbar'));
+      await page.evaluate(() => { delete localStorage.__no; });
+      await page.click('#trust-apply');
+      await onHost(page, 'one');
+      await page.waitForSelector('#trustbar', { state: 'hidden' });
+      await prints(page, show('D'), 'one');
+
+      await prints(page, writes('two'), 'wrote two');
+      await page.click('#trust-discard');
+      await page.waitForSelector('#trustbar', { state: 'hidden' });
+      await prints(page, show('D'), 'one');
+
+      // something else changes the file, too: it asks
+      await prints(page, writes('three'), 'wrote three');
+      await page.evaluate(async () => {
+        const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('games');
+        const w = await (await dir.getFileHandle('track.dat')).createWritable(); await w.write('from outside'); await w.close();
+      });
+      page.once('dialog', (d) => { assert.match(d.message(), /TRACK\.DAT was changed on D: dos/); d.dismiss(); });
+      await page.click('#trust-apply');
+      await page.waitForFunction(() => /1 left/.test(document.getElementById('status').textContent));
+      await onHost(page, 'from outside');
+      page.once('dialog', (d) => d.accept());
+      await page.click('#trust-apply');
+      await onHost(page, 'three');
+
+      await prints(page, writes('four'), 'wrote four');
+      await page.click('#trust-allow');
+      await onHost(page, 'four');
+      await prints(page, writes('five'), 'wrote five');
+      await onHost(page, 'five');
+      await page.waitForSelector('#trustbar', { state: 'hidden' });
+      await page.click('#btn-settings');
+      assert.ok(await page.isChecked('#set-drives .check input'));
+      await page.uncheck('#set-drives .check input');
+      await page.click('#settings-close');
+      await prints(page, writes('six'), 'wrote six');
+      await page.waitForSelector('#trustbar:not([hidden])');
+      await onHost(page, 'five');
+      // closing the project would lose it: it asks
+      const question = page.waitForEvent('dialog');
+      await page.click('#menubar > button:has-text("File")');
+      const click = page.click('.menu-drop button:has-text("Close project")');
+      const asked = await question;
+      await asked.dismiss(); await click;
+      assert.match(asked.message(), /1 on D: dos/);
+      assert.ok(await app(page, (p) => !!p.project));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('a program that writes all the time doesn\'t have the bar drawn again each time', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      await app(page, (p) => p.openFile('main.asm'));
+      await setSource(page, `org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name
+  int 21h
+  mov bx, ax
+again:
+  mov ah, 40h
+  mov cx, 1
+  mov dx, name
+  int 21h
+  hlt
+  jmp again
+name db 'D:\\LOG.DAT', 0`);
+      await run(page);
+      await page.waitForSelector('#trustbar:not([hidden])');
+      const seen = await page.evaluate(() => new Promise((resolve) => {
+        const { machine } = window.__pocketasm, report = machine.onDiskChanges;
+        let writes = 0, redraws = 0;
+        const watch = new MutationObserver((list) => { redraws += list.length; });
+        watch.observe(document.getElementById('trustbar'), { subtree: true, childList: true, characterData: true });
+        machine.onDiskChanges = (changed) => {
+          report(changed);
+          if (++writes < 10) return;
+          machine.onDiskChanges = report;
+          setTimeout(() => { watch.disconnect(); resolve({ writes, redraws }); });
+        };
+      }));
+      assert.deepEqual(seen, { writes: 10, redraws: 0 });
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('writes nothing any more once a disk isn\'t trusted, not even a change from just before', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.check('#set-drives .check input');
+      await page.waitForFunction(() => window.__pocketasm.project.meta.disks[0].trusted);
+      const applied = await page.evaluate(async () => {
+        const { machine, project } = window.__pocketasm, [disk] = project.meta.disks;
+        let n = 0;
+        machine.applyDisk = async () => { n++; return { written: 1, conflicts: [], errors: [], denied: false }; };
+        machine.onDiskChanges({ [disk.id]: 1 }); // a program changed something: it's written in a moment
+        document.querySelector('#set-drives .check input').click(); // off
+        await new Promise((r) => setTimeout(r, 800));
+        return n;
+      });
+      assert.equal(applied, 0);
+      assert.ok(await page.isVisible('#trustbar'), 'the bar asks instead');
+      await page.context().close();
+    });
+
+    describe('in the explorer', () => {
+      let page;
+      const row = (name) => page.locator(`#ex-tree li > button:has(.fn:text-is("${name}"))`);
+      const names = () => page.$$eval('#ex-tree li > button:first-child .fn', (f) => f.map((x) => x.textContent));
+      const output = (t) => page.waitForFunction((t) => window.__pocketasm.machine.output === t, t);
+      const statusSays = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      /** Runs tool.com until it waits for a key (the old output goes first: it's the same each time). */
+      const startTool = async () => {
+        await row('Tool.com').click();
+        await app(page, (p) => { p.machine.output = 'old'; });
+        await page.click('#ex-run');
+        await output('the track');
+      };
+      before(async () => {
+        page = await openApp(browser, server.url, { init });
+        // tool.com: prints the start of a file next to it, writes another one, waits for a key
+        await page.evaluate(async (src) => {
+          const { assemble } = await import('./js/asm.js'), r = assemble(src, { syntax: 'nasm' });
+          if (!r.ok) throw new Error(JSON.stringify(r.errors));
+          const disk = await window.showDirectoryPicker(), games = await disk.getDirectoryHandle('games');
+          const put = async (d, name, data) => { const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(data); await w.close(); };
+          await put(games, 'Tool.com', r.bytes); await put(games, 'A long name.txt', 'x'); await put(games, 'play.bat', '@echo off\r\necho batch %0\r\ntool\r\necho end\r\npause\r\n'); await put(disk, 'readme.txt', 'read me');
+        }, `org 100h
+  mov ax, 3D00h
+  mov dx, name
+  int 21h
+  jc wait
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 9
+  mov dx, buf
+  int 21h
+  mov dx, buf
+  mov ah, 9
+  int 21h
+wait:
+  mov ah, 0
+  int 16h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, new
+  int 21h
+  mov ah, 0
+  int 16h
+  ret
+name db 'TRACK.DAT', 0
+new db 'NEW.DAT', 0
+buf times 10 db '$'`);
+        await page.click('#ex-adddisk');
+        await page.waitForFunction(() => /readme\.txt/.test(document.getElementById('ex-tree').textContent));
+      });
+      after(async () => { assert.deepEqual(page.errors, []); await page.context().close(); });
+
+      it('shows it below the project; folders are read when they\'re opened', async () => {
+        assert.deepEqual((await names()).slice(-3), ['dos', 'games', 'readme.txt']);
+        assert.match(await page.textContent('#ex-tree li.drive'), /C:.*project/);
+        await row('games').click();
+        await page.waitForFunction(() => /Tool\.com/.test(document.getElementById('ex-tree').textContent));
+        assert.deepEqual((await names()).slice(-6), ['games', 'A long name.txt', 'play.bat', 'Tool.com', 'track.dat', 'readme.txt']);
+        assert.ok(await row('A long name.txt').isDisabled(), 'DOS can\'t see it');
+        await row('readme.txt').click();
+        await page.waitForFunction(() => window.__pocketasm.activePath === 'D:/README.TXT' && window.__pocketasm.editor.value === 'read me');
+        assert.match(await page.textContent('#ex-name'), /^D:\\README\.TXT · 7 B$/);
+        assert.ok(await page.isHidden('#ex-run') && await page.isVisible('#ex-delete') && await page.isVisible('#ex-rename') && await page.isHidden('#ex-main'));
+        await row('track.dat').click(); // no text: a preview
+        await page.waitForFunction(() => /the track/.test(document.getElementById('ex-preview').textContent) && !document.getElementById('ex-preview').hidden);
+        await row('readme.txt').click();
+        const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#ex-download')]);
+        assert.equal(dl.suggestedFilename(), 'readme.txt');
+      });
+
+      it('runs a program there; the main file stays; Restart starts it again, Run the main file', async () => {
+        await app(page, (p) => p.openFile('main.asm'));
+        await setSource(page, 'org 100h\n mov ah, 9\n mov dx, t\n int 21h\n ret\nt db "mine$"\n');
+        const main = await app(page, (p) => p.project.config.main);
+        await row('Tool.com').click();
+        await page.waitForSelector('.edtab.exe:has-text("Tool.com"), .edtab.exe:has-text("TOOL.COM")');
+        assert.match(await page.textContent('#disasmview'), /not running/);
+        await page.click('#ex-run');
+        await output('the track'); // (it starts in its own folder)
+        await statusSays(/D:\\GAMES\\TOOL\.COM|Waiting for a key/);
+        assert.equal(await app(page, (p) => p.project.config.main), main);
+        // the editor goes on with the main file: its errors show, Build takes it
+        await app(page, (p) => p.openFile('main.asm'));
+        await setSource(page, 'org 100h\n bogus\n');
+        await page.waitForFunction(() => /1 problem/.test(document.getElementById('sb-problems').textContent));
+        await setSource(page, 'org 100h\n mov ah, 9\n mov dx, t\n int 21h\n ret\nt db "mine$"\n');
+        await page.waitForFunction(() => /No problems/.test(document.getElementById('sb-problems').textContent));
+        assert.equal(await app(page, (p) => p.result.main), 'D:/GAMES/TOOL.COM');
+        await page.click('#btn-reset');
+        await output('');
+        await page.click('#btn-pause');
+        await output('the track');
+        await run(page);
+        await output('mine');
+        assert.equal(await app(page, (p) => p.result.main), 'main.asm');
+      });
+
+      it('runs a batch file there, also with the disk\'s programs; the main file stays', async () => {
+        await app(page, (p) => { p.machine.output = 'old'; });
+        const main = await app(page, (p) => p.project.config.main);
+        const tidy = (re) => page.waitForFunction((s) => new RegExp(s).test(window.__pocketasm.machine.output.replace(/\r/g, '')), re.source);
+        const key = () => app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+        await row('play.bat').click();
+        await page.waitForFunction(() => /echo batch/.test(window.__pocketasm.editor.value));
+        assert.ok(await page.isVisible('#ex-run') && await page.isHidden('#ex-main'));
+        await page.click('#ex-run');
+        await tidy(/^batch D:\\GAMES\\PLAY\.BAT\nthe track$/);
+        assert.deepEqual(await app(page, (p) => [p.result.main, p.result.batch, p.project.config.main]), ['D:/GAMES/PLAY.BAT', true, main]);
+        // Restart is the batch file again
+        await page.click('#btn-reset');
+        await output('');
+        await page.click('#btn-pause');
+        await tidy(/^batch D:\\GAMES\\PLAY\.BAT\nthe track$/);
+        await key();
+        await page.waitForSelector('#ex-tree button.changed:has-text("NEW.DAT")');
+        await key();
+        await tidy(/the track\n?end\nPress any key/);
+        await key();
+        await page.waitForFunction(() => window.__pocketasm.machine.exited);
+        await page.click('#trust-discard');
+        await page.waitForFunction(() => !/NEW\.DAT/.test(document.getElementById('ex-tree').textContent));
+      });
+
+      it('marks what programs changed', async () => {
+        await startTool();
+        await app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+        await page.waitForSelector('#ex-tree button.changed:has-text("NEW.DAT")');
+        assert.ok(await page.locator('#ex-tree button.changed:has-text("games")').count());
+        await page.click('#trust-discard');
+        await page.waitForFunction(() => !/NEW\.DAT/.test(document.getElementById('ex-tree').textContent));
+      });
+
+      it('goes on with the program on the disk after a restart', async () => {
+        await startTool();
+        await app(page, (p) => p.saveResume());
+        await page.evaluate(() => { localStorage.__locked = '1'; });
+        await page.reload(); await ready(page);
+        await page.waitForFunction(() => /needs permission/.test(document.getElementById('ex-tree').textContent));
+        await page.waitForFunction(() => window.__pocketasm.pendingResume);
+        await run(page);
+        await page.waitForFunction(() => window.__pocketasm.machine.coreRunning && window.__pocketasm.result?.main === 'D:/GAMES/TOOL.COM');
+        await app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+        await page.waitForFunction(() => /NEW\.DAT/.test(document.getElementById('ex-tree').textContent) || !document.getElementById('trustbar').hidden);
+        await page.click('#trust-discard');
+      });
+    });
+
+    it('a saved program with an open file on the disk goes on after a restart, if the disk is allowed', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      // reads 4 characters, waits for a key, reads the rest
+      const src = `org 100h
+  mov ax, 3D00h
+  mov dx, name
+  int 21h
+  mov bp, ax
+  mov cx, 4
+  call part
+  mov ah, 0
+  int 16h
+  mov cx, 50
+  call part
+  mov ah, 0
+  int 16h
+  ret
+part:
+  mov bx, bp
+  mov ah, 3Fh
+  mov dx, buf
+  int 21h
+  mov cx, ax
+  jnc .ok
+  mov cx, 0
+.ok:
+  mov bx, 1
+  mov ah, 40h
+  mov dx, buf
+  int 21h
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+buf times 51 db 0`;
+      const output = (t) => page.waitForFunction((t) => window.__pocketasm.machine.output === t, t);
+      const restart = async (no) => {
+        await page.evaluate((no) => { localStorage.__locked = '1'; if (no) localStorage.__no = '1'; else delete localStorage.__no; }, no);
+        await page.reload(); await ready(page);
+        await page.waitForFunction(() => window.__pocketasm.pendingResume);
+        await run(page);
+      };
+      await app(page, (p) => p.openFile('main.asm'));
+      await setSource(page, src);
+      await run(page);
+      await output('the ');
+      await app(page, (p) => p.saveResume());
+      await restart(false);
+      await page.waitForFunction(() => /Continued where you left off/.test(document.getElementById('status').textContent) || window.__pocketasm.machine.coreRunning);
+      await app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+      await page.waitForFunction(() => /track$/.test(window.__pocketasm.machine.output));
+      await app(page, (p) => p.saveResume());
+      // not allowed: it starts from the beginning, without the disk
+      await restart(true);
+      await page.waitForFunction(() => window.__pocketasm.machine.coreRunning && window.__pocketasm.machine.cpu.waiting);
+      assert.equal(await app(page, (p) => p.machine.output), '');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    describe('its files are edited in the explorer and the editor', () => {
+      let page;
+      const row = (name) => page.locator(`#ex-tree li > button:has(.fn:text-is("${name}"))`);
+      const active = (path) => page.waitForFunction((p) => window.__pocketasm.activePath === p, path);
+      const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      const type = (text) => setSource(page, text);
+      /** Waits until a file in the folder has this text (null: it isn't there). */
+      const inFolder = (path, text) => page.waitForFunction(async ([path, text]) => {
+        try {
+          let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('dos');
+          const parts = path.split('/'), name = parts.pop();
+          for (const p of parts) dir = await dir.getDirectoryHandle(p);
+          return (await (await (await dir.getFileHandle(name)).getFile()).text()) === text;
+        } catch (e) { return text === null && e.name === 'NotFoundError'; }
+      }, [path, text]);
+      const outside = (path, text) => page.evaluate(async ([path, text]) => {
+        let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('dos');
+        const parts = path.split('/'), name = parts.pop();
+        for (const p of parts) dir = await dir.getDirectoryHandle(p, { create: true });
+        if (text === null) { await dir.removeEntry(name); return; }
+        const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await w.write(typeof text === 'string' ? text : new Uint8Array(text)); await w.close();
+      }, [path, text]);
+      /** The app gets the focus again (it looks at most once a second). */
+      const look = async () => { await page.waitForTimeout(1050); await page.evaluate(() => dispatchEvent(new Event('focus'))); };
+      const answer = (text) => page.once('dialog', (d) => (text === false ? d.dismiss() : d.accept(text)));
+      before(async () => {
+        page = await openApp(browser, server.url, { init });
+        await page.evaluate(() => window.showDirectoryPicker());
+        await outside('games/notes.txt', 'one\r\ntwo\r\n'); await outside('games/umlaut.txt', [0x84, 0x94, 0x81, 13, 10]); await outside('src/a.asm', '; a\n');
+        await page.click('#ex-adddisk');
+        await row('games').click();
+        await row('notes.txt').waitFor();
+      });
+      after(async () => { assert.deepEqual(page.errors, []); await page.context().close(); });
+
+      it('saves what is typed straight to the folder, and programs read it; line ends stay', async () => {
+        await row('notes.txt').click();
+        await active('D:/GAMES/NOTES.TXT');
+        // no permission to write: it isn't lost, and Ctrl+S asks again
+        await page.evaluate(() => { localStorage.__no = '1'; });
+        await type('one\nthree\n');
+        await says(/may not write to D: dos.*NOTES\.TXT isn’t saved/);
+        await inFolder('games/notes.txt', 'one\r\ntwo\r\n');
+        await page.evaluate(() => { delete localStorage.__no; });
+        await page.keyboard.press('Control+s');
+        await inFolder('games/notes.txt', 'one\r\nthree\r\n');
+        await says(/Saved D:\\GAMES\\NOTES\.TXT/);
+        await type('one\nfour\n');
+        await inFolder('games/notes.txt', 'one\r\nfour\r\n');
+        assert.ok(await page.isHidden('#trustbar'), 'no change by a program');
+        assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['main.asm', 'pasm.json']);
+        await prints(page, show('D').replace('TRACK.DAT', 'NOTES.TXT'), 'one\r\nfour\r\n');
+      });
+
+      it('doesn\'t edit a text that isn\'t UTF-8: saving would destroy it', async () => {
+        await row('umlaut.txt').click();
+        await says(/UMLAUT\.TXT has characters/);
+        await page.waitForSelector('#ex-preview:not([hidden])');
+        assert.notEqual(await app(page, (p) => p.activePath), 'D:/GAMES/UMLAUT.TXT');
+      });
+
+      it('makes, renames and deletes files and folders', async () => {
+        await row('games').click();
+        answer('A long name.txt'); await page.click('#ex-newfile');
+        await says(/isn't an 8\.3 name/);
+        answer('Work'); await page.click('#ex-newdir');
+        await page.waitForSelector('#ex-tree .sel:has-text("Work")');
+        assert.match(await page.textContent('#ex-name'), /D:\\GAMES\\WORK\\/);
+        assert.ok(await page.isHidden('#ex-rename'));
+        answer('new.txt'); await page.click('#ex-newfile');
+        await active('D:/GAMES/WORK/NEW.TXT');
+        await type('new text');
+        answer('Better.txt'); await page.click('#ex-rename');
+        await active('D:/GAMES/WORK/BETTER.TXT');
+        await inFolder('games/Work/Better.txt', 'new text'); await inFolder('games/Work/new.txt', null);
+        await type('after');
+        await inFolder('games/Work/Better.txt', 'after');
+        answer('BETTER.TXT'); await page.click('#ex-rename');
+        await says(/upper and lower case/);
+        await page.setInputFiles('#ex-file', { name: 'up.dat', mimeType: 'application/octet-stream', buffer: Buffer.from('up') });
+        await inFolder('games/Work/up.dat', 'up');
+        await row('Work').click();
+        const asked = page.waitForEvent('dialog');
+        const click = page.click('#ex-delete');
+        const d = await asked;
+        assert.match(d.message(), /D:\\GAMES\\WORK and everything in it \(2 files and folders\)/);
+        await d.dismiss(); await click;
+        await inFolder('games/Work/Better.txt', 'after');
+        answer(); await page.click('#ex-delete');
+        await row('Work').waitFor({ state: 'detached' });
+        await inFolder('games/Work/Better.txt', null);
+        assert.equal(await page.locator('.edtab:has-text("BETTER.TXT")').count(), 0, 'its tab is closed');
+        await inFolder('games/notes.txt', 'one\r\nfour\r\n');
+        // the disk itself: a click on its heading, then new files go there
+        await page.click('#ex-tree li.drive .dr:has-text("dos")');
+        answer('top.txt'); await page.click('#ex-newfile');
+        await inFolder('top.txt', '');
+      });
+
+      it('shows what something else changed when the app gets the focus; asks when both changed a file', async () => {
+        await row('notes.txt').click();
+        await active('D:/GAMES/NOTES.TXT');
+        await outside('games/notes.txt', 'from outside'); await outside('games/late.txt', 'x'); await outside('top.txt', null);
+        await look();
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'from outside');
+        await row('late.txt').waitFor(); await row('top.txt').waitFor({ state: 'detached' });
+        await page.waitForFunction(() => ![...document.querySelectorAll('.edtab')].some((t) => /TOP\.TXT/.test(t.textContent)));
+
+        await outside('games/notes.txt', 'theirs, 2');
+        await type('mine, 2');
+        await page.waitForSelector('#conflictbar:not([hidden])');
+        assert.match(await page.textContent('#conflict-text'), /D:\\GAMES\\NOTES\.TXT was changed here and in the folder/);
+        await look();
+        await inFolder('games/notes.txt', 'theirs, 2');
+        await page.click('#conflict-mine');
+        await inFolder('games/notes.txt', 'mine, 2');
+        await page.waitForSelector('#conflictbar', { state: 'hidden' });
+        await outside('games/notes.txt', 'theirs, 3!');
+        await type('mine, 3');
+        await page.waitForSelector('#conflictbar:not([hidden])');
+        await page.click('#conflict-folder');
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'theirs, 3!');
+        await inFolder('games/notes.txt', 'theirs, 3!');
+      });
+
+      it('a program\'s version shows up in the editor; removing the disk closes its files', async () => {
+        await prints(page, writes('prog').replace('TRACK.DAT', 'NOTES.TXT'), 'wrote prog');
+        await row('notes.txt').click();
+        await active('D:/GAMES/NOTES.TXT');
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'prog');
+        await inFolder('games/notes.txt', 'theirs, 3!');
+        await page.click('#trust-discard');
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'theirs, 3!');
+        await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
+        await active('E:/GAMES/NOTES.TXT'); // (pasm.json takes D:)
+        await type('on E');
+        await inFolder('games/notes.txt', 'on E');
+        await page.click('#btn-settings');
+        await page.click('#set-drives button:has-text("Remove")');
+        await page.waitForFunction(() => !/NOTES/.test(document.getElementById('edtabs').textContent));
+        await page.click('#settings-close');
+        await inFolder('games/notes.txt', 'on E');
+      });
+
+      it('asks before the project closes with a text that couldn\'t be saved', async () => {
+        await page.click('#ex-adddisk');
+        await row('games').click();
+        await row('notes.txt').click();
+        await page.waitForFunction(() => /NOTES\.TXT$/.test(window.__pocketasm.activePath));
+        await page.evaluate(() => { delete localStorage.__write; localStorage.__no = '1'; });
+        await type('only here');
+        await says(/isn’t saved/);
+        const question = page.waitForEvent('dialog');
+        await page.click('#menubar > button:has-text("File")');
+        const click = page.click('.menu-drop button:has-text("Close project")');
+        const d = await question;
+        assert.match(d.message(), /NOTES\.TXT: your changes couldn't be saved/);
+        await d.dismiss(); await click;
+        assert.equal(await app(page, (p) => p.editor.value), 'only here');
+        await page.evaluate(() => { delete localStorage.__no; });
+        await page.keyboard.press('Control+s');
+        await inFolder('games/notes.txt', 'only here');
+      });
+    });
+
+    describe('instead of a project that would be too big', () => {
+      // the picker gives a folder with a file of 65 MB; then the small folder in it
+      const big = () => {
+        localStorage.__write = '1';
+        window.showDirectoryPicker = async (options) => {
+          window.__picked = [...(window.__picked ?? []), options];
+          const disk = await (await navigator.storage.getDirectory()).getDirectoryHandle('alldos', { create: true });
+          const put = async (dir, name, f) => { const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await f(w); await w.close(); };
+          const game = await disk.getDirectoryHandle('game', { create: true });
+          await put(game, 'game.asm', (w) => w.write('org 100h\n ret\n'));
+          if (options.startIn) return game;
+          await put(disk, 'big.dat', (w) => w.truncate(65 << 20));
+          return disk;
+        };
+      };
+      const listed = (page) => page.evaluate(async () => (await (await import('./js/project.js')).listProjects()).map((p) => p.name).sort());
+      const pick = async (page) => {
+        await page.click('#btn-home');
+        await page.click('#ld-folder');
+        await page.waitForSelector('#toobig[open]');
+      };
+      const opened = (page, name) => page.waitForFunction((n) => window.__pocketasm.project?.name === n && window.__pocketasm.settled, name);
+
+      it('is added to the open project, which stays open', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        const id = await app(page, (p) => p.project.id);
+        await pick(page);
+        assert.match(await page.textContent('#toobig-title'), /“alldos” is too big/);
+        assert.match(await page.textContent('#toobig-add'), /Add it to “Scratch” as a disk.*becomes D:/);
+        await page.click('#toobig-cancel');
+        assert.ok(await app(page, (p) => !!p.project && !p.project.meta.disks), 'Cancel changes nothing');
+        await page.click('#ld-folder');
+        await page.click('#toobig-add');
+        await page.waitForSelector('#ex-tree li.drive:has-text("alldos")');
+        assert.ok(await page.isHidden('#landing'));
+        assert.equal(await app(page, (p) => p.project.id), id);
+        assert.deepEqual(await listed(page), ['Scratch'], 'the folder is no project');
+        assert.deepEqual(page.errors, []);
+        await page.context().close();
+      });
+
+      it('gets a new project, also when none is open', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        await page.click('#menubar > button:has-text("File")');
+        await page.click('.menu-drop button:has-text("Close project")');
+        await page.waitForFunction(() => document.body.classList.contains('landing'));
+        await page.click('#ld-folder');
+        await page.waitForSelector('#toobig[open]');
+        assert.ok(await page.isHidden('#toobig-add'));
+        await page.click('#toobig-new');
+        await opened(page, 'alldos');
+        assert.deepEqual(await app(page, (p) => [p.project.kind, p.project.allFiles(), p.activePath]), ['browser', ['main.asm', 'pasm.json'], 'main.asm']);
+        await page.waitForSelector('#ex-tree li.drive:has-text("D:")');
+        assert.deepEqual(page.errors, []);
+        await page.context().close();
+      });
+
+      it('or a smaller folder in it is opened', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        await pick(page);
+        await page.click('#toobig-smaller');
+        await opened(page, 'game');
+        assert.equal(await page.evaluate(() => window.__picked.at(-1).startIn.name), 'alldos');
+        assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['game.asm']);
+        await page.context().close();
+      });
+
+      it('a project folder that has grown too big: the dialog comes when it\'s opened again', async () => {
+        const page = await openApp(browser, server.url, { init: big });
+        await pick(page);
+        await page.click('#toobig-smaller');
+        await opened(page, 'game');
+        await page.evaluate(async () => {
+          const w = await (await window.__pocketasm.project.meta.handle.getFileHandle('big.dat', { create: true })).createWritable();
+          await w.truncate(65 << 20); await w.close();
+        });
+        await page.reload(); await ready(page);
+        await page.waitForSelector('#toobig[open]');
+        assert.ok(await page.isVisible('#landing') && await page.isHidden('#toobig-add'));
+        assert.equal(await app(page, (p) => p.project), null);
+        assert.deepEqual(page.errors, []);
+        await page.context().close();
+      });
+    });
+
+    it('belongs to its project: another project doesn\'t have it', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      page.once('dialog', (d) => d.accept('Other'));
+      await page.click('#btn-home');
+      await page.click('#ld-new');
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'Other');
+      await prints(page, show('D'), 'none');
+      await page.context().close();
+    });
+
+    it('isn\'t offered where the browser can\'t open folders (Safari)', async () => {
+      const page = await openApp(browser, server.url, { init: () => { delete window.showDirectoryPicker; } });
+      await app(page, (p) => p.project.mkdir('data'));
+      await page.click('#btn-settings');
+      assert.equal(await page.locator('#set-drive-disk').count(), 0);
+      await page.click('#set-drive-add');
+      await page.waitForSelector('#set-drives .row');
+      assert.deepEqual(await rows(page), ['D data']);
+      await page.context().close();
+    });
+
+    it('a program reads it in the worker, and what it writes stays in the copy', async () => {
+      const page = await openApp(browser, server.url);
+      const src = `org 100h
+  mov ax, 3D02h
+  mov dx, name
+  int 21h
+  jc done
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 5
+  mov dx, buf
+  int 21h
+  mov ah, 40h        ; (after the 5 bytes)
+  mov cx, 3
+  mov dx, new
+  int 21h
+  mov ax, 4200h
+  xor cx, cx
+  xor dx, dx
+  int 21h
+  mov ah, 3Fh
+  mov cx, 50
+  mov dx, buf
+  int 21h
+  mov cx, ax
+  mov bx, 1
+  mov ah, 40h
+  mov dx, buf
+  int 21h
+done:
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+new db 'NEW'
+buf rb 50`;
+      const r = await page.evaluate(async (src) => {
+        const root = await navigator.storage.getDirectory(), disk = await root.getDirectoryHandle('disk', { create: true });
+        const games = await disk.getDirectoryHandle('games', { create: true }), fh = await games.getFileHandle('track.dat', { create: true });
+        const w = await fh.createWritable(); await w.write('the track'); await w.close();
+        const { assemble } = await import('./js/asm.js'), { machine } = window.__pocketasm;
+        await machine.setDisks([{ letter: 'D', id: 'x', handle: disk }]);
+        await machine.setDrives({ C: { files: [], dirs: [] } }); // (the project's drives are sent again when it changes)
+        await machine.load(assemble(src).bytes, 0x100);
+        const end = new Promise((ok) => { machine.onStop = ok; });
+        machine.go();
+        return { how: await end, output: machine.output, file: await (await fh.getFile()).text() };
+      }, src);
+      assert.deepEqual(r, { how: 'exit', output: 'the tNEWk', file: 'the track' });
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+  });
+
   describe('DOS files, standard input and the command line', () => {
     let page;
     before(async () => { page = await openApp(browser, server.url); });
@@ -1939,6 +3467,72 @@ buf rb 100`);
       await page.reload();
       await ready(page);
       assert.equal(await app(page, (p) => p.project.readText('COPY.TXT')), 'hello from the upload');
+    });
+
+    it('keeps all files of a folder that a program renames, also those DOS can\'t see', async () => {
+      await app(page, (p) => {
+        p.project.write('stuff/old/level.dat', 'one'); p.project.write('stuff/old/Design notes.txt', 'long name'); p.project.write('stuff/old/sub/x.dat', 'x');
+        p.project.setConfig({ drives: { D: 'stuff' } });
+      });
+      await runProgram(`org 100h
+  mov ah, 56h
+  mov dx, old
+  mov di, new
+  int 21h
+  mov ax, 3D00h
+  mov dx, file
+  int 21h
+  jc done
+  mov byte [ok], 'Y'
+done:
+  mov ah, 2
+  mov dl, [ok]
+  int 21h
+  ret
+old db 'C:\\STUFF\\OLD', 0
+new db 'C:\\STUFF\\NEW', 0
+file db 'C:\\STUFF\\NEW\\SUB\\X.DAT', 0
+ok db 'N'`);
+      await page.waitForFunction(() => window.__pocketasm.project.files.has('stuff/NEW/level.dat'));
+      assert.deepEqual(await app(page, (p) => p.project.allFiles().filter((f) => f.startsWith('stuff/')).map((f) => [f, p.project.readText(f)])),
+        [['stuff/NEW/Design notes.txt', 'long name'], ['stuff/NEW/level.dat', 'one'], ['stuff/NEW/sub/x.dat', 'x']]);
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'Y');
+      // drive D: shows the same files: the next program finds the folder there under its new name
+      await runProgram(`org 100h
+  mov ax, 3D00h
+  mov dx, file
+  int 21h
+  mov dl, 'Y'
+  jnc done
+  mov dl, 'N'
+done:
+  mov ah, 2
+  int 21h
+  ret
+file db 'D:\\NEW\\LEVEL.DAT', 0`);
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'Y');
+      await app(page, (p) => { p.project.setConfig({ drives: undefined }); p.project.remove('stuff'); });
+    });
+
+    it('doesn\'t let a program remove a folder that has files DOS can\'t see', async () => {
+      const rd = (x) => runProgram(`org 100h
+  mov ah, 3Ah
+  mov dx, dir
+  int 21h
+  mov dl, '${x}'
+  adc dl, 0
+  mov ah, 2
+  int 21h
+  ret
+dir db 'C:\\KEEP', 0`);
+      await app(page, (p) => { p.project.mkdir('keep'); p.project.write('keep/Design notes.txt', 'long name'); });
+      await rd('A');
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'B'); // (the carry flag: refused)
+      assert.equal(await app(page, (p) => p.project.readText('keep/Design notes.txt')), 'long name');
+      await app(page, (p) => p.project.remove('keep/Design notes.txt'));
+      await rd('C');
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'C');
+      await page.waitForFunction(() => !window.__pocketasm.project.exists('keep'));
     });
 
     it('passes the standard input box and the command line to the program', async () => {
@@ -2167,6 +3761,47 @@ msg     db 'binary$'`);
       await page.waitForFunction(() => !document.querySelector('#disasmview .dnote') && document.querySelector('#disasmview .dl.cur'));
     });
 
+    it('a batch file as the main file: its programs run in order, one from source with a breakpoint; the status line shows the line (#98)', async () => {
+      const page = await openApp(browser, server.url);
+      const wait = assemble("org 100h\n mov ah, 9\n mov dx, t\n int 21h\n mov ah, 0\n int 16h\n mov ax, 4C03h\n int 21h\nt db 'key?', 13, 10, '$'").bytes;
+      await app(page, `(p) => {
+        p.project.write('START.BAT', '@echo off\\r\\nset who=you\\r\\necho hello %who%\\r\\nsrc\\\\hi.asm\\r\\nwait\\r\\nif errorlevel 3 echo three\\r\\nsrc\\\\hi.asm > out.txt\\r\\npause\\r\\ntype out.txt\\r\\n');
+        p.project.write('src/hi.asm', "org 100h\\n  mov ah, 2\\n  mov dl, '!'\\n  int 21h\\n  ret\\n");
+        p.project.write('WAIT.COM', new Uint8Array(${JSON.stringify([...wait])}));
+        p.project.setConfig({ main: 'START.BAT' });
+        p.openFile('src/hi.asm'); p.editor.toggleBreakpoint(3);
+        p.openFile('START.BAT');
+      }`);
+      const [popup] = await Promise.all([page.context().waitForEvent('page'), run(page)]);
+      // the breakpoint in the program that the batch file starts: its source opens there
+      await waitForStop(page, 3);
+      assert.equal(await app(page, (p) => p.activePath), 'src/hi.asm');
+      assert.match(await page.textContent('#sb-status'), /Paused at .* START\.BAT, line 4/);
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n');
+      // a step stays in it, then on to the next program
+      await page.keyboard.press('F8');
+      await page.waitForFunction(() => window.__pocketasm.editor.current === 4);
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 5/.test(document.querySelector('#sb-status').textContent));
+      await popup.bringToFront();
+      await popup.keyboard.press('x');
+      // the program from source again, with its output in a file; then PAUSE
+      await waitForStop(page, 3);
+      await page.click('#btn-pause');
+      await page.waitForFunction(() => /Waiting for a key.*START\.BAT, line 8/.test(document.querySelector('#sb-status').textContent));
+      await popup.bringToFront();
+      await popup.keyboard.press('x');
+      await page.waitForFunction(() => window.__pocketasm.machine.exited);
+      await page.waitForFunction(() => document.querySelector('#sb-status').textContent === 'Batch file ended');
+      assert.equal(await app(page, (p) => p.machine.output), 'hello you\r\n!key?\r\nthree\r\nPress any key to continue . . .\r\n!');
+      // an error in a source file it names is shown before anything runs
+      await setSource(page, 'org 100h\n  nop\n  bogus\n');
+      await app(page, (p) => { p.openFile('START.BAT'); p.runFresh(); });
+      await page.waitForFunction(() => /^src\/hi\.asm, line 3: /.test(document.querySelector('#sb-status').textContent));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
     it('runs an .EXE that is the main file (settings list programs too)', async () => {
       const exe = bin(`format MZ
 entry main:start
@@ -2261,6 +3896,32 @@ msg     db 'exe without source$'`, { syntax: 'fasm' });
       assert.equal(await app(page, (p) => p.project.config.main), 'RUN.EXE');
     });
 
+    it('a .zip made on a Mac: its one folder is the project, so the program finds its files', async () => {
+      // prints DATA.TXT
+      const com = assemble('org 100h\n  mov ax, 3D00h\n  mov dx, name\n  int 21h\n  jc none\n  mov bx, ax\n  mov ah, 3Fh\n  mov cx, 5\n  mov dx, buf\n  int 21h\n  mov dx, buf\nshow: mov ah, 9\n  int 21h\n  ret\nnone: mov dx, no\n  jmp show\nname db "DATA.TXT", 0\nno db "no file$"\nbuf db "-----$"\n').bytes;
+      const hello = new TextEncoder().encode('hello'), junk = new Uint8Array([1]);
+      const open = async (name, files) => {
+        await page.setInputFiles('#ld-file', [{ name: name + '.zip', mimeType: 'application/zip', buffer: Buffer.from(makeZip(files)) }]);
+        await page.waitForFunction((n) => window.__pocketasm.project?.name === n && window.__pocketasm.settled, name);
+        await run(page);
+        await page.waitForFunction(() => window.__pocketasm.machine.exited);
+        await page.waitForFunction(() => /terminated/.test(document.getElementById('sb-status').textContent));
+        return { output: await app(page, (p) => p.machine.output), status: await page.textContent('#sb-status') };
+      };
+      const mac = await open('mac', [{ path: 'My Long Folder/SHOW.COM', data: com }, { path: 'My Long Folder/DATA.TXT', data: hello }, { path: '__MACOSX/My Long Folder/._SHOW.COM', data: junk }, { path: '.DS_Store', data: junk }]);
+      assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['DATA.TXT', 'SHOW.COM', 'pasm.json']);
+      assert.equal(mac.output, 'hello');
+      assert.doesNotMatch(mac.status, /DOS can't see/);
+      // a folder that DOS can't see: it runs, and the status line says why it fails
+      const long = await open('long', [{ path: 'My Long Folder/SHOW.COM', data: com }, { path: 'My Long Folder/DATA.TXT', data: hello }, { path: 'README.TXT', data: hello }]);
+      assert.equal(long.output, 'no file');
+      assert.match(long.status, /DOS can't see the folder “My Long Folder”/);
+      // only the program's own name is long: it starts in its folder and finds its files
+      const name = await open('name', [{ path: 'GAMES/showthefile.com', data: com }, { path: 'GAMES/DATA.TXT', data: hello }, { path: 'README.TXT', data: hello }]);
+      assert.equal(name.output, 'hello');
+      assert.match(name.status, /DOS can't see “showthefile\.com”/);
+    });
+
     it('share target: files shared to the app (kept by the service worker) become a project', async () => {
       await page.evaluate(async (bytes) => {
         const c = await caches.open('pocketasm-shared');
@@ -2314,9 +3975,10 @@ flags   db 0`;
       await page.waitForFunction(() => window.__pocketasm.machine.mem[0x417] & 4);
       await hold('Alt', true); await hold('R Shift', true);
       await page.waitForFunction(() => (window.__pocketasm.machine.mem[0x417] & 0x0f) === (4 | 8 | 1));
+      await page.waitForTimeout(300); // (shorter is a tap, which holds them for the next key)
       for (const l of ['Ctrl', 'Alt', 'R Shift']) await hold(l, false);
       await page.waitForFunction(() => (window.__pocketasm.machine.mem[0x417] & 0x0f) === 0);
-      assert.equal(await page.locator('#pad button', { hasText: /^Shift$/ }).count(), 1);
+      assert.equal(await page.locator('#pad .p1', { hasText: /^Shift$/ }).count(), 1);
     });
 
     it('a game controller presses keys: Y is Shift, A is Space (the default mapping)', async () => {

@@ -72,6 +72,20 @@
   <button id="trust-allow" title="Let programs write to this folder directly from now on">Trust this folder</button>
 </div>
 
+<div id="conflictbar" class="trustbar" role="status" hidden>
+  <span id="conflict-text"></span>
+  <span class="grow"></span>
+  <button id="conflict-mine">Keep mine</button>
+  <button id="conflict-folder">Take the one from the folder</button>
+</div>
+
+<div id="diskbar" class="trustbar" role="status" hidden>
+  <span id="disk-text"></span>
+  <span class="grow"></span>
+  <button id="disk-allow">Allow…</button>
+  <button id="disk-later">Not now</button>
+</div>
+
 <nav id="tabs" role="tablist">
   <button role="tab" data-tab="code" class="active">Code</button>
   <button role="tab" data-tab="run">Run</button>
@@ -85,6 +99,7 @@
     <div class="codewrap">
       <nav id="activity" class="activity" aria-label="Views">
         <button data-view="files" title="Files"><span data-icon="files" data-size="20"></span><span class="visually-hidden">Files</span></button>
+        <button data-view="sections" title="Sections"><span data-icon="sections" data-size="20"></span><span class="visually-hidden">Sections</span></button>
         <button data-view="snippets" title="Snippets"><span data-icon="snippets" data-size="20"></span><span class="visually-hidden">Snippets</span></button>
         <button data-view="debug" title="Debug"><span data-icon="debug" data-size="20"></span><span class="visually-hidden">Debug</span></button>
         <button data-view="export" title="Export"><span data-icon="export" data-size="20"></span><span class="visually-hidden">Export</span></button>
@@ -93,10 +108,18 @@
       <div id="codemain" class="codemain" data-pane="editor">
         <div class="bar">
           <div id="edtabs" class="edtabs" role="tablist" aria-label="Open files"></div>
+          <button id="btn-sections" title="The routines, data and segments of this file" aria-expanded="false" aria-controls="sections">Sections</button>
+          <button id="btn-large" class="icon" title="Full screen"><span data-icon="fullscreen"></span><span class="visually-hidden">Full screen</span></button>
+        </div>
+        <div id="sections" class="sections" role="region" aria-label="Sections">
+          <h2>Sections</h2>
+          <ul id="seclist"></ul>
+          <div class="foldbar"><button id="btn-foldall">Fold all</button><button id="btn-unfoldall">Unfold all</button></div>
         </div>
         <div id="pairbar" class="pairbar" role="status" hidden></div>
         <div id="editor"></div>
         <div id="disasmview" class="disasmview" role="region" aria-label="Disassembly"></div>
+        <div id="screenpane" class="screenpane" role="region" aria-label="Screen"></div>
         <div id="quick" aria-label="Quick keys"></div>
         <ul id="errors" aria-live="polite"></ul>
       </div>
@@ -106,13 +129,15 @@
   <section id="panel-run" class="panel" data-panel="run">
     <div id="run-top" class="run-top">
       <button id="run-back" class="icon" title="Back (pauses the program)"><span data-icon="arrowLeft" data-size="20"></span><span class="visually-hidden">Back</span></button>
-      <div class="run-title"><b id="run-file"></b><span id="run-status"></span></div>
+      <div class="run-title"><b id="run-file"></b><span id="run-held" hidden></span><span id="run-status"></span></div>
+      <button id="run-keys" class="icon" title="Keyboard" aria-pressed="false"><span data-icon="keyboard" data-size="20"></span><span class="visually-hidden">Keyboard</span></button>
       <button id="run-states" class="icon" title="Saved states"><span data-icon="states"></span><span class="visually-hidden">Saved states</span></button>
       <button id="run-sound" class="icon" title="Sound on/off" aria-pressed="true"><span data-icon="sound"></span><span class="visually-hidden">Sound</span></button>
       <button id="run-full" class="icon" title="Full screen"><span data-icon="fullscreen"></span><span class="visually-hidden">Full screen</span></button>
     </div>
     <div id="runbar" class="bar">
       <button id="btn-pause" title="Run / pause (F9)"><span data-icon="play" data-size="14"></span><span class="visually-hidden">Continue</span></button>
+      <button id="btn-build" class="desk" title="Build the open source file: writes its .COM or .EXE next to it (Ctrl+Shift+B)"><span data-icon="build"></span> Build</button>
       <button id="btn-step" title="Step into (F7 or F11)"><span data-icon="stepInto"></span> Step</button>
       <button id="btn-over" title="Step over (F8 or F10)"><span data-icon="stepOver"></span> Over</button>
       <button id="btn-reset" title="Restart program (Ctrl+F2)"><span data-icon="restart"></span><span class="visually-hidden">Restart</span></button>
@@ -125,9 +150,11 @@
         <option value="500000">Turbo</option>
         <option value="max">Max</option>
       </select>
+      <button id="btn-keys" class="icon" title="On-screen keys" aria-pressed="true"><span data-icon="keyboard"></span><span class="visually-hidden">On-screen keys</span></button>
     </div>
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas><div id="capturehint" class="capturehint" role="status" hidden></div></div>
     <div id="pad" aria-label="On-screen keys"></div>
+    <textarea id="typing" aria-label="Type into the program" tabindex="-1" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
     <pre id="console" hidden></pre>
     <div id="srcpane" class="srcpane" role="region" aria-label="Source around the current line" hidden></div>
     <div id="debugview" class="debugview">
@@ -163,7 +190,7 @@
         <span class="grow"></span>
         <button id="ex-newfile" class="icon" title="New file"><span data-icon="newFile"></span><span class="visually-hidden">New file</span></button>
         <button id="ex-newdir" class="icon" title="New folder"><span data-icon="newFolder"></span><span class="visually-hidden">New folder</span></button>
-        <button id="ex-upload" class="icon" title="Copy files from this device into the project"><span data-icon="upload"></span><span class="visually-hidden">Add files</span></button>
+        <button id="ex-upload" class="icon" title="Copy files from this device into the project, or into the selected folder of a disk"><span data-icon="upload"></span><span class="visually-hidden">Add files</span></button>
         <button id="ex-help" class="icon" title="The project is drive C: of the emulated PC. DOS programs see the files with 8.3 names; the others are dimmed. Click for more."><span data-icon="info"></span><span class="visually-hidden">About the files</span></button>
         <input id="ex-file" type="file" multiple hidden>
       </div>
@@ -189,6 +216,7 @@
       <button id="btn-snip-save" title="Save the selected text (or the whole program) as snippet">+ Save</button>
     </div>
     <ul id="sniplist"></ul>
+    <article id="snippage" class="snippage" aria-label="Snippet"></article>
     <div class="bar">
       <button id="btn-snip-export">Export JSON</button>
       <button id="btn-snip-import">Import JSON</button>
@@ -205,6 +233,7 @@
     <div class="bar">
       <button id="btn-dl-bin">Download .COM / .BIN</button>
       <button id="btn-dl-txt">Download text</button>
+      <button id="btn-build-file" title="Writes the .COM or .EXE into the project, next to the source">Build into the project</button>
     </div>
     <p id="exportinfo" class="hint"></p>
   </section>
@@ -321,8 +350,23 @@
       <label class="check" id="set-jit-row"><input type="checkbox" id="set-jit"> Compile hot code (JIT)
         <small>Programs run several times faster. Off: the interpreter runs every instruction, to check whether a problem comes from the JIT. The debugger always steps with the interpreter.</small></label>
     </section>
-    <!-- (phones: they have no menu bar with Help → About) -->
+    <!-- (also in Help → About, but phones have no menu bar) -->
     <button id="set-about" class="set-about" aria-haspopup="dialog"><span>About PocketASM</span> <small id="set-version"></small></button>
+  </div>
+</dialog>
+
+<dialog id="toobig" class="dlg" aria-labelledby="toobig-title">
+  <div class="help-bar">
+    <h2 id="toobig-title"></h2>
+    <span class="grow"></span>
+    <button id="toobig-close" title="Close (Esc)"><span data-icon="close"></span><span class="visually-hidden">Close</span></button>
+  </div>
+  <div class="toobig-body">
+    <p>A project is read into memory: up to 4,096 files or 64 MB. This folder has more. As a disk it can be any size: files are read when something needs them.</p>
+    <button id="toobig-add" class="primary"><b id="toobig-add-name"></b><small id="toobig-add-letter"></small></button>
+    <button id="toobig-new"><b>New project with this disk</b><small>An empty project with a main.asm; the folder becomes D:</small></button>
+    <button id="toobig-smaller"><b>Choose a smaller folder…</b><small>For example the folder of one program in it</small></button>
+    <button id="toobig-cancel">Cancel</button>
   </div>
 </dialog>
 
@@ -348,6 +392,16 @@
     <p class="hint about-thanks">Made with love by Lea, supported and sponsored by Angela</p>
   </div>
 </dialog>
+
+<!-- phones and tablets: the screen in full screen, with the on-screen keys at its sides (they and the run bar move in here) -->
+<div id="large" class="large" data-capture-toggle hidden>
+  <div id="large-bar" class="large-bar">
+    <button id="large-close" class="icon" title="Leave full screen"><span data-icon="close" data-size="20"></span><span class="visually-hidden">Leave full screen</span></button>
+    <span id="large-status"></span>
+    <button id="large-sound" class="icon" title="Sound on/off" aria-pressed="true"><span data-icon="sound"></span><span class="visually-hidden">Sound</span></button>
+  </div>
+  <div id="large-main" class="large-main"></div>
+</div>
 
 <!-- desktop: the screen and the output wait here while the screen window is closed -->
 <div id="screenpark" hidden></div>

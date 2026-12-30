@@ -3,7 +3,7 @@
 **Export** (desktop: the activity bar or File → Export…, it opens as a tab next to your files; phone: the Export tab)
 turns the assembled program into other formats. **Copy** puts the text on the clipboard,
 **Download text** saves it, **Download .COM / .BIN / .EXE** saves the machine code (a `.COM` file for `org 100h`, an
-`.EXE` for [the MZ format](assembler.md#exe-files-mz), otherwise a raw `.BIN`).
+`.EXE` for [the MZ format](assembler.md#exe-files-mz), otherwise a raw `.BIN`). **Build … into the project** writes it next to the source instead ([Build](projects.md#build)).
 
 | Format | What you get |
 |--------|--------------|

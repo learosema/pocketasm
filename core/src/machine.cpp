@@ -9,7 +9,7 @@
 extern "C" __attribute__((import_module("env"), import_name("host_time"))) void host_time(int32_t *out);
 // DOS file, directory and handle functions (INT 21h), implemented by the host (js/core/dosfs.js). The host reads and
 // writes the registers and memory directly. Returns 1 = done, 0 = unsupported function, 0x100 + n = do the I/O on
-// device n (0 stdin, 1 stdout, 2 stderr, 3 aux, 4 prn) here.
+// device n (0 stdin, 1 stdout, 2 stderr, 3 aux, 4 prn) here, Machine::HOST_WAIT = nothing done yet, call it again.
 extern "C" __attribute__((import_module("env"), import_name("host_dos"))) int32_t host_dos(int32_t ah);
 // the JIT (js/core/jit/): compile the code at cs:ip (returns a function table index, 0 if it can't); code made from
 // bytes in [lin, lin + len) is invalid now (the host drops those functions and clears their jitCode bits)
@@ -173,6 +173,7 @@ void Machine::reset() {
   irq0Next = pit.ch[0].nextRise(0);
   nextTick = icountAt(irq0Next);
   nextEvent = 0;
+  idleNext = idleGap = 0;
   speaker.reset(0, port61, pit.ch[2]);
   dma.reset();
   sb.reset(0);
@@ -217,6 +218,31 @@ bool Machine::loadExe(const uint8_t *b, uint32_t len) {
 
 /* ------------------------------------------------------------ keyboard, timer, interrupts */
 
+/** What the BIOS puts into its buffer for a key: with Ctrl, Alt or Shift held, some keys have other codes (Ctrl+C: 2E03h). */
+static uint32_t biosKey(uint32_t sc, uint32_t ascii, uint32_t shifts) {
+  const bool shift = shifts & 3, ctrl = shifts & 4, alt = shifts & 8;
+  const uint32_t plain = (sc << 8) | (ascii & 0xff);
+  if (sc >= 0x3b && sc <= 0x44) return (alt ? sc + 0x2d : ctrl ? sc + 0x23 : shift ? sc + 0x19 : sc) << 8; // F1-F10
+  if (sc == 0x57 || sc == 0x58) return (sc + (alt ? 0x34 : ctrl ? 0x32 : shift ? 0x30 : 0x2e)) << 8;       // F11, F12
+  if (sc == 0x0f && shift) return 0x0f00;
+  if (alt) {
+    if (ctrl) return plain; // (AltGr on some keyboards: the character counts)
+    if ((sc >= 0x10 && sc <= 0x19) || (sc >= 0x1e && sc <= 0x26) || (sc >= 0x2c && sc <= 0x32)) return sc << 8; // letters
+    if (sc >= 0x02 && sc <= 0x0d) return (sc + 0x76) << 8; // digits, - and =
+    return plain;
+  }
+  if (!ctrl) return plain;
+  const uint32_t up = ascii & 0xdf;
+  if (sc && up >= 'A' && up <= 'Z' && ascii < 0x80) return (sc << 8) | (up & 0x1f);
+  switch (sc) {
+    case 0x0e: return 0x0e7f; // Backspace
+    case 0x1c: return 0x1c0a; // Enter
+    case 0x47: return 0x7700; case 0x49: return 0x8400; case 0x4b: return 0x7300; // Home, Page up, left
+    case 0x4d: return 0x7400; case 0x4f: return 0x7500; case 0x51: return 0x7600; // right, End, Page down
+  }
+  return plain;
+}
+
 void Machine::key(uint32_t sc, uint32_t ascii, bool down) {
   if (sc) {
     if (scanLen < 256) { scanQ[(scanHead + scanLen) & 255] = uint8_t(down ? sc : sc | 0x80); scanLen++; }
@@ -231,7 +257,7 @@ void Machine::key(uint32_t sc, uint32_t ascii, bool down) {
   }
   if (!down) return;
   if (keyLen == 15) { std::memmove(keyBuf, keyBuf + 1, 14 * sizeof keyBuf[0]); keyLen = 14; }
-  keyBuf[keyLen++] = uint16_t((sc << 8) | (ascii & 0xff));
+  keyBuf[keyLen++] = uint16_t(biosKey(sc, ascii, keyShift));
 }
 
 uint32_t Machine::keyPop() {
@@ -303,6 +329,7 @@ void Machine::idleUntil(double limit) {
 uint32_t Machine::portIn(uint32_t p, int sz) {
   if (sz == 2) return portIn(p, 1) | (portIn(p + 1, 1) << 8);
   if (sz == 4) return portIn(p, 2) | (portIn(p + 2, 2) << 16);
+  if (__builtin_expect(cpu.watch, 0)) watchPort(p);
   switch (p) {
     case 0x20: case 0x21: return pic.read(p);
     case 0xa0: return 0;
@@ -357,6 +384,7 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
   if (sz == 2) { portOut(p, 1, v & 0xff); portOut(p + 1, 1, (v >> 8) & 0xff); return; }
   if (sz == 4) { portOut(p, 2, v & 0xffff); portOut(p + 2, 2, v >> 16); return; }
   v &= 0xff;
+  cpu.spoil();
   switch (p) {
     case 0x20: case 0x21: pic.write(p, v); cpu.irqWindow = 2; break;
     case 0xa1: slaveImr = uint8_t(v); break;
@@ -440,6 +468,7 @@ void Machine::stop(const char *reason) {
 
 /** Handles a software interrupt whose vector still points to the default stub. Returns false to block. */
 bool Machine::hle(int n) {
+  if (__builtin_expect(cpu.watch, 0) && !watchCall(n)) cpu.watch = 2;
   uint32_t *r = cpu.r;
   uint32_t ah = (r[0] >> 8) & 0xff, al = r[0] & 0xff;
   // default handlers of the hardware interrupts (keyboard, unexpected IRQs): acknowledge at the PIC
@@ -740,10 +769,10 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
         k = dosKey(keyPop());
       }
       cpu.setReg(0, 1, k);
-      if (ah == 1) dosChar(k);
+      if (ah == 1) stdoutChar(k);
       break;
     }
-    case 0x02: dosChar(r[2] & 0xff); break;
+    case 0x02: stdoutChar(r[2] & 0xff); break;
     case 0x06: {
       uint32_t dl = r[2] & 0xff;
       if (dl == 0xff) {
@@ -751,10 +780,10 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
         if (!stdinRedirected && dosScan) { cpu.setReg(0, 1, dosScan & 0xff); dosScan = 0; cpu.setStackedFlags(ZF, 0); }
         else if (stdinRedirected ? stdinGet(c) : keyLen > 0) { cpu.setReg(0, 1, stdinRedirected ? c : dosKey(keyPop())); cpu.setStackedFlags(ZF, 0); }
         else { cpu.setReg(0, 1, 0); cpu.setStackedFlags(ZF, ZF); }
-      } else dosChar(dl);
+      } else stdoutChar(dl);
       break;
     }
-    case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 65536; i++) { uint32_t c = cpu.rb(DS, p++); if (c == 0x24) break; dosChar(c); } break; }
+    case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 65536; i++) { uint32_t c = cpu.rb(DS, p++); if (c == 0x24) break; stdoutChar(c); } break; }
     case 0x0a: return bufferedInput();
     case 0x0b: cpu.setReg(0, 1, (stdinRedirected ? stdinPos < stdinLen : keyLen > 0) ? 0xff : 0); break;
     case 0x0c: // flush the keyboard buffer, then run input function AL
@@ -769,6 +798,7 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
     case 0x30: cpu.setReg(0, 2, 0x0005); cpu.setReg(3, 2, 0); cpu.setReg(1, 2, 0); break; // DOS 5.0
     default: {
       const int32_t res = host_dos(int32_t(ah));
+      if (res == HOST_WAIT) { cpu.waiting = 3; return false; } // (the folder behind the drive is being read)
       if (res >= 0x100) return deviceIo(ah, res - 0x100);
       // unsupported: CF and AX = 1; the long file name functions (71xxh) answer AX = 7100h like DOS without LFN support
       // (programs test for that and fall back to the short-name functions)
@@ -854,6 +884,11 @@ bool Machine::deviceIo(uint32_t ah, int dev) {
   }
   cpu.setStackedFlags(CF, 0);
   return true;
+}
+
+/** A character for standard output: the screen, or the file that a batch file redirected it to (dosfs.js writes it). */
+void Machine::stdoutChar(uint32_t c) {
+  if (!stdoutRedirected || !host_dos(EV_STDOUT | int32_t(c & 0xff))) dosChar(c);
 }
 
 void Machine::dosChar(uint32_t c) {
@@ -950,7 +985,15 @@ int Machine::run(double budget) {
       if (skipBreakpointOnce && a == skipBpAt) skipBreakpointOnce = 0;
       else if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
-    if (__builtin_expect(c.fl & TF, 0)) c.traceStep(); // the trap flag: one instruction at a time, INT 1 after each
+    bool ran = false;
+    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF)) {
+      c.waiting = 0; // (from the last round of this loop)
+      skipIdle(limit);
+      if (!(c.exc | c.breakHit | c.waiting | exited)) continue;
+      ran = true; // (an instruction it ran ended with something for the lines below)
+    }
+    if (ran) {}
+    else if (__builtin_expect(c.fl & TF, 0)) c.traceStep(); // the trap flag: one instruction at a time, INT 1 after each
     else if (__builtin_expect(c.pgOn, 0)) { // paging: the same loop with stepPaged()
       c.stepPaged();
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
@@ -966,7 +1009,12 @@ int Machine::run(double budget) {
     }
     if (__builtin_expect(c.exc, 0)) c.deliverException(); // an exception: back to the instruction's start, into its handler
     if (exited) return R_EXIT;
-    if (c.breakHit) { c.breakHit = 0; if (stopOnInt3) return R_BREAKPOINT; }
+    if (c.breakHit) {
+      const bool start = c.breakHit == 2; // (a program starts: see startsAt)
+      c.breakHit = 0;
+      if (start) return R_START;
+      if (stopOnInt3) return R_BREAKPOINT;
+    }
     if (c.waiting) {
       // a BIOS/DOS service waits (for a key, or INT 15h/86h): like the real BIOS's sti/hlt loop, interrupts keep
       // running meanwhile; afterwards the service is retried
@@ -976,6 +1024,128 @@ int Machine::run(double budget) {
   }
   if (c.hasError) return R_ERROR;
   return c.waiting ? R_WAIT : R_OK;
+}
+
+/* ------------------------------------------------------------ idle skipping */
+
+/** A loop reads a port: how long does the value stay the same? */
+void Machine::watchPort(uint32_t p) {
+  switch (p) {
+    case 0x3da: {
+      if (vga.attrFlip) { cpu.watch = 2; return; } // (this read resets it: the next round is the same as this one)
+      const double f = frameNow(), whole = __builtin_floor(f);
+      const bool retrace = f - whole > 0.9;
+      const double edge = icountAt((retrace ? whole + 1 : whole + 0.9) * PIT_HZ / 70) - 2; // (2: rounding)
+      if (edge < watchUntil) watchUntil = edge;
+      if (!retrace) watchPhase = true;
+      return;
+    }
+    // these only change with a write or in events()
+    case 0x20: case 0x21: case 0xa0: case 0xa1: case 0x60: case 0x64: case 0x92: case 0x331:
+    case 0x3c0: case 0x3c1: case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7: case 0x3c8: case 0x3cc: case 0x3ce: case 0x3cf: case 0x3d4: case 0x3d5:
+      return;
+    default: cpu.watch = 2;
+  }
+}
+
+/** Is the BIOS or DOS function called now one that only looks (for a key, the mouse, the time)? */
+bool Machine::watchCall(int n) const {
+  const uint32_t ax = cpu.r[0] & 0xffff, ah = ax >> 8;
+  if (n >= pic.base && n < pic.base + 8) return false;
+  switch (n) {
+    case 0x16: return ah == 1 || ah == 0x11 || ah == 2;
+    case 0x1a: return ah == 0 && !mem[0x470];
+    case 0x21: return ah == 0x0b;
+    case 0x33: return ax == 3 && mouse.installed;
+    default: return false;
+  }
+}
+
+void Machine::watchWrite(uint32_t a, uint32_t n) {
+  for (; n; a++, n--) {
+    uint32_t i = 0;
+    while (i < watchN && watchAddr[i] != a) i++;
+    if (i < watchN) continue;
+    if (watchN == WATCH_MAX) { cpu.watch = 2; return; }
+    watchAddr[watchN++] = a;
+  }
+}
+
+/**
+ * Programs that wait (for the retrace, the timer, a key) repeat a short loop. When a round ends with exactly the state it
+ * started with (registers, flags, memory) and all it read stays the same for a while, the rounds until then do the same:
+ * they're skipped, and the machine ends up in the state it would have had, at the same instruction count. This runs a
+ * few rounds in the interpreter to find out. A failed try costs time, so each one doubles the distance to the next.
+ */
+void Machine::skipIdle(double limit) {
+  static uint8_t ones[0x100000 / 8 + 4];
+  if (!ones[0]) std::memset(ones, 0xff, sizeof ones);
+  CPU &c = cpu;
+  struct Regs {
+    uint32_t r[8], base[6], limit[6], ip, fl; uint16_t s[6]; uint8_t cached, shadow, pad[2];
+  } from, now;
+  const auto save = [&](Regs &x) {
+    std::memcpy(x.r, c.r, sizeof x.r); std::memcpy(x.base, c.base, sizeof x.base); std::memcpy(x.limit, c.limit, sizeof x.limit);
+    std::memcpy(x.s, c.s, sizeof x.s); x.ip = c.ip; x.fl = c.fl; x.cached = c.cached; x.shadow = c.shadow; x.pad[0] = x.pad[1] = 0;
+  };
+  const double room = nextEvent < limit ? nextEvent : limit;
+  double at = c.icount, lastTop = at;
+  uint32_t tops = 0;    // rounds in all
+  bool polls = false;   // one of them read the display enable bit: finding its phase takes up to 32 rounds and more
+  uint32_t rounds = 0, keep = 1; // rounds since `from`; after `keep` of them the state to compare with is a newer one
+  bool second = false;           // a round that writes is watched twice: both have to leave the same bytes
+  uint32_t firstN = 0;
+  const auto restart = [&] { save(from); at = c.icount; rounds = 0; second = false; watchN = 0; watchPhase = false; watchUntil = 1e300; };
+  double skipped = 0;
+  bool found = false;
+  uint8_t *const map = c.codeMap;
+  c.codeMap = ones;
+  c.watch = 1;
+  restart();
+  while (c.icount < room) {
+    c.step();
+    if (c.watch != 1 || c.halted | c.waiting | c.breakHit | c.exc | exited || (c.fl & TF)) break; // (the trap flag: run() steps)
+    if (c.irqWindow) {
+      if (c.irqWindow != 1 || irqNow()) break;
+      c.irqWindow = 0;
+    }
+    if (c.ip != from.ip || c.s[CS] != from.s[CS]) { if (c.icount - lastTop > 128) break; continue; } // (too long, or no loop)
+    lastTop = c.icount;
+    rounds++; tops++; polls |= watchPhase;
+    save(now);
+    const double len = c.icount - at;
+    if (!std::memcmp(&from, &now, sizeof now) && (!watchPhase || !(uint64_t(len) & 31))) {
+      bool same = !watchN || second;
+      if (second) { same = watchN == firstN; for (uint32_t i = 0; same && i < watchN; i++) same = watchVal[i] == c.mem[watchAddr[i]]; }
+      if (same) {
+        // up to the next event; the ones that only come round regularly (events(), EVENT_SLICE) don't count when they'd find nothing
+        double end = nextEvent;
+        if (!scanLen && !mouse.pending && !waitActive && pic.pending() < 0) {
+          const double sbAt = sb.nextEvent();
+          end = nextTick;
+          if (sbAt < 1e299) { const double i = __builtin_ceil(icountAt(sbAt) + 1e-6); if (i < end) end = i; }
+        }
+        if (limit < end) end = limit;
+        if (watchUntil < end) end = watchUntil;
+        const double n = __builtin_floor((end - c.icount) / len);
+        if (n > 0) skipped = n * len;
+        found = true;
+        break;
+      }
+      if (second) break;
+      second = true; firstN = watchN; rounds = 0; keep = 0xffffffffu; at = c.icount;
+      for (uint32_t i = 0; i < watchN; i++) watchVal[i] = c.mem[watchAddr[i]];
+      continue;
+    }
+    if (tops > 4 && !polls) break; // (it counts or copies something)
+    if (rounds >= keep) { restart(); keep *= 2; }
+  }
+  c.watch = 0;
+  c.codeMap = map;
+  c.icount += skipped;
+  idled += skipped;
+  idleGap = found ? 0 : idleGap ? (idleGap < 65536 ? idleGap * 2 : idleGap) : EVENT_SLICE;
+  idleNext = c.icount + idleGap;
 }
 
 /* ------------------------------------------------------------ the JIT */
@@ -1005,6 +1175,7 @@ void Machine::poke(uint32_t a, uint8_t v) {
 }
 
 void Machine::jitWritten(uint32_t a, uint32_t n) {
+  if (__builtin_expect(cpu.watch, 0)) watchWrite(a, n);
   if (!cpu.codeLive || a >= 0x100000) return;
   if (n > 0x100000 - a) n = 0x100000 - a;
   uint32_t b = a;
@@ -1026,7 +1197,7 @@ void Machine::jitLoop(double limit) {
   CPU &c = cpu;
   bool probe = true;
   for (;;) {
-    if (probe && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
+    if (probe && !startPsp && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
       const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
       JitEntry &e = jitSlot(key);
       if (e.key == key) {

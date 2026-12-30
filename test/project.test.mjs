@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Project, CONFIG_FILE, isTextFile, normalize, decodeText } from '../js/project.js';
-import { makeZip, readZip, crc32 } from '../js/zip.js';
+import { makeZip, readZip, projectEntries, crc32 } from '../js/zip.js';
 import { assemble } from '../js/asm.js';
 import { hasCommand } from './helpers.mjs';
 
@@ -51,6 +51,15 @@ describe('projects', () => {
     assert.equal(p.hostPath('', 'DATA\\LEVEL1.DAT'), 'Data/Level1.dat');
     assert.equal(p.hostPath('', 'DATA\\NEW.TXT'), 'Data/NEW.TXT');
     assert.equal(p.hostPath('Data', 'LEVEL1.DAT'), 'Data/Level1.dat');
+  });
+
+  it('knows which folders have files that DOS can\'t see, and keeps those files when a program deletes the folder', () => {
+    const p = project({ 'a/x.dat': 'x', 'a/Design notes.txt': 'n', 'b/y.dat': 'y', 'c/Long folder/z.dat': 'z', 'd/e.txt': '1', 'd/E.TXT': '2' });
+    assert.deepEqual(p.dosDrives().letters.C.hidden.sort(), ['A', 'C', 'D']);
+    assert.deepEqual(p.hiddenIn('c'), ['']);
+    assert.equal(p.removeForDos('b'), true);
+    assert.equal(p.removeForDos('a'), false);
+    assert.deepEqual([p.exists('b'), p.exists('a/x.dat'), p.readText('a/Design notes.txt')], [false, false, 'n']);
   });
 
   it('finds the main file: pasm.json "main", else the open .asm file, else the first .asm', () => {
@@ -178,6 +187,15 @@ describe('.zip', () => {
   });
 
   it('computes the standard CRC-32', () => assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926));
+
+  it('takes the one folder of a .zip as the project, without the files macOS adds', () => {
+    const paths = (...list) => projectEntries(list.map((path) => ({ path, data: new Uint8Array() }))).map((x) => x.path);
+    assert.deepEqual(paths('My Long Folder/GAME.EXE', 'My Long Folder/DATA/A.DAT'), ['GAME.EXE', 'DATA/A.DAT']);
+    assert.deepEqual(paths('My Long Folder/GAME.EXE', 'My Long Folder/.DS_Store', '__MACOSX/My Long Folder/._GAME.EXE', '.DS_Store'), ['GAME.EXE']);
+    assert.deepEqual(paths('GAME.EXE', '._GAME.EXE', 'DATA/A.DAT'), ['GAME.EXE', 'DATA/A.DAT']);
+    assert.deepEqual(paths('A/GAME.EXE', 'AB/B.DAT'), ['A/GAME.EXE', 'AB/B.DAT'], 'two folders stay');
+    assert.deepEqual(paths('__MACOSX/._x'), []);
+  });
 
   it('writes files that unzip accepts', { skip: hasCommand('unzip', ['-v']) ? false : 'unzip is not installed' }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'pocketasm-zip-'));

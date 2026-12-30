@@ -84,3 +84,13 @@ export async function readZip(bytes) {
   }
   return out;
 }
+
+/** Files macOS adds to a .zip or a folder: resource forks (__MACOSX/, ._name) and .DS_Store. */
+const isMacExtra = (path) => path.split('/').some((x) => x === '__MACOSX' || x === '.DS_Store' || x.startsWith('._'));
+
+/** What a .zip holds, as a project: without macOS's extra files; if one folder holds everything, that folder is the project. */
+export function projectEntries(entries) {
+  const own = entries.filter((x) => !isMacExtra(x.path));
+  const top = own[0]?.path.split('/')[0];
+  return own.every((x) => x.path.startsWith(top + '/')) ? own.map((x) => ({ ...x, path: x.path.slice(top.length + 1) })) : own;
+}

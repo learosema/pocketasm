@@ -4,6 +4,7 @@
 // Registers, memory and the palette are typed-array views straight into the wasm memory, so
 // `machine.cpu.r[0]`, `machine.mem[0xa0000]` etc. read and write the core's state without copying.
 
+import { Batch } from './batch.js';
 import { MEM_SIZE, keyToScancode, keyToAscii } from '../x86.js';
 import { DosFs, isExe } from './dosfs.js';
 import { Jit } from './jit/jit.js';
@@ -26,7 +27,8 @@ const wasmModule = await WebAssembly.compile(wasmBytes);
 /** Identifies this build of the core (SHA-256 of the wasm): a saved state only fits the build that saved it. */
 export const coreId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasmBytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running'];
+const LOAD_WAIT_MS = 15000; // how long loading waits for a disk that doesn't answer
+const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start'];
 const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
@@ -119,6 +121,10 @@ export class Machine {
     this._out = new Uint8Array(buf, x.pa_out(), 65536);
     /** The DOS file system (drive C:, mounted drives, handles). Can be replaced to share drives. */
     this.dos = new DosFs();
+    /** The batch file that runs (batch.js), or null. */
+    this.batch = null;
+    /** Called when a batch file has loaded a program, before its first instruction (the worker sets breakpoints then). */
+    this.onProgram = null;
     /** How many instructions an autoexec program may run before it must have ended or stayed resident. */
     this.autoexecBudget = 100e6;
   }
@@ -152,6 +158,8 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /** Skips the rounds of loops that only wait (for the retrace, the timer, a key): the same result with less work. On by default. */
+  set idleSkip(on) { this.x.pa_idle_skip(on ? 1 : 0); }
   /**
    * Deferred compiling (jitDeferred = true): hot code waits in a queue until jitDrain(ms) compiles it, between time
    * slices; else it's compiled the moment it gets hot. Returns the milliseconds it took.
@@ -168,7 +176,7 @@ export class Machine {
    * DOS data), dos (handles, DTA, … from dosfs.js), output }. Only call it between run()/step calls.
    */
   saveState() {
-    return { coreId, mem: new Uint8Array(this.x.memory.buffer).slice(), dos: this.dos.saveState(), output: this.output.slice(-65536) };
+    return { coreId, mem: new Uint8Array(this.x.memory.buffer).slice(), dos: this.dos.saveState(), output: this.output.slice(-65536), batch: this.batch?.save() ?? null };
   }
 
   /**
@@ -184,9 +192,11 @@ export class Machine {
     this.breakpoints.clear(); for (const a of bps) this.breakpoints.add(a);
     if (this._audioRate) this.audioRate = this._audioRate;
     if (this._midiMode) this.midiMode = this._midiMode;
+    this.x.pa_collect(this._onStart ? 1 : 0);
     if (this._stopOnInt3 !== undefined) this.stopOnInt3 = this._stopOnInt3;
     this.dos.loadState(s.dos);
     this.output = s.output;
+    this.batch = s.batch ? Batch.restore(this, s.batch) : null;
   }
 
   /**
@@ -197,9 +207,41 @@ export class Machine {
    * autoexec: DOS programs that run first, one after the other, like AUTOEXEC.BAT: [{ bytes, cmdline, path, cwd }]. Each
    * must end or stay resident (a TSR, INT 21h/31h) within `autoexecBudget` instructions; the program runs after them.
    * memory: { xms, ems } in KB (0 = no XMS / EMS driver); default 12 MB XMS and 4 MB EMS, together at most 16 MB.
+   * batch: run a batch file instead of a program ({ path, args, sources }, see batch.js; `bytes` and `org` don't matter).
    */
-  load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {} } = {}) {
+  load(bytes, org, options) {
+    if (!this._load(bytes, org, options).next().done) throw new Error(`${this.dos.waiting.path} isn't read yet (loadFromDisks() waits for it)`);
+  }
+  /** load(), when a disk may have to be read for it: the start folder, a batch file, what autoexec programs use. */
+  async loadFromDisks(bytes, org, options = {}) {
+    for (const at of [options.batch?.path, options.cwd && options.cwd.replace(/\\?$/, '\\X')]) {
+      const m = /^([A-Z]):\\(.*)$/i.exec(at || ''), d = m && this.dos.drives[m[1].toUpperCase()];
+      if (d?.lazy) await d.ready(m[2].toUpperCase());
+    }
+    const steps = this._load(bytes, org, options);
+    while (!steps.next().done) {
+      const { path } = this.dos.waiting;
+      let timer;
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${path} can't be read`)), LOAD_WAIT_MS); });
+      try { await Promise.race([this.dos.settled(), late]); } finally { clearTimeout(timer); }
+    }
+  }
+  /** load(), step by step: it stops where a disk has to be read first. */
+  *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null } = {}) {
     this.output = '';
+    this.batch = null;
+    if (batch) {
+      this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
+      this.x.pa_reset();
+      this.dos.reset(0);
+      this.autoexecInfo = [];
+      for (const a of autoexec) this.autoexecInfo.push(yield* this._runFirst(a));
+      this.dos.chdir('C:\\');
+      const b = new Batch(this, batch); // (resolves its path from C:\)
+      if (cwd) this.dos.chdir(cwd);
+      this.batch = b;
+      return;
+    }
     if (exe) bytes = loadImage(bytes); // (what DOS loads: data appended to an .exe stays in the file)
     if (bytes.length > 0xa0000) throw new Error('Program does not fit into conventional memory');
     this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
@@ -209,7 +251,7 @@ export class Machine {
     if (dosProgram && autoexec.length) {
       this.x.pa_reset();
       this.dos.reset(0);
-      for (const a of autoexec) this.autoexecInfo.push(this._runFirst(a));
+      for (const a of autoexec) this.autoexecInfo.push(yield* this._runFirst(a));
       this.dos.chdir('C:\\');
       const e = this._exec(bytes, exe);
       if (e) throw new Error(e === 8 ? 'Program does not fit into the memory the autoexec programs left' : `Program: ${DOS_ERRORS[e] || 'error ' + e}`);
@@ -241,7 +283,7 @@ export class Machine {
   }
 
   /** Runs an autoexec program until it ends or stays resident ({ psp, resident }); throws if it doesn't. */
-  _runFirst({ bytes, cmdline = '', path = '', cwd = '' }) {
+  *_runFirst({ bytes, cmdline = '', path = '', cwd = '' }) {
     const name = path || 'autoexec program';
     const e = this._exec(bytes);
     if (e) throw new Error(`${name}: ${DOS_ERRORS[e] || 'error ' + e}`);
@@ -251,16 +293,45 @@ export class Machine {
     this.dos.dta = { seg: psp, off: 0x80 };
     this.dos.chdir(cwd || 'C:\\');
     let res = 'ok';
-    for (let done = 0; (res === 'ok' || res === 'breakpoint') && done < this.autoexecBudget; done += 1e6) res = this.run(1e6);
+    for (let done = 0; (res === 'ok' || res === 'breakpoint') && done < this.autoexecBudget; done += 1e6) {
+      res = this.run(1e6);
+      while (res === 'wait' && this.dos.waiting) { yield; res = this.run(1e6); } // (for a disk)
+    }
     if (res === 'exit') {
       this.x.pa_continue();
-      // stayed resident: its memory block still belongs to it
-      const mcb = (psp - 1) << 4;
-      return { psp, resident: (this.mem[mcb + 1] | (this.mem[mcb + 2] << 8)) === psp };
+      return { psp, resident: this._resident(psp) };
     }
     if (res === 'error') throw new Error(`${name}: ${this.cpu.error}`);
     if (res === 'wait') throw new Error(`${name} waits for a key (autoexec programs must end or stay resident by themselves)`);
     throw new Error(`${name} is still running after ${this.autoexecBudget / 1e6} million instructions (autoexec programs must end or stay resident)`);
+  }
+
+  /** Did the program that ended stay resident? (Then its memory block still belongs to it.) */
+  _resident(psp) {
+    const mcb = (psp - 1) << 4;
+    return (this.mem[mcb + 1] | (this.mem[mcb + 2] << 8)) === psp;
+  }
+
+  /** The batch file goes on to its next program: 'ok' (it started, or more lines wait), or 'exit' (the batch file ended). */
+  _batchNext() {
+    this.x.pa_continue();
+    const r = this.batch.next();
+    return r === 'done' ? 'exit' : r === 'wait' ? 'wait' : 'ok';
+  }
+  /** Runs `f` (run, a step), with the batch file around it: when its program ends, the next one starts. */
+  _withBatch(f) {
+    const b = this.batch;
+    if (b && !b.running) {
+      if (b.done) return 'exit';
+      const r = this._batchNext();
+      if (r !== 'ok' || !b.running) return r;
+      if (f === null) return r;
+    }
+    const r = RESULTS[(f ?? (() => this.x.pa_step_one()))()];
+    this._drain();
+    if (r !== 'exit' || !b) return r;
+    b.ended(this.x.pa_get_exit_code(), this._resident(b.s.program.psp));
+    return this._batchNext();
   }
 
   /** The command line in the PSP: length at 80h, the text (starting with a space) from 81h, ended by CR. */
@@ -384,11 +455,29 @@ export class Machine {
    * After stopping in front of a breakpoint (or a step-over target), the next run() executes that instruction
    * instead of stopping at the same address again, so "continue" works directly.
    */
-  run(budget) { const r = RESULTS[this.x.pa_run(budget)]; this._drain(); return r; }
+  run(budget) {
+    for (const end = this.cpu.icount + budget; ;) {
+      const r = this._withBatch(() => this.x.pa_run(budget));
+      if (r !== 'start') return r;
+      this._onStart?.();
+      if ((budget = end - this.cpu.icount) <= 0) return 'ok';
+    }
+  }
+  /**
+   * Called when the running program starts another one that it loaded into memory itself (not with INT 21h/4Bh), before
+   * that one's first instruction: collect.js makes a file of it. null: off, the default.
+   */
+  set onStart(f) { this._onStart = f; this.x.pa_collect(f ? 1 : 0); }
   /** Executes exactly one instruction (a `rep` string instruction counts as one). */
-  stepOne() { const r = RESULTS[this.x.pa_step_one()]; this._drain(); return r; }
+  stepOne() { return this._step(null); } // (before a batch file's first program: goes to its first instruction)
+  _step(f) {
+    const r = this._withBatch(f);
+    if (r !== 'start') return r;
+    this._onStart?.();
+    return 'ok';
+  }
   /** Step over calls and interrupts. Returns 'running' if a subroutine was entered: run() then stops with 'until' after it. */
-  stepOver(nextAddr) { const r = RESULTS[this.x.pa_step_over(nextAddr)]; this._drain(); return r; }
+  stepOver(nextAddr) { return this.batch && !this.batch.running ? this.stepOne() : this._step(() => this.x.pa_step_over(nextAddr)); }
 
   /* PC speaker audio: set the output sample rate, then call renderAudio() after running to get the new samples. */
   set audioRate(v) { this._audioRate = v; this.x.pa_audio_set_rate(v); }
@@ -476,9 +565,12 @@ export class Machine {
   vgaPlane(p) { return new Uint8Array(this.x.memory.buffer, this.x.pa_vga_plane(p), 0x10000); }
   /** VGA register: group 'seq' | 'gc' | 'crtc' | 'attr', index. */
   vgaReg(group, i) { return this.x.pa_vga_reg(['seq', 'gc', 'crtc', 'attr'].indexOf(group), i); }
-  get exited() { return !!this.x.pa_get_exited(); }
-  get exitCode() { return this.x.pa_get_exit_code(); }
-  get stopReason() { return cString(this.x.memory.buffer, this.x.pa_stop_reason()); }
+  get exited() { return this.batch ? this.batch.done : !!this.x.pa_get_exited(); }
+  get exitCode() { return this.batch ? this.batch.s.level : this.x.pa_get_exit_code(); }
+  get stopReason() {
+    if (this.batch?.done) return this.batch.s.reason || 'Batch file ended';
+    return cString(this.x.memory.buffer, this.x.pa_stop_reason());
+  }
   get loadSeg() { return this.x.pa_get_load_seg(); }
   get loadBase() { return this.x.pa_get_load_base(); }
   get skipBreakpointOnce() { return !!this.x.pa_get_skip_bp(); }

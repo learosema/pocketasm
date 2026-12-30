@@ -21,8 +21,10 @@ Notes for anyone working on the code, people and coding agents alike. The help f
    Measure before fixing (speed, audio underruns, frames): numbers go in the PR.
 4. **No version bumps in PRs.** The deploy writes the version (a TrunkVer) into `sw.js`'s cache name, so every
    deployed build is an update for installed browsers. `sw.js`'s `VERSION` in the repository stays as it is.
-5. **CI green, then ask before merging.** Merge commits (`gh pr merge --merge`).
-6. **Bug fixes stay apart from design changes.** Fixes found in merged work get their own small PR from `develop`.
+5. **CI green, then merge into `develop`**, without asking. Merge commits (`gh pr merge --merge`). Releases (`develop` to `main`) need Lea's yes.
+6. **New behaviour that Lea didn't ask for is discussed first**, even when the idea comes out of a bug report. A no to
+   one proposal isn't a yes to another version of it. Bug fixes and decided issues don't need another question.
+7. **Bug fixes stay apart from design changes.** Fixes found in merged work get their own small PR from `develop`.
 
 ## Releases
 
@@ -66,11 +68,25 @@ assuming one. Trying real DOS programs locally to find emulator bugs is fine; no
   reference). Without the tools they skip, they don't fail. Without root: `apt-get download nasm fasm && dpkg -x
   <deb> root/`, then `root/usr/bin` on the PATH; Unicorn via `uv venv <dir> && uv pip install -p <dir> unicorn`, run
   with `PYTHON=<dir>/bin/python npm test`.
+- **On Windows** everything runs, too: the tests in Git Bash, the core with emsdk (it gives the same bytes as on Linux).
+  Get [nasm 2.16.03](https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/) and
+  [fasm 1.73.32](https://flatassembler.net/fasmw17332.zip), and Unicorn with pip into a venv. Then put the folders of nasm
+  and fasm first on the `PATH`, and set `FASM=<dir>/FASM.EXE`, `PYTHON=<venv>/Scripts/python.exe` and
+  `CHROMIUM="C:/Program Files/Google/Chrome/Application/chrome.exe"`. With NASM 3 the comparisons are skipped. Git Bash
+  takes a pattern like `/^UI …/` for a path: `MSYS_NO_PATHCONV=1`.
 - `npm run test:e2e`: the browser tests (`test/e2e/`, `playwright-core` + a Chromium at `/usr/bin/chromium` or
   `CHROMIUM=`). They drive the app through `window.__pocketasm`. The machine runs in a Worker and the page sees
   snapshots, so **wait on state** (`waitForFunction`, `waitForStop`), never on fixed timeouts or `#status` text (the
   debounced auto-assemble rewrites it). `E2E_CPU_THROTTLE=6` slows the page down to find races; running three full
   suites at once finds the ones that only show under load. Add a browser test for each UI fix.
+- **Faster locally (4 cores):** run the unit tests as two processes at once, each `node --test --test-concurrency=2`
+  with every other file of `ls -S test/*.test.mjs` (under 2 minutes). Then run `test/e2e/ui.test.mjs` as three
+  processes at once; C is the rest, so a new top-level `describe` lands there by itself:
+  - A: `--test-name-pattern='/^UI \(browser\) (wide screen|settings and themes|desktop: menu bar.*?window|project settings)( |$)/'`
+  - B: `--test-name-pattern='/^UI \(browser\) (phone without the File System Access API|projects|a folder of the device as project|MIDI|DOS files|\.exe output|running programs without source|opening programs from anywhere|game input)/'`
+  - C: both patterns as `--test-skip-pattern`
+- **Comparing with nasm:** `assemble()` in `js/asm.js` assembles FASM unless it gets `{ syntax: 'nasm' }`. Check a
+  suspected difference with the matching assembler.
 - **The core** (C++ → wasm): emsdk at the version in `core/EMSDK_VERSION`, then `npm run build:core` (put `$EMSDK`
   and `$EMSDK/upstream/emscripten` on the PATH). The build is byte-reproducible: commit the rebuilt
   `js/core/pocketasm-core.wasm`; `npm run check:core` after committing checks it. If CMake can't find Emscripten,

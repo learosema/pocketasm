@@ -91,7 +91,7 @@ describe('conditions', () => {
     const r = assemble(' if nothing_here > 1\n nonsense\n else\n nop\n end if\n', { syntax: 'fasm' });
     assert.deepEqual(r.errors, [{ line: 1, msg: "undefined symbol 'nothing_here'" }]);
   });
-  it('NASM to FASM: conditions in a macro become if; what FASM has nothing for stays, and is an error there', () => {
+  it('NASM to FASM: conditions in a macro become if; a macro with one FASM has nothing for is written out', () => {
     const src = `org 100h
 %macro m 1-3 ; what, n, r
   %if %2 > 2 && %2 != 5 ; big?
@@ -119,6 +119,6 @@ describe('conditions', () => {
     assert.equal(run(src, 'nasm'), '01026162050605');
     assert.equal(run(fasm, 'fasm'), '01026162050605');
     if (!skipUnless(FASM)) assert.equal(reference(FASM, [], fasm), '01026162050605');
-    assert.ok(isError(run(nasmToFasm('%macro m 1\n%ifnum %1\n db 1\n%endif\n%endmacro\n m 5'), 'fasm')));
+    assert.equal(nasmToFasm('%macro m 1\n%ifnum %1\n db 1\n%else\n db 2\n%endif\n%endmacro\n m 5'), '; %macro m 1\n; %ifnum %1\n; db 1\n; %else\n; db 2\n; %endif\n; %endmacro\n; m 5\n db 1');
   });
 });

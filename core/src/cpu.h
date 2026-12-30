@@ -24,7 +24,7 @@ public:
   uint32_t fl = 2;
   double icount = 0;
   uint8_t halted = 0, breakHit = 0, hasError = 0;
-  uint8_t waiting = 0; // a BIOS/DOS service blocks: 1 = waiting for a key, 2 = timed wait (INT 15h/86h)
+  uint8_t waiting = 0; // a BIOS/DOS service blocks: 1 = waiting for a key, 2 = timed wait (INT 15h/86h), 3 = for a drive (host_dos)
   mutable uint8_t irqWindow = 0; // 1: IF may have changed (sti, popf, iret, end of a shadow): a cheap check will do;
                                  // 2: a device changed (PIC/PIT/DMA/SB writes), an exception, paging: events() must run
   uint8_t shadow = 0;    // sti: interrupts are recognized only after the next instruction (so `sti; hlt` can't miss one)
@@ -127,6 +127,7 @@ public:
     if (__builtin_expect(realFast, 1)) a = ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff;
     else {
       if (pmCheck && !limitOk(seg, off, 1, true)) return;
+      spoil(); // (only plain real mode reports its writes)
       a = (segBase(seg) + (off & offMask[seg])) & addrMask;
       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), true, cpl == 3); if (exc) return; }
     }
@@ -286,6 +287,10 @@ public:
   // the JIT (machine.cpp, js/core/jit/): a bit per byte of the first MB that compiled code was made from; a write there
   // throws that code away (smc). Only plain real mode compiles code; leaving it flushes everything (updateModes).
   uint8_t *codeMap = nullptr;
+  // idle skipping (Machine::skipIdle) watches one round of a loop: 1 = watching (codeMap is all ones then, so writes report
+  // to smc()), 2 = the round did something that can't be repeated by skipping it
+  mutable uint8_t watch = 0;
+  void spoil() const { if (__builtin_expect(watch, 0)) watch = 2; }
   uint8_t codeLive = 0; // some code is compiled (the map isn't empty)
   /** Do the `n` (1 or 2) bytes at linear address `a` (< 1 MB) hold compiled code? */
   bool codeAt(uint32_t a, uint32_t n) const {

@@ -15,6 +15,7 @@ program.
 | Button | Key | What it does |
 |--------|-----|--------------|
 | ▶ / ⏸ | F9 | continue / pause; when no program is paused, or its code changed, it runs from the start |
+| Build (desktop; phone: the Export tab) | Ctrl+Shift+B | write the open source file's program into the project, without running it ([Build](projects.md#build)) |
 | Step | F7 (or F11) | execute one instruction; goes into calls and interrupts |
 | Over | F8 (or F10) | execute one instruction; a `call` or `int` runs until it returns |
 | ↺ | Ctrl+F2 | restart the program (load it again) |
@@ -111,9 +112,16 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   HELLO_U.EXE** lets the program's own unpacker run, in a machine without screen and sound, and writes the unpacked
   program as a new file next to it. **Create … from it** there gives readable source. That source builds the unpacked file,
   not the packed one. The new file can have some bytes more at the end than the program had before it was packed. A program
-  that was packed twice is unpacked twice. Data after the program in an `.EXE` file is kept, at the end again: a program
+  that was packed twice is unpacked twice, and a protection that decrypts the program below the packer comes off too. Data after the program in an `.EXE` file is kept, at the end again: a program
   that looks for it at a fixed place in its file won't find it there. Programs
   that check their own file, or unpack parts of themselves later, may not work.
+- **Programs inside a program:** demos often carry one program per part, scrambled, in the data behind the main one. An
+  `.EXE` with more than 64 KB of such data has **Collect programs** instead of **Unpack to…**. It runs the program as
+  usual, and each program that it loads and starts itself is saved in a folder next to it, unpacked: `SECOND_P/MAIN.EXE`
+  is the main program without the data behind it, `PART01.EXE`, `PART02.EXE`, … are the others in the order they
+  started. Only what runs is found, so let a demo play to its end. **Stop** ends it earlier; collecting again adds what
+  is missing. The programs can be read and made into source, but many need the one that started them, and don't run on
+  their own. Programs started from files of their own (INT 21h/4Bh) aren't collected.
 - **Builds exactly this file:** the source and the executable match; **Open HELLO.ASM** opens it.
 - **Doesn't build it:** how many bytes differ and where the first one is. **Build HELLO.COM from the source** writes the
   assembled source over the executable; **Run HELLO.COM as it is** runs the file (it becomes the main file);

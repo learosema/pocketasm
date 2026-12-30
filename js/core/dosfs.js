@@ -3,14 +3,18 @@
 // Drive C: is a virtual drive (kept in memory here; the worker saves it in IndexedDB), D: is a folder of the host
 // when one is mounted. Names are DOS 8.3 names in upper case. The emulator core calls int21() for the file,
 // directory and handle functions; console I/O on the character devices stays in the core (int21 returns
-// 0x100 + device number for that).
+// 0x100 + device number for that). A drive can also be a folder of the device that's read bit by bit (diskdrive.js): a
+// call that needs something from it which isn't there yet returns WAIT, and the core tries it again.
 
-export const ERR = { FUNCTION: 1, NOT_FOUND: 2, PATH: 3, TOO_MANY: 4, DENIED: 5, HANDLE: 6, DRIVE: 0x0f, CURDIR: 0x10, NO_MORE: 0x12, EXISTS: 0x50 };
+export const ERR = { FUNCTION: 1, NOT_FOUND: 2, PATH: 3, TOO_MANY: 4, DENIED: 5, HANDLE: 6, DRIVE: 0x0f, CURDIR: 0x10, NO_MORE: 0x12, NOT_READY: 0x15, EXISTS: 0x50 };
 export const ATTR = { READONLY: 1, HIDDEN: 2, SYSTEM: 4, VOLUME: 8, DIR: 0x10, ARCHIVE: 0x20 };
 const DEVICES = { CON: 'CON', NUL: 'NUL', PRN: 'PRN', AUX: 'AUX', LPT1: 'PRN', COM1: 'AUX', CLOCK$: 'NUL' };
 const DEV_NUMBER = { CON: 1, AUX: 3, PRN: 4 }; // device numbers for the core's console I/O (CON reads are device 0)
 const MAX_HANDLES = 20;
+const MAX_PROGRAM = 1 << 20; // as much of a program file as DOS could load
 const CHILD_END = 0x1000; // the core's event: a program started with EXEC ended
+const WAIT = 0x4000; // int21() returns it: nothing is done yet, call it again (Machine::HOST_WAIT)
+const STDOUT = 0x2000; // int21(): from the core, a character (the low byte) for standard output
 
 /** Is `data` an .exe (MZ, or ZM from very old linkers)? DOS decides by the signature, not by the name. */
 export const isExe = (data) => data.length >= 2 && ((data[0] === 0x4d && data[1] === 0x5a) || (data[0] === 0x5a && data[1] === 0x4d));
@@ -28,9 +32,22 @@ export function dosDateTime(ms) {
   };
 }
 
+/** Thrown by a drive that's read bit by bit (diskdrive.js) when something of the drive has to be read first (`path`: what); settled() resolves when it's there. */
+export class NotReady { constructor(drive) { this.drive = drive; this.path = ''; } }
+/** Thrown when the folder or a file can't be read: the DOS error code for the program. */
+export class DiskError extends Error { constructor(code, message) { super(message); this.code = code; } }
+
 /** A drive: files and directories by path (components joined with '\', no leading '\'; '' is the root). */
 export class Drive {
-  constructor() { this.files = new Map(); this.dirs = new Set(['']); }
+  constructor() {
+    this.files = new Map(); this.dirs = new Set(['']);
+    /** Folders that also have something DOS can't see (long names): not empty, whatever DOS thinks. */
+    this.hidden = new Set();
+  }
+  /** Nothing in this folder, also nothing hidden? */
+  empty(dir) { return !this.children(dir).length && !this.hidden.has(dir); }
+  /** A folder is gone, with everything in it. */
+  forgetHidden(dir) { for (const k of [...this.hidden]) if (k === dir || k.startsWith(dir + '\\')) this.hidden.delete(k); }
   parent(path) { const i = path.lastIndexOf('\\'); return i < 0 ? '' : path.slice(0, i); }
   base(path) { return path.slice(path.lastIndexOf('\\') + 1); }
   exists(path) { return this.files.has(path) || this.dirs.has(path); }
@@ -46,6 +63,28 @@ export class Drive {
   put(path, data, attr = ATTR.ARCHIVE, mtime = Date.now()) {
     this.files.set(path, { data, size: data.length, attr, mtime });
   }
+  /** Moves a file, or a folder with everything in it. */
+  move(from, to) {
+    if (this.files.has(from)) { this.files.set(to, this.files.get(from)); this.files.delete(from); return; }
+    this.dirs.delete(from); this.dirs.add(to);
+    const moved = (k) => to + k.slice(from.length), inside = (k) => k.startsWith(from + '\\');
+    for (const k of [...this.files.keys()]) if (inside(k)) { this.files.set(moved(k), this.files.get(k)); this.files.delete(k); }
+    for (const k of [...this.dirs]) if (inside(k)) { this.dirs.delete(k); this.dirs.add(moved(k)); }
+    for (const k of [...this.hidden]) if (k === from || inside(k)) { this.hidden.delete(k); this.hidden.add(moved(k)); }
+  }
+  // What a drive that's read bit by bit does differently (diskdrive.js); each can throw NotReady there.
+  /** Can this folder be renamed? */
+  canMoveDir() { return true; }
+  /** Makes sure `files` and `dirs` know whether `path` exists. */
+  look() {}
+  /** A file, with its size and time. */
+  get(path) { return this.files.get(path); }
+  /** Makes sure the sizes and times of these files are known. */
+  stat() {}
+  /** `n` bytes of a file from `pos` (fewer at its end). Only valid until the next call. */
+  read(f, pos, n) { return f.data.subarray(pos, Math.min(pos + n, f.size)); }
+  /** Before a file's data changes: makes sure it's in f.data. */
+  own() {}
   usedBytes() { let n = 0; for (const f of this.files.values()) n += f.size; return n; }
 }
 
@@ -56,8 +95,12 @@ export class DosFs {
     this.wroteLo = 0x100000; this.wroteHi = -1;
     /** Called with (driveLetter, path) whenever a file or directory changes (for saving). */
     this.onChange = null;
+    /** Called with (driveLetter, from, to) before a program renames a folder: whoever saves it moves all of it, also what DOS can't see. */
+    this.onRenameDir = null;
     this.cwd = { C: '' };
     this.drive = 'C';
+    /** What a call waits for: { path, drive, since (performance.now()) }, or null. */
+    this.waiting = null;
     this.emsDevice = false; // set while an EMS driver is there
     this.reset(0x1000);
   }
@@ -74,8 +117,17 @@ export class DosFs {
     this.handleStack = []; // the parents' handle tables meanwhile (each program has its own, like the PSP's job file table)
     this.searches = new Map();
     this.searchId = 0;
+    this.waiting = null;
     this.drive = 'C';
     for (const k of Object.keys(this.cwd)) this.cwd[k] = '';
+  }
+
+  /** The next program of a batch file starts: its own handles and DTA; the current directories stay. */
+  nextProgram(pspSeg) {
+    const { drive, cwd } = this;
+    this.cwd = {};
+    this.reset(pspSeg);
+    this.cwd = cwd; this.drive = drive;
   }
 
   /** The program's DOS state (handles, DTA, searches, current directories) as plain data, for a saved state. */
@@ -94,6 +146,7 @@ export class DosFs {
 
   /** Restores saveState()'s data. Open files point to the drives as they are now (files on a missing drive: closed). */
   loadState(s) {
+    this.waiting = null; // (a call that waited is tried again)
     const entries = s.entries.map((e) => (e.dev ? { ...e } : this.drives[e.letter] ? { ...e, drive: this.drives[e.letter] } : null));
     this.handles = s.handles.map((i) => (i < 0 ? null : entries[i]));
     this.handleStack = (s.handleStack || []).map((t) => t.map((i) => (i < 0 ? null : entries[i])));
@@ -117,6 +170,15 @@ export class DosFs {
     this.drive = p.letter;
     this.cwd[p.letter] = p.path;
     return true;
+  }
+
+  /** Resolves when nothing is being read for a drive. */
+  async settled() { for (const d of Object.values(this.drives)) await d.settled?.(); }
+
+  /** Something waits for a disk (`e`: the NotReady it threw). */
+  waitFor(e) {
+    const letter = Object.keys(this.drives).find((l) => this.drives[l] === e.drive);
+    this.waiting = { path: `${letter}:\\${e.path}`, drive: e.drive, since: this.waiting?.since ?? performance.now() };
   }
 
   changed(letter, path) { this.onChange?.(letter, path); }
@@ -148,7 +210,9 @@ export class DosFs {
       if (!NAME_RE.test(c)) return { error: i === comps.length - 1 ? ERR.NOT_FOUND : ERR.PATH };
       parts.push(c);
     }
-    return { letter, drive, path: parts.join('\\') };
+    const path = parts.join('\\');
+    drive.look(path);
+    return { letter, drive, path };
   }
 
   /* ------------------------------------------------------------ handles */
@@ -160,13 +224,49 @@ export class DosFs {
   entry(h) { return h >= 0 && h < MAX_HANDLES ? this.handles[h] || null : null; }
   openFile(letter, drive, path, mode) { return { letter, drive, path, pos: 0, mode, refs: 1 }; }
 
+  /** Writes bytes at an open file's position. */
+  append(e, bytes) {
+    const f = e.drive.get(e.path);
+    if (!f) return;
+    e.drive.own(f);
+    const end = e.pos + bytes.length;
+    if (end > f.data.length) { const nd = new Uint8Array(Math.max(end, f.data.length * 2, 256)); nd.set(f.data.subarray(0, f.size)); f.data = nd; }
+    f.data.set(bytes, e.pos);
+    e.pos = end;
+    if (end > f.size) f.size = end;
+    f.mtime = Date.now(); f.attr |= ATTR.ARCHIVE;
+    this.changed(e.letter, e.path);
+  }
+
   /* ------------------------------------------------------------ INT 21h */
 
   /**
    * Runs INT 21h function `ah` on machine `m` (with m.cpu.r, m.cpu.s, m.mem, m.setCarry). Returns 1 when done,
-   * 0 for an unsupported function, 0x100 + device number when the core should do console/device I/O.
+   * 0 for an unsupported function, 0x100 + device number when the core should do console/device I/O, WAIT when a drive
+   * has to be read first. A call that waits has changed nothing: everything that can throw NotReady comes first in it.
    */
   int21(ah, m) {
+    // (the core asks again thousands of times a second: as long as the disk is being read, the answer is the same)
+    if (this.waiting?.drive.jobs.size && ah < CHILD_END) return WAIT;
+    try {
+      const r = this.call(ah, m);
+      this.waiting = null;
+      return r;
+    } catch (e) {
+      if (e instanceof NotReady) { this.waitFor(e); return WAIT; }
+      if (!(e instanceof DiskError)) throw e;
+      this.waiting = null;
+      m.cpu.r[0] = (m.cpu.r[0] & 0xffff0000) | e.code; m.setCarry(true);
+      return 1;
+    }
+  }
+  call(ah, m) {
+    if (ah >= STDOUT) { // (from the core) a character for a redirected standard output
+      const e = this.handles[1];
+      if (!e || e.dev) return e?.dev === 'CON' ? 0 : 1;
+      this.append(e, [ah & 0xff]);
+      return 1;
+    }
     const r = m.cpu.r, sg = m.cpu.s, mem = m.mem;
     const reg16 = (i) => r[i] & 0xffff;
     const set16 = (i, v) => { r[i] = (r[i] & 0xffff0000) | (v & 0xffff); };
@@ -183,7 +283,8 @@ export class DosFs {
       case 0x0e: { // select drive
         const letter = String.fromCharCode(65 + (dx & 0xff));
         if (this.drives[letter]) this.drive = letter;
-        r[0] = (r[0] & ~0xff) | 5; // LASTDRIVE=E
+        // how many drives there can be: up to E: (DOS's default for LASTDRIVE), or up to the last one there is
+        r[0] = (r[0] & ~0xff) | Math.max(5, ...Object.keys(this.drives).map((l) => l.charCodeAt(0) - 64));
         return 1;
       }
       case 0x19: r[0] = (r[0] & ~0xff) | (this.drive.charCodeAt(0) - 65); return 1;
@@ -209,7 +310,7 @@ export class DosFs {
         }
         if (!path || !drive.dirs.has(path)) return fail(ERR.PATH);
         if (this.cwd[letter] === path || this.cwd[letter].startsWith(path + '\\')) return fail(ERR.CURDIR);
-        if (drive.children(path).length) return fail(ERR.DENIED);
+        if (!drive.empty(path)) return fail(ERR.DENIED);
         drive.dirs.delete(path); this.changed(letter, path); return ok();
       }
       case 0x3c: case 0x5b: return this.create(str(DS, dx), cx, ah === 0x5b, ok, fail);
@@ -239,16 +340,19 @@ export class DosFs {
           if (e.dev === 'NUL') return ok(ah === 0x40 ? cx : 0);
           return 0x100 + (e.dev === 'CON' ? (ah === 0x3f ? 0 : 1) : DEV_NUMBER[e.dev]);
         }
-        const f = e.drive.files.get(e.path);
+        const f = e.drive.get(e.path);
         if (!f) return fail(ERR.HANDLE);
         if (ah === 0x3f) {
           if (e.mode === 1) return fail(ERR.DENIED);
           const n = Math.max(0, Math.min(cx, f.size - e.pos));
-          for (let i = 0; i < n; i++) wr(DS, dx + i, f.data[e.pos + i]);
+          const data = n ? e.drive.read(f, e.pos, n) : null;
+          for (let i = 0; i < n; i++) wr(DS, dx + i, data[i]);
           e.pos += n;
+          if (n) this.onRead?.((DS << 4) + dx, n);
           return ok(n);
         }
         if (e.mode === 0) return fail(ERR.DENIED);
+        e.drive.own(f);
         if (cx === 0) { // a zero-length write sets the file size to the position (truncates or extends with zeros)
           if (e.pos > f.data.length) { const nd = new Uint8Array(e.pos); nd.set(f.data.subarray(0, f.size)); f.data = nd; }
           else if (e.pos > f.size) f.data.fill(0, f.size, e.pos);
@@ -267,7 +371,7 @@ export class DosFs {
       case 0x41: { // delete
         const p = this.resolve(str(DS, dx));
         if (p.error || p.device) return fail(p.error || ERR.DENIED);
-        const f = p.drive.files.get(p.path);
+        const f = p.drive.get(p.path);
         if (!f) return fail(p.drive.dirs.has(p.drive.parent(p.path)) ? ERR.NOT_FOUND : ERR.PATH);
         if (f.attr & ATTR.READONLY) return fail(ERR.DENIED);
         p.drive.files.delete(p.path); this.changed(p.letter, p.path);
@@ -277,7 +381,8 @@ export class DosFs {
         const e = this.entry(bx);
         if (!e) return fail(ERR.HANDLE);
         if (e.dev) { set16(2, 0); return ok(0); }
-        const f = e.drive.files.get(e.path);
+        const f = e.drive.get(e.path);
+        if (!f) return fail(ERR.HANDLE);
         let off = ((cx << 16) | dx) >>> 0;
         if (al !== 0) off = off | 0; // signed for "from current" and "from end"
         const base = al === 1 ? e.pos : al === 2 ? f.size : 0;
@@ -342,19 +447,21 @@ export class DosFs {
         const drive = a.drive;
         if (drive.exists(b.path)) return fail(ERR.DENIED);
         if (!drive.dirs.has(drive.parent(b.path))) return fail(ERR.PATH);
-        if (drive.files.has(a.path)) { drive.files.set(b.path, drive.files.get(a.path)); drive.files.delete(a.path); }
-        else if (drive.dirs.has(a.path) && a.path) {
-          drive.dirs.delete(a.path); drive.dirs.add(b.path);
-          const move = (map, isSet) => { for (const k of [...(isSet ? map : map.keys())]) if (k.startsWith(a.path + '\\')) { const nk = b.path + k.slice(a.path.length); if (isSet) { map.delete(k); map.add(nk); } else { map.set(nk, map.get(k)); map.delete(k); } } };
-          move(drive.files, false); move(drive.dirs, true);
-        } else return fail(ERR.NOT_FOUND);
+        if (!a.path || !drive.exists(a.path)) return fail(ERR.NOT_FOUND);
+        if (drive.dirs.has(a.path)) {
+          if (b.path.startsWith(a.path + '\\')) return fail(ERR.DENIED); // into itself
+          if (!drive.canMoveDir(a.path)) return fail(ERR.DENIED);
+          this.onRenameDir?.(a.letter, a.path, b.path);
+        }
+        drive.move(a.path, b.path);
         this.changed(a.letter, a.path); this.changed(b.letter, b.path);
         return ok();
       }
       case 0x57: { // file date and time
         const e = this.entry(bx);
         if (!e || e.dev) return fail(ERR.HANDLE);
-        const f = e.drive.files.get(e.path);
+        const f = e.drive.get(e.path);
+        if (!f) return fail(ERR.HANDLE);
         if (al === 0) { const t = dosDateTime(f.mtime); set16(1, t.time); set16(2, t.date); return ok(); }
         if (al === 1) {
           const y = 1980 + (dx >> 9), mo = ((dx >> 5) & 15) - 1, d = dx & 31, h = cx >> 11, mi = (cx >> 5) & 63, s = (cx & 31) * 2;
@@ -367,11 +474,10 @@ export class DosFs {
         if (al > 1 && al !== 3) return fail(ERR.FUNCTION);
         const p = this.resolve(str(DS, dx));
         if (p.error) return fail(p.error);
-        const f = !p.device && p.drive.files.get(p.path);
+        const f = !p.device && p.drive.get(p.path);
         if (!f) return fail(p.device ? ERR.NOT_FOUND : p.drive.dirs.has(p.drive.parent(p.path)) ? ERR.NOT_FOUND : ERR.PATH);
         const word = (seg, off) => rd(seg, off) | (rd(seg, off + 1) << 8);
-        const exe = isExe(f.data);
-        const len = m.toLoadBuf(f.data.subarray(0, f.size ?? f.data.length));
+        const data = p.drive.read(f, 0, MAX_PROGRAM), exe = isExe(data), len = m.toLoadBuf(data);
         if (al === 3) { const e = m.x.pa_load_overlay(len, exe ? 1 : 0, word(ES, bx), word(ES, bx + 2)); return e ? fail(e) : ok(); }
         // parameter block: environment segment (0 = a copy of the parent's), command line (far pointer), 2 FCBs
         const tail = m.tailBuf(), tailOff = word(ES, bx + 2), tailSeg = word(ES, bx + 4);
@@ -416,7 +522,7 @@ export class DosFs {
     const { drive, path, letter } = p;
     if (!path || drive.dirs.has(path)) return fail(ERR.DENIED);
     if (!drive.dirs.has(drive.parent(path))) return fail(ERR.PATH);
-    const old = drive.files.get(path);
+    const old = drive.get(path);
     if (old && mustBeNew) return fail(ERR.EXISTS);
     if (old && (old.attr & ATTR.READONLY)) return fail(ERR.DENIED);
     const h = this.allocHandle(this.openFile(letter, drive, path, 2));
@@ -434,7 +540,7 @@ export class DosFs {
     if (p.error) return fail(p.error);
     const { drive, path, letter } = p;
     if (drive.dirs.has(path)) return fail(ERR.DENIED);
-    const f = drive.files.get(path);
+    const f = drive.get(path);
     if (!f) return fail(drive.dirs.has(drive.parent(path)) ? ERR.NOT_FOUND : ERR.PATH);
     if (mode !== 0 && (f.attr & ATTR.READONLY)) return fail(ERR.DENIED);
     const e = this.openFile(letter, drive, path, mode);
@@ -454,11 +560,13 @@ export class DosFs {
     const entries = [];
     const wantDirs = attr & ATTR.DIR, wantHidden = attr & (ATTR.HIDDEN | ATTR.SYSTEM);
     if (dir && wantDirs) for (const n of ['.', '..']) if (fcbMatch(mask, n)) entries.push({ name: n, attr: ATTR.DIR, size: 0, mtime: Date.now() });
-    for (const c of drive.children(dir)) {
+    const found = drive.children(dir).filter((c) => fcbMatch(mask, c.name));
+    drive.stat(found.filter((c) => !c.dir).map((c) => c.path));
+    for (const c of found) {
       const a = c.dir ? ATTR.DIR : c.file.attr;
       if (c.dir && !wantDirs) continue;
       if ((a & (ATTR.HIDDEN | ATTR.SYSTEM)) && !wantHidden) continue;
-      if (fcbMatch(mask, c.name)) entries.push({ name: c.name, attr: a, size: c.dir ? 0 : c.file.size, mtime: c.dir ? Date.now() : c.file.mtime });
+      entries.push({ name: c.name, attr: a, size: c.dir ? 0 : c.file.size, mtime: c.dir ? Date.now() : c.file.mtime });
     }
     const id = (++this.searchId) & 0xffff;
     this.searches.set(id, { entries, index: 0 });
@@ -484,6 +592,17 @@ export class DosFs {
     return ok(0);
   }
 
+  /** The files that a name with * and ? stands for, as names in their directory: ['A.TXT', …]. */
+  glob(pattern) { return this.globFiles(pattern).map((f) => f.name); }
+  /** The same as [{ letter, drive, path, name }]. A name without * and ? stands for itself, if the file exists. */
+  globFiles(pattern) {
+    const p = this.resolve(pattern.replace(/[^\\/:]*$/, '') || '.');
+    if (p.error || p.device || !p.drive.dirs.has(p.path)) return [];
+    const mask = fcbPattern(pattern.slice(pattern.search(/[^\\/:]*$/)).toUpperCase());
+    const at = p.path ? p.path + '\\' : '';
+    return p.drive.children(p.path).filter((c) => !c.dir && fcbMatch(mask, c.name)).map((c) => ({ letter: p.letter, drive: p.drive, path: at + c.name, name: c.name }));
+  }
+
   /* ------------------------------------------------------------ file manager (UI) */
 
   /** Directory listing for the file manager: [{ name, dir, size, mtime }]. */
@@ -492,7 +611,7 @@ export class DosFs {
     if (!d || !d.dirs.has(dir)) return null;
     return d.children(dir).map((c) => ({ name: c.name, dir: c.dir, size: c.dir ? 0 : c.file.size, mtime: c.dir ? 0 : c.file.mtime }));
   }
-  readFile(letter, path) { const f = this.drives[letter]?.files.get(path); return f ? f.data.slice(0, f.size) : null; }
+  readFile(letter, path) { const d = this.drives[letter], f = d?.get(path); return f ? d.read(f, 0, f.size).slice() : null; }
   writeFile(letter, path, data) {
     const d = this.drives[letter];
     if (!d || !d.dirs.has(d.parent(path)) || d.dirs.has(path)) return false;
@@ -509,6 +628,7 @@ export class DosFs {
     if (!d || !path) return false;
     if (d.files.delete(path)) { this.changed(letter, path); return true; }
     if (!d.dirs.has(path)) return false;
+    d.forgetHidden(path);
     for (const k of [...d.files.keys()]) if (k.startsWith(path + '\\')) { d.files.delete(k); this.changed(letter, k); }
     for (const k of [...d.dirs]) if (k === path || k.startsWith(path + '\\')) { d.dirs.delete(k); this.changed(letter, k); }
     return true;

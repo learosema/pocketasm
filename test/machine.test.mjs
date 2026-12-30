@@ -184,6 +184,24 @@ count dw 0`, { budget: 1 });
       assert.equal(m.cpu.r[3] & 0xffff, (0x1e << 8) | 0x61);
     });
 
+    it('INT 16h gives the BIOS codes of keys with Ctrl, Alt and Shift, and of F11 and F12', () => {
+      const { m } = run('org 100h\nagain:\n mov ah, 10h\n int 16h\n mov bx, ax\n jmp again\n');
+      const code = (held, c, key) => {
+        if (held) m.key(held, '', true);
+        m.key(c, key, true); m.key(c, key, false);
+        if (held) m.key(held, '', false);
+        m.run(1000);
+        return (m.cpu.r[3] & 0xffff).toString(16).padStart(4, '0');
+      };
+      for (const [held, c, key, want] of [
+        [null, 'KeyC', 'c', '2e63'], ['ControlLeft', 'KeyC', 'c', '2e03'], ['ControlLeft', 'KeyC', 'C', '2e03'], ['AltLeft', 'KeyX', 'x', '2d00'], ['AltLeft', 'Digit1', '1', '7800'],
+        ['ControlLeft', 'Enter', 'Enter', '1c0a'], ['ControlLeft', 'ArrowLeft', 'ArrowLeft', '7300'], ['ShiftLeft', 'Tab', 'Tab', '0f00'], ['ShiftLeft', 'KeyA', 'A', '1e41'],
+        [null, 'F1', 'F1', '3b00'], ['ShiftLeft', 'F1', 'F1', '5400'], ['ControlLeft', 'F1', 'F1', '5e00'], ['AltLeft', 'F4', 'F4', '6b00'],
+        [null, 'F11', 'F11', '8500'], [null, 'F12', 'F12', '8600'], ['ShiftLeft', 'F12', 'F12', '8800'], ['ControlLeft', 'F11', 'F11', '8900'], ['AltLeft', 'F12', 'F12', '8c00'],
+        ['ControlLeft', 'KeyQ', '@', '1040'], // AltGr on Windows: Ctrl is down too
+      ]) assert.equal(code(held, c, key), want, `${held} ${c}`);
+    });
+
     it('reports Shift, Ctrl and Alt with INT 16h AH=02h and at 0040:0017, without buffering them as keys', () => {
       const { m, res, r } = run(`org 100h
 again:  mov ah, 2
