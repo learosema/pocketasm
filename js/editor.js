@@ -26,7 +26,7 @@ export function highlightLine(line) {
       if (/^:/.test(rest) || (first && /^\S/.test(line) && !MNEMONICS.has(lw) && !DIRECTIVES.has(lw) && !REGISTER_NAMES.has(lw) && lw !== 'rep' && lw !== 'repe' && lw !== 'repne' && lw !== 'repz' && lw !== 'repnz' && lw !== 'lock' && lw !== 'macro'))
         out += `<i class="l">${esc(m)}</i>`;
       else if (MNEMONICS.has(lw) || ['rep', 'repe', 'repne', 'repz', 'repnz', 'lock'].includes(lw)) out += `<i class="k">${esc(m)}</i>`;
-      else if (DIRECTIVES.has(lw) || ['byte', 'word', 'dword', 'far', 'near', 'short', 'ptr'].includes(lw)) out += `<i class="d">${esc(m)}</i>`;
+      else if (DIRECTIVES.has(lw) || ['byte', 'word', 'dword', 'pword', 'fword', 'far', 'near', 'short', 'ptr'].includes(lw)) out += `<i class="d">${esc(m)}</i>`;
       else if (REGISTER_NAMES.has(lw)) out += `<i class="r">${esc(m)}</i>`;
       else out += esc(m);
     }

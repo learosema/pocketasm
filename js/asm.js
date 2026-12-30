@@ -1242,15 +1242,16 @@ class Assembler {
     if (!t) err('missing operand');
     const o = { size: 0, near: false, short: false, far: false };
     for (;;) {
-      const m = /^(byte|word|dword|qword|tword|tbyte|oword|dqword|xmmword|ptr|near|short|far|strict)\b\s*/i.exec(t);
-      if (!m || (m[1].toLowerCase() === 'strict' && !this.nasm)) break;
-      const w = m[1].toLowerCase();
+      const m = /^(byte|word|dword|pword|fword|qword|tword|tbyte|oword|dqword|xmmword|ptr|near|short|far|strict)\b\s*/i.exec(t);
+      const w = m?.[1].toLowerCase();
+      if (!m || (w === 'strict' && !this.nasm) || (/^[pf]word$/.test(w) && this.nasm)) break;
       t = t.slice(m[0].length);
       if (w === 'strict') o.strict = true; // NASM: the size as written, no shorter immediate
       else if (w === 'byte') o.size = 1; else if (w === 'word') o.size = 2; else if (w === 'dword') o.size = 4;
+      else if (w === 'pword' || w === 'fword') o.size = 6; // FASM: a far pointer with a 32-bit offset (or a GDTR/IDTR)
       else if (w === 'qword') o.size = 8; else if (w === 'tword' || w === 'tbyte') o.size = 10;
       else if (w === 'oword' || w === 'dqword' || w === 'xmmword') o.size = 16;
-      else if (w === 'near') o.near = true; else if (w === 'short') o.short = true; else if (w === 'far') o.far = true;
+      else if (w === 'near') o.near = true; else if (w === 'short') o.short = true; else if (w === 'far') { o.far = true; o.farLast = o.size > 0; }
     }
     let segPre = -1;
     let m;
@@ -1566,6 +1567,7 @@ class Assembler {
       if (!memOnly && o.k === 'r' && o.size === 1) err('invalid operand size');
       const e = new Enc();
       if (['smsw', 'sldt', 'str'].includes(mn) && o.k === 'r') e.size(o.size); // (the others always take a word)
+      if (o.size === 6 && /^l[gi]dt$/.test(mn)) e.size(4); // FASM's pword: a 32-bit base, also in 16-bit code
       e.body.push(0x0f, mn in SYS_01 ? 0x01 : 0x00);
       this.rm(e, n, o);
       return e.bytes();
@@ -1582,7 +1584,8 @@ class Assembler {
       if (o.k === 'st') err(`'${o.name}' is an FPU register`);
       if (o.k === 'mm') err(`'${o.name}' is an MMX register`);
       if (o.k === 'xmm') err(`'${o.name}' is an SSE register`);
-      if (o.size > 4 && o.k === 'm') err('qword and tword operands are for FPU instructions');
+      if (o.size === 6 && o.k === 'm') { if (!/^(jmp|call|l[defgs]s)$/.test(mn)) err('pword and fword are for far pointers (jmp, call, les, lds, lss, lfs, lgs) and lgdt, lidt, sgdt, sidt'); }
+      else if (o.size > 4 && o.k === 'm') err('qword and tword operands are for FPU instructions');
     }
 
     if (mn in ALU) return this.encAlu(ALU[mn], ops, mn);
@@ -1632,6 +1635,7 @@ class Assembler {
         this.want(ops, 2, mn);
         if (ops[0].k !== 'r' || ops[0].size === 1 || ops[1].k !== 'm') err(`invalid operands for ${mn}`);
         const e = new Enc(); e.size(ops[0].size);
+        if (ops[1].size === 6 && ops[0].size !== 4) err('a pword pointer needs a 32-bit register');
         e.body.push(...{ les: [0xc4], lds: [0xc5], lss: [0x0f, 0xb2], lfs: [0x0f, 0xb4], lgs: [0x0f, 0xb5] }[mn]);
         this.rm(e, ops[0].n, ops[1]); return e.bytes();
       }
@@ -1962,20 +1966,28 @@ class Assembler {
       if (o.off.reloc) err('the offset of a far jump cannot be a segment value');
       if (o.seg.reloc) { if (o.seg.reloc !== 1) err('invalid segment value'); this.wantReloc = true; }
       // `jmp dword sel:off` from 16-bit code (into 32-bit code) has a 32-bit offset and 66h; `word` from 32-bit code the reverse
-      const offSize = o.size === 4 || o.size === 2 ? o.size : code32 ? 4 : 2;
+      // (`pword sel:off` is FASM's own word for the 32-bit offset. Real FASM takes `dword` for 16:16 here; ours for 16:32, like NASM)
+      const offSize = o.size === 6 ? 4 : o.size === 4 || o.size === 2 ? o.size : code32 ? 4 : 2;
       const p66 = offSize !== (code32 ? 4 : 2) ? [0x66] : [];
       return [...p66, isJmp ? 0xea : 0x9a, ...le(o.off.v, offSize), ...le(o.seg.v, 2)];
     }
     if (o.k === 'i') return this.branch(o, 0xeb, [isJmp ? 0xe9 : 0xe8], isJmp);
     if (o.k === 's') err('invalid operand');
     const e = new Enc();
-    const far = o.far || (o.k === 'm' && o.size === 4 && !o.near && !code32);
+    // The size of a far pointer in memory: NASM names its offset (word: 16:16, dword: 16:32), FASM all of it (dword: 16:16,
+    // pword or fword: 16:32; also without `far`, dword only in 16-bit code). Without a size: an offset of the code's size.
+    const fasmFar = !this.nasm && o.k === 'm' && !o.near && (o.size === 6 || (o.size === 4 && !code32));
+    const far = o.far || fasmFar;
     if (far) {
       if (o.k !== 'm') err('a far jump or call needs a memory operand');
-      if (code32 && o.size === 4) e.size(2); // a dword far pointer is 16:16 (66h); without a size: 16:32
+      if (this.nasm) e.size(o.size);
+      else {
+        if (o.farLast || (o.size === 2 && !o.labelSize)) err(`FASM: '${mn} far dword' (16-bit offset) or '${mn} far pword' (32-bit offset)`);
+        e.size(o.size === 6 ? 4 : o.size === 4 ? 2 : 0);
+      }
       e.body.push(0xff); this.rm(e, isJmp ? 5 : 3, o);
     } else {
-      if (o.k === 'r' && o.size === 1) err('invalid operand size');
+      if ((o.k === 'r' && o.size === 1) || o.size === 6) err('invalid operand size');
       e.size(o.size);
       e.body.push(0xff); this.rm(e, isJmp ? 4 : 2, o);
     }

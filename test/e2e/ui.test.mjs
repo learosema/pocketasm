@@ -552,7 +552,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
     it('Build writes the open source file\'s program next to it, without running it', async () => {
       const files = () => app(page, (p) => [...p.project.files.keys()].filter((f) => /\.(com|exe|img)$/i.test(f)).sort());
       const open = (name, src) => app(page, `(p) => { p.project.write('${name}', ${JSON.stringify(src)}); p.explorer.render(); p.openFile('${name}'); }`);
-      const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      // every message of the status line: the delayed auto-assemble soon writes its own over Build's
+      await page.evaluate(() => { const said = window.__said = []; new MutationObserver((l) => { for (const r of l) for (const n of r.addedNodes) said.push(n.textContent); }).observe(document.getElementById('status'), { childList: true }); });
+      const says = (re) => page.waitForFunction((s) => { const i = window.__said.findIndex((t) => new RegExp(s).test(t)); return i >= 0 && window.__said.splice(0, i + 1); }, re.source);
       const mainFile = await app(page, (p) => p.project.config.main);
       await open('sub/mode13.asm', 'org 100h\n mov ax, 13h\n int 10h\n ret\n');
       await page.click('#btn-build');
