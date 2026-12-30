@@ -61,6 +61,8 @@ export class RemoteMachine {
     this.batchBreakpoints = {};
     /** The batch file that runs: { file, line, program, done, programs: [{ key, base }] } or null (see core/batch.js). */
     this.batch = null;
+    /** What a DOS call of the program is waiting for ('D:\\GAMES'), if it takes a while, else null. */
+    this.reading = null;
     this.ready = new Promise((resolve) => { this._readyResolve = resolve; });
     this.worker.onmessage = (e) => this._message(e.data);
     this.worker.onerror = (e) => { console.error('emulator worker:', e.message); };
@@ -94,6 +96,7 @@ export class RemoteMachine {
       if (s.frame) this.frame = s.frame;
       if (s.video) this.video = s.video;
       this.batch = s.batch;
+      this.reading = s.reading;
       this.mouse = s.mouse;
       this.fpu = s.fpu;
       this.sse = s.sse;
@@ -154,6 +157,8 @@ export class RemoteMachine {
 
   /** Replaces the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } (DOS paths). */
   setDrives(letters) { return this._call('setDrives', { letters }); }
+  /** Folders of the device as drives: { D: FileSystemDirectoryHandle, … } replaces all of them. A project's drive with the same letter hides one. */
+  setDisks(handles) { return this._call('setDisks', { handles }); }
   /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true }]. */
   fsApply(changes) { if (changes.length) this._post({ cmd: 'fsApply', changes }); }
 

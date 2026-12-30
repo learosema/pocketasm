@@ -174,6 +174,7 @@ public:
   bool stdinRedirected = false;
   bool stdoutRedirected = false; // batch files: "program > file"
   static constexpr int32_t EV_STDOUT = 0x2000; // host_dos(): a character for standard output (returns 0: to the screen)
+  static constexpr int32_t HOST_WAIT = 0x4000; // host_dos() returns it: the drive has to be read first, try the call again
   void stdoutChar(uint32_t c);
 
   /*
