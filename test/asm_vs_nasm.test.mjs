@@ -47,7 +47,7 @@ describe('assembler vs nasm (instruction variants)', { skip: skipUnless('nasm', 
     assert.equal(unexpected.length, 0, formatDiffs(unexpected, 'nasm'));
   });
 
-  it(`encodes far and near jumps through memory (${nasmFar.length}) like nasm, with every size, and so does their FASM version`, () => {
+  it(`encodes far jumps and near ones through memory (${nasmFar.length}) like nasm, with every size, and so does their FASM version`, () => {
     for (const [tool, bits] of [[nasm, 16], [nasm32, 32]]) {
       const r = compareLines(tool, nasmFar);
       assert.equal(r.total, nasmFar.length);

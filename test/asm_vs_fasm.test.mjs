@@ -109,7 +109,7 @@ describe('assembler vs fasm (instruction variants)', { skip: skipUnless(FASM) },
   it('takes pword and fword (and dword) for far pointers like fasm', () => {
     const mems = ['[bx]', '[target]', '[es:di+4]', '[eax*2+4]'];
     const list = mems.flatMap((m) => [...['jmp', 'call'].flatMap((op) => ['pword', 'fword', 'far pword', 'far fword', 'far dword', 'far', 'dword', 'near dword'].map((s) => `${op} ${s} ${m}`)),
-      `les eax, pword ${m}`, `lfs ebx, fword ${m}`, `lgdt pword ${m}`, `lidt fword ${m}`, `sgdt pword ${m}`]).concat('jmp pword 8:100h', 'call pword 8:100h');
+      `les eax, pword ${m}`, `lfs ebx, fword ${m}`, `lgdt pword ${m}`, `lidt fword ${m}`, `sgdt pword ${m}`]).concat(['jmp', 'call'].flatMap((op) => ['pword 8:12345678h', 'far fword 8:100h', 'dword 8:100h', 'far dword 8:target', 'dword 8:-1', '8:0FFFFh', 'far 8:target'].map((s) => `${op} ${s}`)));
     for (const tool of [fasm, fasm32]) {
       const r = compareLines(tool, list);
       assert.equal(r.total, list.length);

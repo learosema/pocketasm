@@ -184,7 +184,7 @@ gdtr:   dw      $ - gdt - 1
         dd      gdt
 ```
 
-DOS decides which segment a program gets, so it calculates its linear addresses from CS. In the 32-bit code, EBX is still
+(In FASM it's `jmp pword 08h:pm32`.) DOS decides which segment a program gets, so it calculates its linear addresses from CS. In the 32-bit code, EBX is still
 the start: the variable `x` is at `[ebx + x]`.
 
 ## Interrupts and the timer

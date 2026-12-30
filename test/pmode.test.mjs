@@ -28,7 +28,7 @@ describe('protected mode', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
@@ -68,7 +68,7 @@ ${GDT}`);
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
@@ -178,7 +178,7 @@ ${GDT}`);
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
@@ -310,7 +310,7 @@ describe('protected mode: privilege levels (round 7)', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
@@ -471,7 +471,7 @@ describe('protected mode: task switches (round 7)', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
@@ -586,7 +586,7 @@ describe('protected mode: paging (round 7)', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
@@ -701,19 +701,19 @@ describe('32-bit real mode', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov eax, cr0
         and al, 0FEh
         mov cr0, eax             ; real mode, still in 32-bit code
-        jmp dword 1000h:rm32     ; real mode: CS = 1000h, its 32-bit attribute stays
+        jmp pword 1000h:rm32     ; real mode: CS = 1000h, its 32-bit attribute stays
 rm32:   mov ebx, 0FFFFh
         inc ebx                  ; 32-bit code: 10000h (16-bit code would wrap bx to 0)
         mov [result], ebx
         mov eax, cr0             ; back to 16-bit code through a 16-bit code segment
         or al, 1
         mov cr0, eax
-        jmp dword 18h:pm16
+        jmp pword 18h:pm16
 bits 16
 pm16:   mov eax, cr0
         and al, 0FEh
@@ -769,7 +769,7 @@ describe('bit tests on memory above 64 KB', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
