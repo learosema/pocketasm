@@ -17,11 +17,13 @@ const build = (src) => {
   return r;
 };
 
-/** Runs `src` with the JIT off and on (in slices of `slice` instructions, like the app's frames). */
-function twin(src, { budget = 3e6, slice = 20000, ipf, setup } = {}) {
+/** Runs `src` with the JIT off and on (in slices of `slice` instructions, like the app's frames); fpu: compares the FPU after every slice. */
+function twin(src, { budget = 3e6, slice = 20000, ipf, setup, fpu = false } = {}) {
   const r = typeof src === 'string' ? build(src) : src;
+  const trace = [];
   const make = (jit) => {
     const m = new Machine();
+    let n = 0;
     setup?.(m);
     m.load(r.bytes, r.org);
     if (ipf) m.ipf = ipf;
@@ -30,6 +32,10 @@ function twin(src, { budget = 3e6, slice = 20000, ipf, setup } = {}) {
     while (left > 0 && !m.x.pa_get_exited()) {
       const ic = m.cpu.icount, res = m.run(Math.min(left, slice));
       left -= m.cpu.icount - ic;
+      if (fpu) {
+        const s = JSON.stringify([m.cpu.icount, m.cpu.ip, fpuState(m)]);
+        if (jit) assert.equal(s, trace[n++], `slice ${n}`); else trace.push(s);
+      }
       if (res === 'error' || res === 'halt' || m.cpu.icount === ic) break;
     }
     return m;
@@ -45,7 +51,15 @@ function state(m) {
   for (let i = 0; i < 0x100000; i++) digest = (Math.imul(digest, 31) + mem[i]) | 0;
   for (let p = 0; p < 4; p++) { const pl = new Uint8Array(m.x.memory.buffer, m.x.pa_vga_plane(p), 0x10000); for (let i = 0; i < 0x10000; i++) digest = (Math.imul(digest, 31) + pl[i]) | 0; }
   return { r: [...m.cpu.r].map((v) => v.toString(16)), s: [...m.cpu.s], ip: m.cpu.ip.toString(16), fl: m.cpu.fl.toString(16),
-    icount: m.cpu.icount, exited: m.x.pa_get_exited(), error: m.cpu.error, digest };
+    icount: m.cpu.icount, exited: m.x.pa_get_exited(), error: m.cpu.error, digest, fpu: fpuState(m) };
+}
+
+/** The FPU: the registers' bits by physical number, status, control and tag word, what fstenv stores, mmRaw. */
+function fpuState(m) {
+  const buf = m.x.memory.buffer, l = new Uint32Array(buf, m.x.pa_jit_layout(), 30);
+  const w16 = (i) => new Uint16Array(buf, l[i], 1)[0].toString(16), w32 = (i) => new Uint32Array(buf, l[i], 1)[0].toString(16);
+  return { st: [...new BigUint64Array(buf, l[20], 8)].map((v) => v.toString(16)), cw: w16(21), sw: w16(22), tw: w16(23), fop: w16(24), fip: w32(25), fdp: w32(26),
+    raw: [...new Uint8Array(buf, l[27], 8)], used: new Uint8Array(buf, l[29], 1)[0] };
 }
 
 const word = (m, lin) => m.mem[lin] | (m.mem[lin + 1] << 8);
@@ -527,6 +541,258 @@ count dw 0`;
     // (~50%: each batch is one long block, so before every event (at least every 256 instructions) the interpreter
     // runs the rest of the budget that doesn't fit a whole block; some batches overwrite their own loop or divide by 0)
     assert.ok(ran > all * 0.4, `integer lines: ${ran} of ${all} instructions compiled`);
+  });
+
+  describe('the FPU', () => {
+    /** A loop around `body` (`n` rounds), with some operands. */
+    const loop = (body, { n = 3000, init = 'fninit', data = '' } = {}) => `org 100h
+        ${init}
+        mov cx, ${n}
+l:      ${body}
+        dec cx
+        jnz l
+        ${exit}
+align 8
+a dq 1.25
+b dq -3.5
+f dd 0.75
+i dw -7
+j dd 100000
+q dq 1234567890123
+cw dw 0
+out: times 64 db 0
+${data}`;
+    const compiled = (src, share = 0.6, opts = { budget: 1e6 }) => {
+      const t = twin(src, { slice: 997, fpu: true, ...opts });
+      assert.ok(t.stats.ran > t.b.cpu.icount * share, JSON.stringify(t.stats) + ' of ' + t.b.cpu.icount);
+      return t;
+    };
+
+    it('a Mandelbrot with fcom, fnstsw ax, sahf runs compiled', () => {
+      compiled(`org 100h
+        mov word [y], -50
+yl:     mov word [x], -80
+xl:     fninit
+        fild word [x]
+        fmul dword [scale]
+        fild word [y]
+        fmul dword [scale]
+        fldz
+        fldz                    ; zy zx cy cx
+        mov cx, 64
+il:     fld st1
+        fmul st0, st2
+        fld st1
+        fmul st0, st2
+        fsubp st1, st0
+        fadd st0, st4           ; the new zx
+        fxch st2
+        fmulp st1, st0
+        fadd st0, st0
+        fadd st0, st2           ; the new zy
+        fld st1
+        fabs
+        fcomp dword [four]
+        fnstsw ax
+        sahf
+        ja done
+        loop il
+done:   add [sum], cx
+        fstp st0
+        fstp st0
+        fstp st0
+        fistp word [last]
+        inc word [x]
+        cmp word [x], 80
+        jl xl
+        inc word [y]
+        cmp word [y], 50
+        jl yl
+        ${exit}
+scale dd 0.025
+four dd 4.0
+x dw 0
+y dw 0
+sum dw 0
+last dw 0`, 0.6, { budget: 2e6 });
+    });
+
+    it('every kind of instruction', () => {
+      const all = `fld qword [a]
+        fld dword [f]
+        fild word [i]
+        fild dword [j]
+        fild qword [q]
+        faddp st1, st0
+        fsub qword [b]
+        fsubr dword [f]
+        fidiv word [i]
+        fidivr dword [j]
+        fimul word [i]
+        fdivrp st1, st0
+        fxch st2
+        fchs
+        fst qword [out]
+        fst dword [out + 8]
+        fist word [out + 12]
+        fist dword [out + 16]
+        fld st0
+        fistp qword [out + 24]
+        fabs
+        fsqrt
+        frndint
+        fcom st1
+        fnstsw ax
+        fnstsw [out + 32]
+        ftst
+        fcomi st0, st1
+        fcmovb st0, st1
+        fcmovnbe st0, st2
+        fucomi st0, st2
+        pushf
+        pop dx
+        add [out + 34], dx
+        fst st2
+        fnclex
+        ficomp word [i]
+        fldpi
+        fldl2e
+        fcompp
+        fwait
+        fnop
+        ffree st1
+        fincstp
+        fdecstp
+        fstp qword [out + 40]
+        fincstp`;
+      compiled(loop(all), 0.5, { budget: 5e5 });
+    });
+
+    it('rounding control: fldcw, fist, frndint, fisttp', () => {
+      compiled(loop(`fnstcw [cw]
+        mov ax, cx
+        and ax, 3
+        shl ax, 10
+        or ax, 37fh
+        mov [out], ax
+        fldcw [out]
+        mov [i], cx
+        fild word [i]
+        fdiv dword [f]
+        fmul qword [b]
+        fist word [out + 2]
+        fld st0
+        frndint
+        fadd qword [out + 8]
+        fstp qword [out + 8]
+        fld st0
+        db 0dbh, 0eh            ; fisttp dword [out + 16]
+        dw out + 16
+        fistp dword [out + 20]
+        mov eax, [out + 16]
+        xor [out + 24], eax
+        fldcw [cw]`), 0.5);
+    });
+
+    it('rare cases go through the interpreter: stack faults, NaN, dividing by 0, overflow', () => {
+      // (what follows a rare case is interpreted up to the next longer jump, which goes back into compiled code)
+      const bodies = {
+        overflow: 'fld1\n fld qword [a]\n fadd st0, st1',
+        underflow: 'fld1\n fadd st0, st3\n fstp st0\n fstp st0',
+        'empty register': 'fld1\n fld1\n ffree st1\n fmul st0, st1\n fcompp',
+        zero: 'fldz\n fld qword [a]\n fdiv st0, st1\n fstp qword [out]\n fdiv st0, st0\n fstp dword [out + 8]',
+        inf: 'fld1\n fldz\n fdivp st1, st0\n jmp short $ + 22\n times 20 nop\n fld st0\n fadd qword [a]\n fst dword [out]\n fsub st0, st1\n fcompp',
+        'inf - inf': 'fld1\n fldz\n fdivp st1, st0\n jmp short $ + 22\n times 20 nop\n fld st0\n fsub st0, st1\n fstp st0\n fstp st0', // (a compare would set IE too)
+        nan: 'fld dword [nan]\n jmp short $ + 22\n times 20 nop\n fadd qword [a]\n jmp short $ + 22\n times 20 nop\n fcom qword [a]\n fnstsw ax\n add [out + 8], ax\n jmp short $ + 22\n times 20 nop\n fchs\n fstp qword [out]\n fld qword [snan]\n fst qword [out + 16]\n fxch st0\n fstp st0',
+        'fist range': 'fild dword [j]\n fist word [out]\n fmul qword [q]\n fist dword [out + 4]\n fmul st0, st0\n fistp qword [out + 8]',
+        'float range': 'fild qword [q]\n fmul st0, st0\n fmul st0, st0\n fst dword [out]\n fstp qword [out + 8]',
+        'negative root': 'fld qword [b]\n fsqrt\n fstp qword [out]',
+        'the environment': 'fld qword [a]\n fmul dword [f]\n fnstenv [out]\n fldenv [out]\n fnstsw ax\n fadd qword [b]\n fnsave [out]\n frstor [out]\n fstp st0',
+        '80 bits': 'fld tword [t]\n fld st0\n fstp tword [out]\n fadd qword [a]\n fxch st0\n fstp tword [out + 10]\n fld tword [t]\n fstp st0',
+        'C1 set before': 'fld1\n fxam\n fchs\n fxam\n jmp short $ + 22\n times 20 nop\n fchs\n fnstsw ax\n add [out], ax\n fxam\n jmp short $ + 22\n times 20 nop\n fadd qword [a]\n fnstsw ax\n add [out + 2], ax\n fstp st0',
+        'exact 80 bits, then overwritten': 'fld tword [t]\n jmp short $ + 22\n times 20 nop\n fadd qword [a]\n fstp tword [out]\n fld tword [t]\n fld1\n jmp short $ + 22\n times 20 nop\n fcmovb st0, st1\n fxch st1\n fstp tword [out + 10]\n fstp st0',
+        'MMX between': 'fld1\n fstp qword [out]\n movq mm1, [a]\n paddw mm1, [b]\n movq [out + 8], mm1\n fadd st0, st1\n emms\n fld1\n fstp st0',
+      };
+      for (const [name, body] of Object.entries(bodies)) {
+        for (const init of ['fninit', 'fninit\n fincstp\n fincstp\n fincstp', '']) {
+          try { twin(loop(`fnclex\n ${body}`, { n: 1000, init, data: 'nan dd 7fc12345h\nsnan dq 7ff0000000001234h\nt dt 3.1415926535897932385' }), { budget: 1e5, slice: 997, fpu: true }); } catch (err) { err.message = `${name}: ${err.message}`; throw err; }
+        }
+      }
+    });
+
+    it('CR0.TS: #NM comes at the same instruction', () => {
+      compiled(loop(`fld1
+        fadd qword [a]
+        fstp qword [out]
+        test cx, 7
+        jnz .on
+        mov eax, cr0
+        or al, 8
+        mov cr0, eax
+        jmp .on
+        times 20 nop
+.on:    fld1
+        fstp st0`, { init: `mov ax, 2507h
+        mov dx, nm
+        int 21h
+        fninit`, data: `count dw 0
+nm:     inc word [cs:count]
+        clts
+        iret` }), 0.4);
+    });
+
+    it('operands at the end of a segment, in video memory, and stores into compiled code', () => {
+      twin(loop(`fld qword [0fffch]
+        fadd dword [0fffeh]
+        fstp qword [0fffah]
+        fild word [0ffffh]
+        fistp dword [0fffdh]`), { budget: 1e5, slice: 997, fpu: true });
+      twin(loop(`fild word [i]
+        fst qword [es:di]
+        fadd dword [es:di + 4]
+        fistp dword [es:di + 8]
+        add di, 12`, { init: 'mov ax, 12h\n int 10h\n mov ax, 0a000h\n mov es, ax\n fninit' }), { budget: 1e5, slice: 997, fpu: true });
+      const { stats } = twin(loop(`fild qword [patch]
+        fistp qword [patch]
+        test cx, 0ffh
+        jnz patch
+        fild qword [other]
+        fild qword [patch]
+        fistp qword [other]
+        fistp qword [patch]
+patch:  add ax, 3
+        add bx, 5
+        nop
+        nop`, { data: 'other: add ax, 9\n sub bx, 1\n nop\n nop' }));
+      assert.ok(stats.dropped > 5, JSON.stringify(stats));
+    });
+
+    it('random programs', () => {
+      let seed = 218;
+      const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 12) % n; };
+      const pick = (a) => a[rnd(a.length)];
+      const mem = () => pick(['qword [a]', 'qword [b]', 'dword [f]', 'qword [out + 8]', 'dword [out + 16]', 'qword [bx + si]', 'dword [ebx + esi * 2 + 4]']);
+      const s = () => `st${rnd(4)}`;
+      const gens = [
+        () => `fld ${mem()}`, () => `fld ${s()}`, () => pick(['fld1', 'fldpi', 'fldl2e', 'fldln2']), () => `fild ${pick(['word [i]', 'dword [j]', 'qword [q]'])}`,
+        () => `${pick(['fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr'])} ${pick([mem(), `st0, ${s()}`, `${s()}, st0`])}`,
+        () => `${pick(['faddp', 'fsubp', 'fsubrp', 'fmulp', 'fdivp', 'fdivrp'])} st${1 + rnd(3)}, st0`,
+        () => `${pick(['fiadd', 'fisub', 'fimul', 'fidiv'])} ${pick(['word [i]', 'dword [j]'])}`,
+        () => `fstp ${pick([mem(), s()])}`, () => `fst ${pick([mem(), s()])}`, () => `${pick(['fist', 'fistp'])} ${pick(['word [out + 2]', 'dword [out + 4]'])}`,
+        () => `fxch ${s()}`, () => pick(['fchs', 'fabs', 'fabs\n fsqrt', 'frndint', 'ftst', 'fstp st0', 'fstp st0']),
+        () => `${pick(['fcom', 'fcomp', 'fucom', 'fucomp'])} ${s()}`, () => `${pick(['fcomi', 'fcomip', 'fucomi', 'fucomip'])} st0, ${s()}\n adc dx, 0`,
+        () => 'fnstsw ax\n add dx, ax', () => 'fnstsw ax\n sahf\n adc dx, bp', () => `${pick(['fcmovb', 'fcmovne', 'fcmovbe', 'fcmovnu'])} st0, ${s()}`,
+        () => pick(['add bp, dx', 'test dx, 1', 'fincstp', 'fdecstp', `ffree ${s()}`, 'fsin', 'fninit', 'fnclex', 'fnclex', 'fxam', 'fld tword [t]', 'fstp tword [out + 32]']),
+        () => { const l = `r${rnd(1e9)}`; return `test cl, ${1 << rnd(4)}\n jz ${l}\n ${pick(gens.slice(0, 13))()}\n${l}:`; },
+      ];
+      let ran = 0, all = 0;
+      for (let k = 0; k < 150; k++) {
+        const body = Array.from({ length: 6 + rnd(24) }, () => pick(gens)()).join('\n ');
+        const src = loop(body, { n: 800, init: 'fninit\n mov bx, out\n mov si, 24\n and ebx, 0ffffh\n and esi, 0ffffh', data: 't dt 3.1415926535897932385' });
+        try { const t = twin(src, { budget: 3e4, slice: 499, fpu: true }); ran += t.stats.ran; all += t.b.cpu.icount; } catch (err) { err.message = `program ${k}:\n${body}\n${err.message}`; throw err; }
+      }
+      assert.ok(ran > all * 0.1, `${ran} of ${all}`);
+    });
   });
 
   describe('J2: the rest of the integer instruction set', () => {

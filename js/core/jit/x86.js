@@ -2,12 +2,15 @@
 // instruction records and groups the code reachable from an entry point into a region of basic blocks (codegen.js
 // turns a region into one wasm function). Every record mirrors what the interpreter (core/src/cpu.cpp) does.
 //
-// Not compiled ('exit': the region ends there, the interpreter runs it): the FPU, MMX/SSE, into/int3, hlt, ins/outs, BCD adjustments, enter with a nesting level, protected-mode and system instructions, rdtsc,
+// Not compiled ('exit': the region ends there, the interpreter runs it): the FPU's rarer instructions (see decodeFpu), MMX/SSE, into/int3, hlt, ins/outs, BCD adjustments, enter with a nesting level, protected-mode and system instructions, rdtsc,
 // cpuid, cmpxchg8b, and invalid encodings (the interpreter raises #UD).
 
 export const CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, IF = 512, DF = 1024, OF = 2048;
 export const ARITH = CF | PF | AF | ZF | SF | OF;
 export const ES = 0, CS = 1, SS = 2, DS = 3, FS = 4, GS = 5;
+
+/** fld1, fldl2t, fldl2e, fldpi, fldlg2, fldln2, fldz (as in fpu.cpp) */
+const FPU_CONST = [1, 3.321928094887362347870, 1.442695040888963407360, 3.141592653589793238463, 0.301029995663981195214, 0.693147180559945309417, 0];
 
 const unsupported = (addr, why) => ({ addr, op: 'exit', why, len: 0 });
 /** Ops that end a basic block (control flow). 'str' with a rep prefix ends one too (it falls through). */
@@ -99,7 +102,7 @@ export function decode(rd, ip) {
     case 0x98: return done({ op: 'cbw' });
     case 0x99: return done({ op: 'cwd' });
     case 0x9a: { const off = imm(osz), s = w(); return done({ op: 'far', call: true, off, s, st: true }); }
-    case 0x9b: return bad('fwait');
+    case 0x9b: return done({ op: 'fpu', f: 'nop', ctl: true }); // fwait
     case 0x9c: return done({ op: 'pushf', st: true });
     case 0x9d: return done({ op: 'popf' });
     case 0x9e: return done({ op: 'sahf' });
@@ -131,6 +134,7 @@ export function decode(rd, ip) {
     case 0xcf: return done({ op: 'iret' });
     case 0xd6: return done({ op: 'salc' });
     case 0xd7: return done({ op: 'xlat', seg: seg >= 0 ? seg : DS });
+    case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf: return decodeFpu();
     case 0xe0: case 0xe1: case 0xe2: case 0xe3: { const x = s8(); return done({ op: 'loop', kind: op & 3, target: (i + x) & 0xffff }); }
     case 0xe4: case 0xe5: return done({ op: 'in', sz: op & 1 ? osz : 1, port: b() });
     case 0xe6: case 0xe7: return done({ op: 'out', sz: op & 1 ? osz : 1, port: b() });
@@ -171,6 +175,74 @@ export function decode(rd, ip) {
     }
   }
   return bad('opcode ' + op.toString(16));
+
+  /**
+   * The FPU: f is the kind of operation, src/dst where a memory operand's type is given ('f32', 'f64', 'i16', 'i32',
+   * 'i64'), i a stack register, pop how many registers are popped. ctl: a control instruction (it doesn't change the
+   * address and opcode that fstenv stores). Not compiled: transcendental functions, 80-bit and BCD operands, fxam, fprem,
+   * fscale, fxtract, fninit and the environment.
+   */
+  function decodeFpu() {
+    const m = modrm(), n = m.reg, i = m.rm, memory = m.mod !== 3;
+    const fpu = (f, o) => done({ op: 'fpu', f, fop: ((op & 7) << 8) | (m.mod << 6) | (n << 3) | i, ...(memory ? { m } : {}), ...o });
+    if (memory) {
+      const type = { 0xd8: 'f32', 0xdc: 'f64', 0xda: 'i32', 0xde: 'i16' }[op];
+      if (type) return n === 2 || n === 3 ? fpu('com', { src: type, pop: n - 2 }) : fpu('arith', { k: n, src: type, i: 0, pop: 0 });
+      const sel = `${op.toString(16)}/${n}`;
+      switch (sel) {
+        case 'd9/0': return fpu('ld', { src: 'f32', c1: true });
+        case 'dd/0': return fpu('ld', { src: 'f64' });
+        case 'df/0': return fpu('ld', { src: 'i16' });
+        case 'db/0': return fpu('ld', { src: 'i32' });
+        case 'df/5': return fpu('ld', { src: 'i64' });
+        case 'd9/2': case 'd9/3': return fpu('st', { dst: 'f32', pop: n - 2, st: true });
+        case 'dd/2': case 'dd/3': return fpu('st', { dst: 'f64', pop: n - 2, st: true });
+        case 'df/1': case 'df/2': case 'df/3': return fpu('ist', { dst: 'i16', trunc: n === 1, pop: n === 2 ? 0 : 1, st: true });
+        case 'db/1': case 'db/2': case 'db/3': return fpu('ist', { dst: 'i32', trunc: n === 1, pop: n === 2 ? 0 : 1, st: true });
+        case 'dd/1': case 'df/7': return fpu('ist', { dst: 'i64', trunc: n === 1, pop: 1, st: true });
+        case 'd9/5': return fpu('ldcw', { ctl: true });
+        case 'd9/7': return fpu('stcw', { ctl: true, st: true });
+        case 'dd/7': return fpu('stsw', { ctl: true, st: true });
+      }
+      return bad('fpu ' + sel);
+    }
+    switch (op) {
+      case 0xd8: return n === 2 || n === 3 ? fpu('com', { i, pop: n - 2 }) : fpu('arith', { k: n, i: 0, j: i, pop: 0 });
+      case 0xdc: case 0xde: { // (the sub and div forms are reversed)
+        if (op === 0xde && n === 3) return i === 1 ? fpu('com', { i, pop: 2 }) : bad('fpu de/3');
+        if (n === 2 || n === 3) return fpu('com', { i, pop: n === 3 || op === 0xde ? 1 : 0 });
+        return fpu('arith', { k: n >= 4 ? n ^ 1 : n, i, j: 0, pop: op === 0xde ? 1 : 0 });
+      }
+      case 0xd9:
+        if (n === 0) return fpu('ld', { i });
+        if (n === 1) return fpu('xch', { i });
+        if (n === 2 && i === 0) return fpu('nop', {});
+        if (n === 3) return fpu('st', { i, pop: 1 });
+        if (n === 4 && (i === 0 || i === 1)) return fpu(i ? 'abs' : 'chs', {});
+        if (n === 4 && i === 4) return fpu('com', { zero: true, pop: 0 }); // ftst
+        if (n === 5 && i < 7) return fpu('ld', { c: FPU_CONST[i], c1: true });
+        if (n === 6 && i >= 6) return fpu('rot', { by: i === 6 ? -1 : 1 });
+        if (n === 7 && i === 2) return fpu('sqrt', {});
+        if (n === 7 && i === 4) return fpu('rnd', {});
+        break;
+      case 0xda: case 0xdb:
+        if (n < 4) return fpu('cmov', { cc: [2, 4, 6, 10][n] | (op & 1), i }); // b, e, be, u
+        if (op === 0xda && n === 5 && i === 1) return fpu('com', { i, pop: 2 }); // fucompp
+        if (op === 0xdb && n === 4 && i === 2) return fpu('clex', { ctl: true });
+        if (op === 0xdb && (n === 5 || n === 6)) return fpu('comi', { i, pop: 0 });
+        break;
+      case 0xdd:
+        if (n === 0) return fpu('free', { i });
+        if (n === 2 || n === 3) return fpu('st', { i, pop: n - 2 });
+        if (n === 4 || n === 5) return fpu('com', { i, pop: n - 4 });
+        break;
+      case 0xdf:
+        if (n === 4 && i === 0) return fpu('stsw', { ctl: true });
+        if (n === 5 || n === 6) return fpu('comi', { i, pop: 1 });
+        break;
+    }
+    return bad(`fpu ${op.toString(16)} ${n} ${i}`);
+  }
 
   function decode0f() {
     const o = b();
@@ -231,8 +303,8 @@ function reads(x) {
 }
 /** Can the region end right after this instruction (a write into compiled code, I/O that needs the machine)? */
 const exitsAfter = (x) => !!x.st || x.op === 'in' || x.op === 'out';
-/** Can it end before (the interpreter then runs it: a divide error)? */
-const exitsBefore = (x) => x.op === 'div';
+/** Can it end before (the interpreter then runs it: a divide error, the FPU's rare cases)? */
+const exitsBefore = (x) => x.op === 'div' || x.op === 'fpu';
 
 /** Where an instruction is, as one number: the segment and the offset (the same byte can be in several segments). */
 export const key = (cs, ip) => cs * 0x10000 + ip;

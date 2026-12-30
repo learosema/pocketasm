@@ -17,9 +17,10 @@ export class Jit {
   /** x: the core's exports. */
   constructor(x) {
     this.x = x;
-    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 20);
+    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 30);
     this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9], VGAP: l[10], VGALO: l[11], VGALEN: l[12],
-      IDTBASE: l[13], IRQW: l[14], SHADOW: l[15], TOOKINT: l[16], JE: l[17], JEMASK: l[18], IRQREADY: l[19] };
+      IDTBASE: l[13], IRQW: l[14], SHADOW: l[15], TOOKINT: l[16], JE: l[17], JEMASK: l[18], IRQREADY: l[19],
+      FST: l[20], FCW: l[21], FSW: l[22], FTW: l[23], FOP: l[24], FIP: l[25], FDP: l[26], MMRAW: l[27], CR0: l[28], FPUUSED: l[29] };
     this.mem = new Uint8Array(x.memory.buffer, this.lay.M, 0x100000);
     this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
     this.table = x.__indirect_function_table;

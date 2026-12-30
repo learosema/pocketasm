@@ -34,7 +34,7 @@ public:
                                  // 2: a device changed (PIC/PIT/DMA/SB writes), an exception, paging: events() must run
   uint8_t shadow = 0;    // sti: interrupts are recognized only after the next instruction (so `sti; hlt` can't miss one)
   char error[128] = {};
-  // x87 FPU (fpu.cpp): the registers by physical number, ST(i) = fst[(TOP + i) & 7]
+  // x87 FPU (fpu.cpp): the registers by physical number, ST(i) = fst[(TOP + i) & 7]; ftw: 3 empty, else 0 (fullTags())
   double fst[8] = {};
   uint16_t fcw = 0x037f, fsw = 0, ftw = 0xffff, fop = 0;
   uint32_t fip = 0, fdp = 0;
@@ -47,6 +47,7 @@ public:
   uint16_t mmE[8] = {};
   uint8_t mmRaw[8] = {};  // an FPU instruction ran since the reset (the debugger shows the FPU then)
   void fpuReset();
+  uint16_t fullTags() const;
 
   uint8_t *mem = nullptr;
   Machine *bus = nullptr; // I/O ports and the host-side BIOS/DOS services (direct calls, no virtual dispatch)
@@ -213,7 +214,6 @@ private:
   void fistore(int bytes, double v);
   void fcompare(double a, double b, bool quiet);
   void fcomparei(double a, double b, bool quiet);
-  uint16_t fullTags() const;
   uint32_t fstoreEnv(int osz);
   uint32_t floadEnv(int osz);
   void fpremFlags(double x, double y, double r);
