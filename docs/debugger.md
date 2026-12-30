@@ -15,6 +15,7 @@ program.
 | Button | Key | What it does |
 |--------|-----|--------------|
 | ▶ / ⏸ | F9 | continue / pause; when no program is paused, or its code changed, it runs from the start |
+| Build (desktop; phone: the Export tab) | Ctrl+Shift+B | write the open source file's program into the project, without running it ([Build](projects.md#build)) |
 | Step | F7 (or F11) | execute one instruction; goes into calls and interrupts |
 | Over | F8 (or F10) | execute one instruction; a `call` or `int` runs until it returns |
 | ↺ | Ctrl+F2 | restart the program (load it again) |

@@ -525,6 +525,59 @@ describe('UI (browser)', { skip: skipReason }, () => {
       assert.equal(await page.locator('.edtab:has-text("Export")').count(), 0);
     });
 
+    it('Build writes the open source file\'s program next to it, without running it', async () => {
+      const files = () => app(page, (p) => [...p.project.files.keys()].filter((f) => /\.(com|exe|img)$/i.test(f)).sort());
+      const open = (name, src) => app(page, `(p) => { p.project.write('${name}', ${JSON.stringify(src)}); p.explorer.render(); p.openFile('${name}'); }`);
+      const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      const mainFile = await app(page, (p) => p.project.config.main);
+      await open('sub/mode13.asm', 'org 100h\n mov ax, 13h\n int 10h\n ret\n');
+      await page.click('#btn-build');
+      await says(/^MODE13\.COM built, 6 bytes$/);
+      assert.deepEqual(await app(page, (p) => [...p.project.read('sub/MODE13.COM')]), [0xb8, 0x13, 0, 0xcd, 0x10, 0xc3]);
+      assert.equal(await app(page, (p) => p.project.config.main), mainFile);
+      assert.equal(await app(page, (p) => !!p.machine.coreRunning), false);
+      // changed (typed, not saved yet) and built again with the key: its own file is replaced without a question
+      const asked = [];
+      let answer = false;
+      const onDialog = (d) => { asked.push(d.message()); return answer ? d.accept() : d.dismiss(); };
+      page.on('dialog', onDialog);
+      await setSource(page, 'org 100h\n mov ax, 3\n int 10h\n nop\n ret\n');
+      await page.keyboard.press('Control+Shift+B');
+      await says(/^MODE13\.COM built, 7 bytes$/);
+      assert.deepEqual(asked, []);
+      // one that Build didn't write: it asks
+      await app(page, (p) => p.project.write('sub/MODE13.COM', new Uint8Array([0x90, 0xc3])));
+      await page.click('#btn-build');
+      await says(/^MODE13\.COM kept as it is$/);
+      assert.match(asked[0], /There is a MODE13\.COM already, and Build didn’t write it \(2 bytes\)/);
+      assert.equal(await app(page, (p) => p.project.read('sub/MODE13.COM').length), 2);
+      answer = true;
+      await page.click('#btn-build');
+      await says(/^MODE13\.COM built, 7 bytes$/);
+      page.off('dialog', onDialog);
+      // a boot sector, an .exe (from the menu), an error
+      await open('boot.asm', 'org 7C00h\n jmp $\n');
+      await page.click('#btn-build');
+      await says(/^BOOT\.IMG built/);
+      await open('big.asm', 'segment code\n..start: mov ax, 4C00h\n int 21h\nsegment stack stack\n resb 64\n');
+      await app(page, (p) => p.project.setConfig({ files: { 'big.asm': { format: 'mz' } } }));
+      await page.click('#menubar > button:has-text("Run")');
+      await page.click('.menu-drop button:has-text("Build")');
+      await says(/^BIG\.EXE built/);
+      await open('bad.asm', 'org 100h\n nop\n bogus\n');
+      await page.click('#btn-build');
+      await says(/^bad\.asm not built: line 3: /);
+      assert.deepEqual(await files(), ['BIG.EXE', 'BOOT.IMG', 'sub/MODE13.COM']);
+      // a file that the main file includes: the main file is built, with the name in "output"
+      await open('part.asm', ' nop\n');
+      await app(page, (p) => { p.project.write('whole.asm', 'org 100h\n%include "part.asm"\n ret\n'); p.project.setConfig({ main: 'whole.asm', output: 'bin/GAME.COM' }); p.openFile('part.asm'); });
+      await page.click('#btn-build');
+      await says(/^GAME\.COM built, 2 bytes$/);
+      // back to how the other tests need it
+      await app(page, `(p) => { p.project.setConfig({ main: ${JSON.stringify(mainFile)}, output: undefined, files: undefined }); for (const f of ['sub', 'bin', 'boot.asm', 'BOOT.IMG', 'big.asm', 'BIG.EXE', 'bad.asm', 'part.asm', 'whole.asm']) p.project.remove(f); p.explorer.render(); p.openFile('main.asm'); }`);
+      assert.deepEqual(page.errors, []);
+    });
+
     it('counts the problems in the status bar and goes to the first one', async () => {
       await setSource(page, 'org 100h\n  nop\n  bogus\n  ret\n');
       await page.waitForFunction(() => document.querySelector('#sb-problems').textContent === '1 problem');
@@ -1603,6 +1656,18 @@ idtr:   dw idt_end - idt - 1
     await put('odd.exe', demoExe(demo(part('PKLITE')), 70000));
     await page.click('#pairbar [data-pair=collect]');
     await says(/^odd_p: the main program and 1 program that odd\.exe started\. Still packed, unpacking failed: part01\.exe$/);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('building on a phone: in the Export tab, for the open file', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    assert.ok(await page.locator('#btn-build').isHidden());
+    await app(page, (p) => { p.project.write('mode13.asm', 'org 100h\n mov ax, 13h\n int 10h\n ret\n'); p.explorer.render(); p.openFile('mode13.asm'); });
+    await page.click('#tabs [data-tab=export]');
+    await page.click('#btn-build-file:has-text("Build mode13.asm into the project")');
+    await page.waitForFunction(() => /^MODE13\.COM built, 6 bytes$/.test(document.getElementById('status').textContent));
+    assert.ok(await app(page, (p) => p.project.files.has('MODE13.COM')));
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });
