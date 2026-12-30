@@ -2822,6 +2822,44 @@ text db '${text}$'`;
       await page.context().close();
     });
 
+    it('a program that writes all the time doesn\'t have the bar drawn again each time', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      await app(page, (p) => p.openFile('main.asm'));
+      await setSource(page, `org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name
+  int 21h
+  mov bx, ax
+again:
+  mov ah, 40h
+  mov cx, 1
+  mov dx, name
+  int 21h
+  hlt
+  jmp again
+name db 'D:\\LOG.DAT', 0`);
+      await run(page);
+      await page.waitForSelector('#trustbar:not([hidden])');
+      const seen = await page.evaluate(() => new Promise((resolve) => {
+        const { machine } = window.__pocketasm, report = machine.onDiskChanges;
+        let writes = 0, redraws = 0;
+        const watch = new MutationObserver((list) => { redraws += list.length; });
+        watch.observe(document.getElementById('trustbar'), { subtree: true, childList: true, characterData: true });
+        machine.onDiskChanges = (changed) => {
+          report(changed);
+          if (++writes < 10) return;
+          machine.onDiskChanges = report;
+          setTimeout(() => { watch.disconnect(); resolve({ writes, redraws }); });
+        };
+      }));
+      assert.deepEqual(seen, { writes: 10, redraws: 0 });
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
     it('writes nothing any more once a disk isn\'t trusted, not even a change from just before', async () => {
       const page = await openApp(browser, server.url, { init });
       await addDisk(page);
