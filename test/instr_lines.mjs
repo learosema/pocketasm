@@ -42,8 +42,11 @@ for (const m of mems) {
   add(`movzx ax, byte ${m}`); add(`movzx eax, byte ${m}`); add(`movzx eax, word ${m}`); add(`movsx bx, byte ${m}`); add(`movsx esi, word ${m}`);
   add(`setz byte ${m}`); add(`setnle byte ${m}`); add(`cmovz ax, ${m}`); add(`bt word ${m}, ax`); add(`bt word ${m}, 3`); add(`bts dword ${m}, 31`);
   add(`bsf ax, ${m}`); add(`bsr eax, ${m}`); add(`shld word ${m}, bx, 3`); add(`shrd dword ${m}, ecx, cl`);
-  add(`jmp word ${m}`); add(`call word ${m}`); add(`jmp far dword ${m}`); add(`call far dword ${m}`);
+  add(`jmp word ${m}`); add(`call word ${m}`); add(`jmp far dword ${m}`); add(`call far dword ${m}`); add(`jmp far ${m}`); add(`call far ${m}`);
 }
+// (NASM only) the size of a far pointer names its offset; a dword without far is a near jump
+export const nasmFar = ['[bx]', '[target]', '[es:di+4]', '[eax*2+4]'].flatMap((m) => ['jmp', 'call'].flatMap((op) => ['far word', 'word far', 'far dword', 'dword far', 'far', 'dword', 'word'].map((s) => `${op} ${s} ${m}`)))
+  .concat(['jmp', 'call'].flatMap((op) => ['dword 8:12345678h', 'dword 8:target', 'word 8:1234h', 'word 8:target', '8:target'].map((s) => `${op} ${s}`)));
 for (const r of r16) { add(`push ${r}`); add(`pop ${r}`); add(`inc ${r}`); add(`dec ${r}`); add(`xchg ax, ${r}`); add(`xchg ${r}, ax`); add(`xchg bx, ${r}`); for (const op of ['not','neg','mul','imul','div','idiv']) add(`${op} ${r}`); add(`jmp ${r}`); add(`call ${r}`); add(`test ${r}, ${r}`); add(`test ${r}, 1000`);  add(`imul ${r}, bx`); add(`imul ${r}, 5`); add(`imul ${r}, bx, 300`); add(`movzx ${r}, al`); add(`movsx ${r}, bl`); add(`bt ${r}, 4`); add(`bt ${r}, bx`); add(`bsf ${r}, bx`); add(`bsr ${r}, si`);}
 for (const r of r32) { add(`push ${r}`); add(`pop ${r}`); add(`inc ${r}`); add(`dec ${r}`); add(`xchg eax, ${r}`); add(`bswap ${r}`); add(`movzx ${r}, bl`); add(`movzx ${r}, cx`); add(`movsx ${r}, dl`); add(`imul ${r}, ebx`); add(`imul ${r}, ${r}, 100`); add(`imul ${r}, 5`); }
 for (const r of r8) { add(`inc ${r}`); add(`dec ${r}`); add(`not ${r}`); add(`neg ${r}`); add(`mul ${r}`); add(`div ${r}`); add(`test ${r}, ${r}`); add(`test ${r}, 7`); add(`setnz ${r}`); add(`xchg ${r}, bl`); for (const s of ['shl','shr','sar','rol','ror','rcl','rcr']) { add(`${s} ${r}, 1`); add(`${s} ${r}, cl`); add(`${s} ${r}, 5`); } }

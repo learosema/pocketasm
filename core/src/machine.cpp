@@ -189,11 +189,11 @@ void Machine::reset() {
   mouseInit();
 }
 
-/** Load an assembled program. org 0x100 -> .COM (a DOS program), 0x7C00 -> boot sector style, anything else: raw at 1000:org */
-bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
+/** Load an assembled program. org 0x100 -> .COM (a DOS program), 0x7C00 -> boot sector style, anything else: raw at 1000:org. rawSeg: another segment for the last two */
+bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org, int32_t rawSeg) {
   reset();
   if (org == 0x100) return startProgram(bytes, len, false, 0, nullptr, false) == 0;
-  uint32_t seg = org == 0x7c00 ? 0 : 0x1000;
+  uint32_t seg = rawSeg >= 0 ? uint32_t(rawSeg) : org == 0x7c00 ? 0 : 0x1000;
   uint32_t base = (seg << 4) + org;
   if (base + len > 0x9ffff) return false;
   std::memcpy(mem + base, bytes, len);
@@ -207,7 +207,7 @@ bool Machine::load(const uint8_t *bytes, uint32_t len, uint32_t org) {
 }
 
 /**
- * Load an .exe (MZ) file like DOS: the PSP at 1000:0000, the image right after it (1010:0000), the relocations
+ * Load an .exe (MZ) file like DOS: the PSP in the first free memory (01A2:0000), the image right after it (01B2:0000), the relocations
  * get the image's segment added, CS:IP and SS:SP from the header, DS = ES = the PSP.
  */
 bool Machine::loadExe(const uint8_t *b, uint32_t len) {

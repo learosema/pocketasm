@@ -65,6 +65,7 @@ describe('MMX vs Unicorn', { skip: hasUnicorn ? false : 'unicorn is not installe
     cases.forEach((c, k) => {
       const m = new Machine();
       m.load(Uint8Array.from(c.code), 0x100);
+      for (let i = 0; i < 8; i++) if (i !== 4) m.cpu.r[i] = 0; // like Unicorn, not DOS's values (the cases store EAX and EDX)
       m.run(100000);
       if (m.cpu.error) { diffs.push(`${c.name}: ${m.cpu.error}`); return; }
       const base = (m.loadSeg << 4) + c.out[0];

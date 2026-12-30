@@ -6,6 +6,16 @@ export const BIOS_SEG = 0xf000;
 export const BIOS_BASE = 0xff00; // F000:FF00 + n is the default handler stub of interrupt n
 export const MEM_SIZE = 0x100000 + 16;
 
+export const DOS_SEG = 0x01a2; // where the first DOS program gets its PSP (as in DOSBox), unless pasm.json's run.segment says something else
+export const DOS_SEG_MIN = 0xa0, DOS_SEG_MAX = 0x9000;
+/** A segment as in pasm.json ("1000h", "0x1000" or the number 4096): null if there is none, NaN if it isn't one. */
+export function parseSegment(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const s = String(v).trim(), m = /^(?:0x([0-9a-f]+)|([0-9a-f]+)h)$/i.exec(s);
+  const n = m ? parseInt(m[1] ?? m[2], 16) : typeof v === 'number' ? v : NaN;
+  return Number.isInteger(n) && n >= 0 && n <= 0xffff ? n : NaN;
+}
+
 export const hex4 = (n) => (n & 0xffff).toString(16).toUpperCase().padStart(4, '0');
 
 // PC scan codes (set 1) by KeyboardEvent.code

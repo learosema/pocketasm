@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { skipUnless } from './helpers.mjs';
 import { makeTool, compareLines, compareJumps, formatDiffs } from './differential.mjs';
 
-import { lines } from './instr_lines.mjs';
+import { lines, nasmFar } from './instr_lines.mjs';
 
 const jumpLines = [...lines].filter((l) => /^(jmp|call|j[a-z]+|loop[a-z]*) (short |near )?(target|\$.*)$|^j(mp|z) \$/.test(l));
 const arr = [...lines].filter((l) => !jumpLines.includes(l));
@@ -28,7 +28,6 @@ const nasm = makeTool({
   name: 'nasm', cmd: 'nasm', args: (f, o) => ['-f', 'bin', f, '-o', o], syntax: 'nasm',
   header: ['bits 16', 'target equ 0x234', 'org 0x100'], mineHeader: ['target equ 0x234', 'org 0x100'],
   toRef: (s) => s
-    .replace(/^(jmp|call) far dword (\[.*\])$/, '$1 far $2')
     .replace(/^(jmp|call) (\d+h):(\d+h)$/, '$1 0x$2:0x$3')
     .replace(/^dd 1234h:5678h$/, 'dd 0x12345678'), // far pointer: offset 5678h first, then segment 1234h
 });
@@ -37,7 +36,7 @@ const nasm = makeTool({
 const nasm32 = makeTool({
   name: 'nasm32', cmd: 'nasm', args: (f, o) => ['-f', 'bin', f, '-o', o], syntax: 'nasm',
   header: ['bits 32', 'target equ 0x234', 'org 0x100'], mineHeader: ['bits 32', 'target equ 0x234', 'org 0x100'],
-  toRef: (s) => nasm.toRef(s.replace(/^(jmp|call) far dword (\[.*\])$/, '$1 word far $2')), // 16:16 in 32-bit code
+  toRef: (s) => nasm.toRef(s),
 });
 
 describe('assembler vs nasm (instruction variants)', { skip: skipUnless('nasm', ['-v']) }, () => {
@@ -46,6 +45,18 @@ describe('assembler vs nasm (instruction variants)', { skip: skipUnless('nasm', 
     const unexpected = r.diffs.filter((d) => !KNOWN.has(d.line));
     assert.ok(r.total > arr.length * 0.9, `only ${r.total} of ${arr.length} lines compared, ${r.rejected} rejected by nasm`);
     assert.equal(unexpected.length, 0, formatDiffs(unexpected, 'nasm'));
+  });
+
+  it(`encodes far jumps and near ones through memory (${nasmFar.length}) like nasm, with every size, and so does their FASM version`, () => {
+    for (const [tool, bits] of [[nasm, 16], [nasm32, 32]]) {
+      const r = compareLines(tool, nasmFar);
+      assert.equal(r.total, nasmFar.length);
+      assert.equal(r.diffs.length, 0, formatDiffs(r.diffs, 'nasm'));
+      for (const line of nasmFar) {
+        const src = `bits ${bits}\ntarget equ 0x234\norg 100h\n${line}\n`, a = assemble(src, { syntax: 'nasm' }), b = assemble(nasmToFasm(src));
+        assert.deepEqual([b.errors, [...b.bytes].sort()], [[], [...a.bytes].sort()], `${bits}-bit ${line}`); // (FASM: 67h before 66h)
+      }
+    }
   });
 
   it(`picks the same jump sizes as nasm (${jumpLines.length} jumps × 4 distances)`, () => {

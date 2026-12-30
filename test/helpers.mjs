@@ -41,10 +41,10 @@ export function ok(src, opts) {
 }
 
 /** Assemble, load into a fresh Machine and run it for `budget` instructions. */
-export function run(src, { budget = 2_000_000, setup } = {}) {
+export function run(src, { budget = 2_000_000, setup, load } = {}) {
   const r = ok(src);
   const m = new Machine();
-  m.load(r.bytes, r.org);
+  m.load(r.bytes, r.org, load);
   setup?.(m);
   const res = m.run(budget);
   return { m, res, r };

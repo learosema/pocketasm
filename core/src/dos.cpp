@@ -13,10 +13,10 @@ namespace pa {
 namespace {
 // A small "shell" process owns the first block: its PSP, the master environment and the "list of lists" (52h).
 // The blocks are laid out so that the first program's PSP is at 1000h, as before there were memory blocks.
-constexpr uint32_t SHELL_MCB = 0x0fc0, SHELL_PSP = 0x0fc1, SHELL_ENV = 0x0fd1, SHELL_PARAS = 0x1d;
+constexpr uint32_t SHELL_PARAS = 0x1d;  // the shell's block: its PSP, then the master environment
 constexpr uint32_t ENV_PARAS = 0x20;     // a program's environment block (512 bytes)
-constexpr uint32_t MEM_TOP = 0xa000;     // the end of conventional memory (640 KB)
-constexpr uint32_t LOL_OFF = 0x42;       // the list of lists at SHELL_PSP:0042 (the first MCB's segment at -2)
+constexpr uint32_t MEM_TOP = 0x9fff;     // the end of conventional memory (640 KB; the last paragraph is DOS's: tiny intros take PSP:0002 for the screen)
+constexpr uint32_t LOL_OFF = 0x42;       // the list of lists at the shell's PSP:0042 (the first MCB's segment at -2)
 constexpr int MAX_BLOCKS = 4096;         // a longer chain is a broken one
 constexpr uint32_t DOS_OWNER = 8;        // an MCB owner: DOS itself
 constexpr int32_t EV_CHILD_END = 0x1000; // host_dos(): a program started with EXEC ended (the parent continues)
@@ -35,19 +35,23 @@ void Machine::dosInit() {
     mem[a] = uint8_t(sig); wr16(a + 1, owner); wr16(a + 3, paras);
     std::memset(mem + a + 5, 0, 11);
   };
-  mcb(SHELL_MCB, 'M', SHELL_PSP, SHELL_PARAS);
-  std::memcpy(mem + (SHELL_MCB << 4) + 8, "COMMAND", 7);
-  const uint32_t freeSeg = SHELL_PSP + SHELL_PARAS;
+  // the shell goes right before the first program: its block, then the program's environment (each with its MCB)
+  shellMcb = dosSeg - (1 + SHELL_PARAS + 1 + ENV_PARAS + 1);
+  shellPsp = shellMcb + 1;
+  const uint32_t shellEnv = shellPsp + 0x10;
+  mcb(shellMcb, 'M', shellPsp, SHELL_PARAS);
+  std::memcpy(mem + (shellMcb << 4) + 8, "COMMAND", 7);
+  const uint32_t freeSeg = shellPsp + SHELL_PARAS;
   mcb(freeSeg, 'Z', 0, MEM_TOP - freeSeg - 1);
   // the shell's PSP: its own parent, the master environment
-  const uint32_t psp = SHELL_PSP << 4;
+  const uint32_t psp = shellPsp << 4;
   mem[psp] = 0xcd; mem[psp + 1] = 0x20;
   wr16(psp + 2, MEM_TOP);
-  wr16(psp + 0x16, SHELL_PSP);
-  wr16(psp + 0x2c, SHELL_ENV);
-  wr16(psp + LOL_OFF - 2, SHELL_MCB);
-  std::memcpy(mem + (SHELL_ENV << 4), MASTER_ENV, sizeof MASTER_ENV);
-  curPsp = SHELL_PSP;
+  wr16(psp + 0x16, shellPsp);
+  wr16(psp + 0x2c, shellEnv);
+  wr16(psp + LOL_OFF - 2, shellMcb);
+  std::memcpy(mem + (shellEnv << 4), MASTER_ENV, sizeof MASTER_ENV);
+  curPsp = shellPsp;
   execDepth = 0; kidCount = 0; dosScan = 0; startPsp = 0;
   stdoutRedirected = false;
   lastReturn = 0;
@@ -55,7 +59,7 @@ void Machine::dosInit() {
 
 /** Walks the chain: calls f(mcbSeg) for each block until f returns false. Returns false if the chain is broken. */
 template <typename F> bool Machine::eachBlock(F f) {
-  uint32_t seg = SHELL_MCB;
+  uint32_t seg = shellMcb;
   for (int n = 0; n < MAX_BLOCKS; n++) {
     if (mem[seg << 4] != 'M' && mem[seg << 4] != 'Z') return false;
     if (!f(seg)) return true;
@@ -260,9 +264,9 @@ uint32_t Machine::startProgram(const uint8_t *b, uint32_t len, bool exe, uint32_
   }
   for (int i = 0; i < 6; i++) cpu.s[i] = uint16_t(psp);
   cpu.s[CS] = uint16_t(cs); cpu.s[SS] = uint16_t(ss);
+  // the registers MS-DOS starts a program with (tiny intros count on them)
+  cpu.r[0] = 0; cpu.r[1] = 0xff; cpu.r[3] = 0; cpu.r[2] = psp; cpu.r[5] = 0x91c; cpu.r[6] = ip; cpu.r[7] = sp;
   if (fromGuest) {
-    // the registers MS-DOS starts a program with
-    cpu.r[0] = 0; cpu.r[1] = 0xff; cpu.r[3] = 0; cpu.r[2] = psp; cpu.r[5] = 0x91c; cpu.r[6] = ip; cpu.r[7] = sp;
     // the stub's IRET goes to the program's entry point
     sp = (sp - 6) & 0xffff;
     const uint32_t f = (ss << 4) + sp;
@@ -306,7 +310,7 @@ uint32_t Machine::loadOverlay(const uint8_t *b, uint32_t len, bool exe, uint32_t
 /** INT 21h/50h makes `psp` current: a program may start there soon, unless it's the way back to the one that runs. */
 void Machine::awaitStart(uint32_t psp) {
   if (!collecting || psp == curPsp) return; // (55h, then 50h with the same PSP)
-  const bool back = psp == loadSeg || psp == SHELL_PSP || psp == rd16((curPsp << 4) + 0x16);
+  const bool back = psp == loadSeg || psp == shellPsp || psp == rd16((curPsp << 4) + 0x16);
   startPsp = back || (psp << 4) + 0x100 > MEM_TOP << 4 ? 0 : psp;
 }
 
@@ -347,7 +351,7 @@ void Machine::endProgram(uint32_t code, bool resident, uint32_t keep, const char
     return;
   }
   if (execDepth == 0) {
-    curPsp = SHELL_PSP;
+    curPsp = shellPsp;
     exitCode = int32_t(code & 0xff);
     stop(reason);
     return;
@@ -409,7 +413,7 @@ bool Machine::int21Process(uint32_t ah, uint32_t al) {
       if (collecting) startPsp = np;
       return true;
     }
-    case 0x52: cpu.s[ES] = uint16_t(SHELL_PSP); cpu.setReg(3, 2, LOL_OFF); return true;
+    case 0x52: cpu.s[ES] = uint16_t(shellPsp); cpu.setReg(3, 2, LOL_OFF); return true;
     case 0x48: {
       uint32_t largest, err;
       const uint32_t seg = memAlloc(r[3] & 0xffff, curPsp, largest, err);

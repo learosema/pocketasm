@@ -3,7 +3,7 @@
 import { assemble, MNEMONICS } from './asm.js';
 import { HELP_PAGES, renderMarkdown, helpTopic } from './help.js';
 import { RemoteMachine } from './remote.js';
-import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4 } from './x86.js';
+import { CS, SS, DS, ES, FS, GS, CF, PF, AF, ZF, SF, TF, IF, DF, OF, hex4, DOS_SEG, DOS_SEG_MIN, DOS_SEG_MAX, parseSegment } from './x86.js';
 import { TextRenderer, drawGraphicsCursor } from './screen.js';
 import { icon, iconEl, fillIcons } from './icons.js';
 import { menuBar } from './menubar.js';
@@ -1793,6 +1793,8 @@ async function start({ collect = false } = {}) {
   }
   const where = programLocation(r);
   if (where.error) { status(where.error, 'err'); return false; }
+  const segment = parseSegment(run.segment);
+  if (Number.isNaN(segment)) { status(`Load segment: “${run.segment}” is not a segment, e.g. 1000h (pasm.json run.segment)`, 'err'); return false; }
   const autoexec = autoexecPrograms();
   if (autoexec.error) { status(autoexec.error, 'err'); return false; }
   const batch = r.batch ? batchFile(r, where, String(run.args ?? '')) : null;
@@ -1803,7 +1805,7 @@ async function start({ collect = false } = {}) {
   }
   try {
     await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path,
-      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, collect });
+      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, segment, collect });
   } catch (e) { status(e.message, 'err'); return false; }
   batchSources = batch?.assembled ?? new Map();
   // resident autoexec programs made from source: where their code is (for breakpoints and source lines)
@@ -2311,7 +2313,7 @@ function render() {
     }
     machine.renderMode13(img13);
     const ms = machine.mouse;
-    if (ms?.visible && loaded && !machine.exited) drawGraphicsCursor(img13, machine.frame.pixels, width, height, machine.pal32, ms);
+    if (ms?.visible && loaded && !machine.exited) drawGraphicsCursor(img13, machine.frame.pixels, width, height, machine.frame.bits > 8 ? null : machine.pal32, ms);
     display.present(img13);
   } else {
     const { width, height } = machine.size(); // 720 or 360 (9-dot cells; 8-dot: 640, 320) by 400
@@ -3333,34 +3335,36 @@ $('pairbar').addEventListener('click', (e) => {
 });
 
 /** An executable that isn't running: its bytes as they'll be in memory, decoded from the entry point. */
-const staticCache = { path: null, data: null, view: null };
+const staticCache = { path: null, data: null, psp: 0, view: null };
 function staticView(path) {
+  const own = project.files.has(path) ? parseSegment(project.config.run?.segment) : null; // (a program on a disk runs without the project's settings)
+  const psp = own >= DOS_SEG_MIN && own <= DOS_SEG_MAX ? own : DOS_SEG;
   const data = programBytes(path);
   if (!data?.length) return null;
-  if (staticCache.path === path && staticCache.data === data) return staticCache.view;
+  if (staticCache.path === path && staticCache.data === data && staticCache.psp === psp) return staticCache.view;
   const mem = new Uint8Array(0x100000);
   const w = (o) => (o + 1 < data.length ? data[o] | (data[o + 1] << 8) : 0);
   const exe = data.length >= 0x1c && ((data[0] === 0x4d && data[1] === 0x5a) || (data[0] === 0x5a && data[1] === 0x4d));
   let view;
   if (exe) {
-    const seg = 0x1010, hdr = w(8) * 16, pages = w(4), last = w(2);
+    const seg = psp + 0x10, hdr = w(8) * 16, pages = w(4), last = w(2);
     const size = Math.min(data.length, pages * 512 - (last ? 512 - last : 0));
     const img = data.subarray(Math.min(hdr, size), size);
     mem.set(img.subarray(0, Math.min(img.length, mem.length - (seg << 4))), seg << 4);
-    for (let i = 0, at = w(0x18); i < w(6); i++, at += 4) { // the relocations, for a load at 1010h
+    for (let i = 0, at = w(0x18); i < w(6); i++, at += 4) { // the relocations, for a load there
       const a = ((w(at + 2) + seg) << 4) + w(at);
       if (a + 1 < mem.length) { const v = (mem[a] | (mem[a + 1] << 8)) + seg; mem[a] = v & 0xff; mem[a + 1] = (v >> 8) & 0xff; }
     }
-    view = { mem, cs: (w(0x16) + seg) & 0xffff, ip: w(0x14), kind: '.EXE', from: 'the entry point (CS:IP from its header, loaded at 1010h)' };
+    view = { mem, cs: (w(0x16) + seg) & 0xffff, ip: w(0x14), kind: '.EXE', from: `the entry point (CS:IP from its header, loaded at ${hex4(seg)}h)` };
   } else if (/\.img$/i.test(path)) {
     mem.set(data.subarray(0, 512), 0x7c00);
     view = { mem, cs: 0, ip: 0x7c00, kind: 'boot sector', from: '0000:7C00' };
   } else {
-    mem.set(data.subarray(0, 0xff00), 0x10100);
-    view = { mem, cs: 0x1000, ip: 0x100, kind: '.COM', from: '1000:0100' };
+    mem.set(data.subarray(0, 0xff00), (psp << 4) + 0x100);
+    view = { mem, cs: psp, ip: 0x100, kind: '.COM', from: `${hex4(psp)}:0100` };
   }
   view.size = diskFiles.get(path)?.size ?? data.length;
-  Object.assign(staticCache, { path, data, view });
+  Object.assign(staticCache, { path, data, psp, view });
   return view;
 }
 
@@ -3680,6 +3684,7 @@ function fillProjectSettings() {
   $('set-format').value = project.formatOf(mainNow) || '';
   $('set-format-row').hidden = $('set-format-label').hidden = !mainNow || project.syntaxOf(mainNow, syntax) !== 'nasm';
   $('set-format-label').textContent = mainNow ? `Output format of ${baseOf(mainNow)}` : 'Output format';
+  if (document.activeElement !== $('set-segment')) $('set-segment').value = typeof c.run?.segment === 'number' ? hex4(c.run.segment) + 'h' : c.run?.segment ?? '';
   const stdin = $('set-stdin');
   stdin.textContent = '';
   stdin.append(option('', 'The keyboard'));
@@ -3893,13 +3898,13 @@ function renderGamepad() {
 let argsTimer = 0;
 const saveTextSettings = () => {
   clearTimeout(argsTimer); argsTimer = 0;
-  project?.setConfig({ run: { args: $('set-args').value.trim() }, output: $('set-output').value.trim() });
+  project?.setConfig({ run: { args: $('set-args').value.trim(), segment: $('set-segment').value.trim() || undefined }, output: $('set-output').value.trim() });
 };
 /** Typed settings are saved 500 ms after the last key; Run and closing the dialog save them right away. */
 function flushSettings() { if (argsTimer) saveTextSettings(); if (memTimer) saveMemory(); }
 $('set-main').addEventListener('change', () => { project?.setConfig({ main: $('set-main').value || undefined }); explorer.render(); renderTabs(); syncSyntax(); doAssemble(false); });
 $('set-syntax').addEventListener('change', (e) => setSyntax(e.target.value));
-for (const id of ['set-args', 'set-output']) $(id).addEventListener('input', () => { clearTimeout(argsTimer); argsTimer = setTimeout(saveTextSettings, 500); });
+for (const id of ['set-args', 'set-output', 'set-segment']) $(id).addEventListener('input', () => { clearTimeout(argsTimer); argsTimer = setTimeout(saveTextSettings, 500); });
 $('set-format').addEventListener('change', () => {
   const main = project?.mainFile(activePath);
   if (!main) return;

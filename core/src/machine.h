@@ -48,16 +48,19 @@ public:
   uint32_t fontVersion = 0;  // increases when the fonts or the text geometry change (see fontState())
   uint32_t fontState() const { return fontVersion + vga.plane2Writes; }
   // the 256-colour picture, rendered from the VGA memory and registers (Mode 13h, X, Y, ...): colour indices
-  static constexpr uint32_t FRAME_W_MAX = 1024, FRAME_H_MAX = 768, FRAME_MAX = FRAME_W_MAX * FRAME_H_MAX;
-  uint8_t frame[FRAME_MAX];
+  static constexpr uint32_t FRAME_W_MAX = 1280, FRAME_H_MAX = 1024, FRAME_MAX = FRAME_W_MAX * FRAME_H_MAX;
+  // (VESA high-colour modes: 16-bit pixels, see frameBits)
+  alignas(4) uint8_t frame[FRAME_MAX];
   uint8_t framePal[768];     // the frame's colours (6-bit RGB): the DAC in 256-colour modes, else the 16 colours
   // the kinds of video modes (by BIOS mode number, see video.cpp)
   enum VideoKind : uint8_t { V_TEXT = 0, V_CGA4 = 1, V_CGA2 = 2, V_PLANAR = 3, V_256 = 4, V_VESA = 5 };
-  // VESA (VBE 2.0, 256-colour modes 100h-105h): 1 MB of video memory; the 64 KB window at A000:0000 is the bank
+  // VESA (VBE 2.0, 256 colours or 15/16 bits per pixel): 2 MB of video memory; the 64 KB window at A000:0000 is the bank
   // `vesaBank` of it, kept in plain memory (a bank switch copies it back and fetches the new one)
-  static constexpr uint32_t SVGA_SIZE = 1u << 20;
+  static constexpr uint32_t SVGA_SIZE = 2u << 20;
   uint8_t svga[SVGA_SIZE];
-  uint32_t vesaMode = 0, vesaBank = 0, vesaPitch = 0, vesaStartX = 0, vesaStartY = 0;
+  uint32_t vesaMode = 0, vesaBank = 0, vesaPitch = 0, vesaStartX = 0, vesaStartY = 0; // (the pitch in bytes, the start in pixels)
+  uint32_t vesaBytes() const;              // bytes per pixel
+  uint32_t vesaColour(uint32_t c) const;   // the BIOS's colour c as a pixel
   void vesaInit();
   void vesaSetBank(uint32_t bank);
   void vesaSync();
@@ -69,12 +72,18 @@ public:
   uint32_t textBase() const;
   uint32_t attrDac(uint32_t c) const;
   void putPixel(uint32_t x, uint32_t y, uint32_t c);
+  bool hasPixel(uint32_t x, uint32_t y) const;
   uint32_t getPixel(uint32_t x, uint32_t y) const;
   void videoInfo(uint8_t *out) const;
   uint32_t frameW = 320, frameH = 200;
+  uint32_t frameBits = 8;    // the frame's pixels: 8 = colour indices, 15 = 5:5:5 or 16 = 5:6:5 bits of red, green, blue
   void renderFrame(bool live);
   uint32_t pelMask = 0xff;
-  uint32_t loadSeg = 0x1000, loadBase = 0;
+  // the PSP of the first DOS program after a reset: 01A2h, as in DOSBox (tiny intros count on some of its bits); the host
+  // can choose another one (pasm.json "run.segment")
+  static constexpr uint32_t DOS_SEG = 0x01a2;
+  uint32_t dosSeg = DOS_SEG;
+  uint32_t loadSeg = DOS_SEG, loadBase = 0;
   uint8_t stopOnInt3 = 1;
   /**
    * After a stop, run() goes past the breakpoint it stopped at: 1 = the one at CS:IP when run() starts, 2 = the one at
@@ -92,10 +101,11 @@ public:
 
   Machine();
   void reset();
-  bool load(const uint8_t *bytes, uint32_t len, uint32_t org);
+  bool load(const uint8_t *bytes, uint32_t len, uint32_t org, int32_t rawSeg = -1);
   bool loadExe(const uint8_t *bytes, uint32_t len);
 
   /* DOS memory and processes (dos.cpp) */
+  uint32_t shellMcb = 0, shellPsp = 0; // the shell's memory block and PSP, right before the first program
   uint32_t curPsp = 0;      // the running program's PSP
   uint32_t lastReturn = 0;  // INT 21h/4Dh: the last program's return code (AL) and how it ended (AH: 0 normal, 3 resident)
   // collecting (js/collect.js): programs that the running one loads itself and starts with a jump, without EXEC

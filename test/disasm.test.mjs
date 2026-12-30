@@ -28,6 +28,8 @@ describe('disassembler', () => {
     assert.equal(text('mov eax, [ebx+ecx*4+10]'), 'mov eax,[ebx+ecx*4+0xa]');
     assert.equal(text('jmp 1234h:5678h'), 'jmp 0x1234:0x5678');
     assert.equal(text('jmp far [bx]'), 'jmp far [bx]');
+    assert.equal(text('jmp dword far [bx]'), 'jmp far dword [bx]');
+    assert.equal(text('call dword [bx]'), 'call dword [bx]');
   });
 
   it('gives jump targets as absolute addresses and reports them', () => {

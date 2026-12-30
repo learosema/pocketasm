@@ -262,7 +262,7 @@ describe('MMX in 32-bit code', () => {
         mov eax, cr0
         or al, 1
         mov cr0, eax
-        jmp dword 08h:10000h + pm32
+        jmp pword 08h:10000h + pm32
 bits 32
 pm32:   mov ax, 10h
         mov ds, ax
@@ -293,7 +293,7 @@ gdt:    dq 0
         dw 0FFFFh, 0, 9A01h, 0
 gdt_end:
 gdtr:   dw gdt_end - gdt - 1
-        dd 10000h + gdt`);
+        dd 10000h + gdt`, { load: { segment: 0x1000 } });
     assert.equal(res, 'exit', m.cpu.error);
     const v = at(m, r, 'vr');
     assert.deepEqual([0, 2, 4, 6].map((k) => m.mem[v + k]), [2, 4, 6, 8]);

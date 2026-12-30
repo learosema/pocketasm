@@ -804,12 +804,21 @@ function parseExpr(toks, i) {
   return text === null ? null : { text, end: i, converted };
 }
 
-const KEYWORDS = new Set(['strict', 'byte', 'word', 'dword', 'qword', 'short', 'near', 'far', 'ptr', 'dup']);
+const KEYWORDS = new Set(['strict', 'byte', 'word', 'dword', 'pword', 'fword', 'qword', 'short', 'near', 'far', 'ptr', 'dup']);
 const OPERATOR_TOKENS = new Set(['|', '^', '&', '<<', '>>', '+', '-', '*', '/', '//', '%']);
 const NOT_START = new Set([',', '[', ']', '{', '}', ':', '=']);
 
-/** Converts NASM-only operators in the expressions of one (already translated) line; the rest stays as written. */
-export function convertOperators(code) {
+// `jmp`/`call` through memory with a size: `jmp dword far [x]`, `call far word [es:di]`, `jmp dword [x]`
+const JUMP_SIZE = /^([^'";]*\b(?:jmp|call)\s+)(?:(far)\s+(d?word)|(d?word)\s+(far)|(dword))(\s*(?:[c-gs]s\s*:\s*)?\[)/i;
+const DIRECT_SIZE = /^([^'";]*\b(?:jmp|call)\s+)(?:far\s+)?(d?word)(?:\s+far)?(\s+[^'";:[\]]+:)/i; // `jmp dword 08h:start32`
+/** NASM's size of a far pointer names the offset, FASM's all of it; FASM takes a dword without `far` for a far pointer, too. */
+const jumpSize = (code) => code.replace(JUMP_SIZE, (_, jump, f1, s1, s2, f2, near, mem) =>
+  jump + (near ? 'near dword' : (s1 ?? s2).toLowerCase() === 'word' ? 'far dword' : 'far pword') + mem)
+  .replace(DIRECT_SIZE, (_, jump, size, to) => jump + (size.toLowerCase() === 'word' ? 'dword' : 'pword') + to);
+
+/** Converts NASM-only operators in the expressions of one (already translated) line, and the sizes of far jumps; the rest stays as written. */
+export function convertOperators(line) {
+  const code = jumpSize(line);
   if (!NEEDS.test(code.replace(/'[^']*'|"[^"]*"/g, ''))) return code;
   const toks = tokenize(code);
   const edits = []; // [from, to, text]

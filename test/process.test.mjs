@@ -3,6 +3,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Machine } from '../js/core/machine.js';
+import { assemble } from '../js/asm.js';
+import { parseSegment } from '../js/x86.js';
 import { ok } from './helpers.mjs';
 
 const enc = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -23,7 +25,7 @@ function run(src, { files = {}, autoexec = [], budget = 5_000_000 } = {}) {
 /** The memory blocks from the first MCB (52h's list of lists): [{ seg, sig, owner, size }]. */
 function blocks(m) {
   const w = (a) => m.mem[a] | (m.mem[a + 1] << 8);
-  let seg = 0x0fc0;
+  let seg = 0x0162;
   const out = [];
   for (let n = 0; n < 100; n++) {
     const a = seg << 4, sig = String.fromCharCode(m.mem[a]);
@@ -101,7 +103,7 @@ big dw 0
 fails db 0`);
     assert.equal(res, 'exit');
     assert.equal(byte('fails'), 0, 'every 4Ah call succeeds');
-    assert.equal(word('big'), 0xa000 - (m.loadSeg + 0x1100) - 1, 'one free block up to the top of conventional memory');
+    assert.equal(word('big'), 0x9fff - (m.loadSeg + 0x1100) - 1, 'one free block up to the top of conventional memory');
   });
 
   it('a .COM program owns all memory: 48h fails until it shrinks with 4Ah, then allocates, frees', () => {
@@ -159,15 +161,15 @@ cf5 db 0`);
     assert.equal(word('err1'), 8, 'not enough memory');
     assert.equal(word('big1'), 0, 'no free block');
     assert.equal(byte('cf2'), 0);
-    assert.equal(word('seg1'), 0x2001, 'right after the program\'s 64 KB (and its MCB)');
-    assert.equal(word('big2'), 0xa000 - 0x2001 - 0x100 - 1, 'the largest free block');
+    assert.equal(word('seg1'), 0x11a3, 'right after the program\'s 64 KB (and its MCB)');
+    assert.equal(word('big2'), 0x9fff - 0x11a3 - 0x100 - 1, 'the largest free block');
     assert.equal(byte('cf3'), 0, 'freed');
     assert.equal(byte('cf4'), 1, 'not a block');
     assert.equal(word('err4'), 9);
     assert.equal(byte('cf5'), 0);
   });
 
-  it('starts with a chain up to A000h; 52h points to the first block; the program is at 1000h', () => {
+  it('starts with a chain up to 9FFFh; 52h points to the first block; the program is at 01A2h', () => {
     const { m, res, word } = run(`org 100h
   mov ah, 52h
   int 21h
@@ -176,11 +178,46 @@ cf5 db 0`);
   ret
 first dw 0`);
     assert.equal(res, 'exit');
-    assert.equal(word('first'), 0x0fc0);
-    assert.equal(m.loadSeg, 0x1000);
+    assert.equal(word('first'), 0x0162);
+    assert.equal(m.loadSeg, 0x01a2);
     const b = blocks(m);
     assert.equal(b.at(-1).sig, 'Z');
-    assert.equal(b.at(-1).seg + b.at(-1).size + 1, 0xa000);
+    assert.equal(b.at(-1).seg + b.at(-1).size + 1, 0x9fff);
+  });
+});
+
+describe('the load segment (pasm.json run.segment)', () => {
+  const start = (org, code, options) => { const r = assemble(`org ${org}\n${code}\n  jmp $`), m = new Machine(); m.load(r.bytes, r.org, options); return m; };
+
+  it('a DOS program gets the PSP at 01A2h, or at the segment that was asked for, with the shell right before it', () => {
+    for (const [segment, seg] of [[undefined, 0x01a2], [null, 0x01a2], [0x1000, 0x1000], [0xa0, 0xa0], [0x9000, 0x9000]]) {
+      const m = start('100h', '  nop', { segment });
+      assert.deepEqual([...m.cpu.s].slice(0, 4), [seg, seg, seg, seg]);
+      assert.deepEqual([m.loadSeg, m.cpu.ip, m.cpu.r[2]], [seg, 0x100, seg], 'DX = CS');
+      const mcb = (seg - 1) << 4;
+      assert.equal(m.mem[mcb + 1] | (m.mem[mcb + 2] << 8), seg, 'its memory block');
+    }
+    assert.equal(start('100h', '  nop').loadSeg, 0x01a2, 'the next load is back at the default');
+  });
+
+  it('a DOS program can\'t be loaded over the BIOS data or above 9000h', () => {
+    for (const segment of [0, 0x9f, 0x9001, 0xffff]) assert.throws(() => start('100h', '  nop', { segment }), /00A0h to 9000h/);
+  });
+
+  it('boot sectors and raw code: 0000:7C00 and 1000h, or another segment such as 07C0:0000', () => {
+    const at = (m) => [m.cpu.s[1], m.cpu.ip, m.loadBase];
+    assert.deepEqual(at(start('7C00h', '  nop')), [0, 0x7c00, 0x7c00]);
+    assert.deepEqual(at(start('0', '  nop')), [0x1000, 0, 0x10000]);
+    const m = start('0', '  mov al, [x]\n  jmp $\nx db 42', { segment: 0x07c0 });
+    assert.deepEqual(at(m), [0x07c0, 0, 0x7c00]);
+    m.run(100);
+    assert.equal(m.cpu.r[0] & 0xff, 42, 'DS is the segment, too');
+  });
+
+  it('reads segments as "1000h", "0x1000" or a number', () => {
+    for (const v of ['1000h', '1000H', '0x1000', ' 1000h ', 4096]) assert.equal(parseSegment(v), 0x1000);
+    for (const v of [undefined, null, '']) assert.equal(parseSegment(v), null);
+    for (const v of ['1000', 'cs', '10000h', -1, 1.5, true]) assert.ok(Number.isNaN(parseSegment(v)), String(v));
   });
 });
 
@@ -228,10 +265,10 @@ cf db 0`;
     assert.equal(byte('cf'), 0);
     assert.equal(word('code'), 0x0007, 'AL = exit code, AH = 0: ended normally');
     assert.equal(word('sp_after'), word('sp_before'), 'the parent\'s stack is back');
-    assert.equal(word('psp'), 0x1000, 'the parent is the running program again');
+    assert.equal(word('psp'), 0x01a2, 'the parent is the running program again');
     assert.equal(m.exitCode, 0, 'the parent\'s own exit');
     const b = blocks(m);
-    assert.ok(!b.some((x) => x.owner !== 0 && x.owner > 0x1000), 'the child\'s memory was freed');
+    assert.ok(!b.some((x) => x.owner !== 0 && x.owner > 0x01a2), 'the child\'s memory was freed');
   });
 
   it('runs an .exe program', () => {
@@ -257,7 +294,7 @@ msg db 'exe$'`, { syntax: 'fasm' }).bytes;
     const missing = run(PARENT, {});
     assert.equal(missing.byte('cf'), 1);
     assert.equal(missing.word('err'), 2);
-    const full = run(PARENT.replace('mov bx, 1000h\n', 'mov bx, 9000h\n'), { files: { 'CHILD.COM': CHILD } });
+    const full = run(PARENT.replace('mov bx, 1000h\n', 'mov bx, 9E40h\n'), { files: { 'CHILD.COM': CHILD } });
     assert.equal(full.byte('cf'), 1);
     assert.equal(full.word('err'), 8);
     assert.equal(full.m.output, '|back');
@@ -325,13 +362,13 @@ psp dw 0`;
     assert.equal(word('v'), 0x1234);
     assert.equal(m.output, 'TSR loaded. ');
     const b = blocks(m);
-    const tsr = b.find((x) => x.owner === 0x1000 && x.seg === 0x0fff);
+    const tsr = b.find((x) => x.owner === 0x01a2 && x.seg === 0x01a1);
     assert.ok(tsr, 'the TSR\'s block is still there');
     const keep = Math.ceil((TSR.length + 0x100) / 16);
     assert.ok(tsr.size < keep, `it kept only the resident part (${tsr.size} paragraphs)`);
-    assert.ok(word('psp') > 0x1000 + tsr.size, 'the program is above it');
+    assert.ok(word('psp') > 0x01a2 + tsr.size, 'the program is above it');
     assert.equal(m.loadSeg, word('psp'), 'the debugger knows where the program is');
-    const name = String.fromCharCode(...m.mem.slice((0x0fff << 4) + 8, (0x0fff << 4) + 11));
+    const name = String.fromCharCode(...m.mem.slice((0x01a1 << 4) + 8, (0x01a1 << 4) + 11));
     assert.equal(name, 'TSR', 'the MCB has the TSR\'s name');
   });
 
@@ -464,7 +501,7 @@ ran db 0
 cf db 0`, { files: { 'CHILD.COM': CHILD } });
     assert.equal(res, 'exit');
     assert.match(m.output, /^child:/, 'the loaded program ran once jumped to');
-    assert.ok(word('psp') > 0x1000, 'its PSP was the current one');
-    assert.equal(word('back'), 0x1000, 'after it ended, the parent is the current program again');
+    assert.ok(word('psp') > 0x01a2, 'its PSP was the current one');
+    assert.equal(word('back'), 0x01a2, 'after it ended, the parent is the current program again');
   });
 });

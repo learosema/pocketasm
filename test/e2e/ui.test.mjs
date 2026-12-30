@@ -262,7 +262,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
       });
 
-      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h)', async () => {
+      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h), 320x200 in 65,536 colours (10Eh)', async () => {
         await runAndWait('org 100h\n  mov ax, 12h\n  int 10h\n  mov ax, 0C0Eh\n  mov cx, 639\n  mov dx, 479\n  int 10h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.canvas.width === 640 && window.__pocketasm.canvas.height === 480); // drawn by the next display frame
         const px = (x, y) => page.evaluate(([x, y]) => [...window.__pocketasm.canvas.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
@@ -276,6 +276,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 103h\n  int 10h\n  mov ax, 0C0Fh\n  mov cx, 799\n  mov dx, 599\n  int 10h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.canvas.width === 800 && window.__pocketasm.canvas.height === 600); // drawn by the next display frame
         assert.deepEqual(await px(799, 599), [255, 255, 255], 'colour 15 in the corner');
+        await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 10Eh\n  int 10h\n  push 0A000h\n  pop es\n  mov word [es:2], 0FC00h\n  xor ax, ax\n  int 16h\n');
+        await page.waitForFunction(() => window.__pocketasm.canvas.width === 320 && window.__pocketasm.canvas.height === 200); // drawn by the next display frame
+        assert.deepEqual(await px(1, 0), [255, 130, 0], 'orange: a 16-bit pixel');
       });
     });
 
@@ -549,7 +552,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
     it('Build writes the open source file\'s program next to it, without running it', async () => {
       const files = () => app(page, (p) => [...p.project.files.keys()].filter((f) => /\.(com|exe|img)$/i.test(f)).sort());
       const open = (name, src) => app(page, `(p) => { p.project.write('${name}', ${JSON.stringify(src)}); p.explorer.render(); p.openFile('${name}'); }`);
-      const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      // every message of the status line: the delayed auto-assemble soon writes its own over Build's
+      await page.evaluate(() => { const said = window.__said = []; new MutationObserver((l) => { for (const r of l) for (const n of r.addedNodes) said.push(n.textContent); }).observe(document.getElementById('status'), { childList: true }); });
+      const says = (re) => page.waitForFunction((s) => { const i = window.__said.findIndex((t) => new RegExp(s).test(t)); return i >= 0 && window.__said.splice(0, i + 1); }, re.source);
       const mainFile = await app(page, (p) => p.project.config.main);
       await open('sub/mode13.asm', 'org 100h\n mov ax, 13h\n int 10h\n ret\n');
       await page.click('#btn-build');
@@ -1260,6 +1265,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
 
   it('debugger: protected mode shows CPL, the task register and the GDT/IDT decoded (open lists stay open)', async () => {
     const page = await openApp(browser, server.url, { width: 1280, height: 900 });
+    await app(page, (p) => p.project.setConfig({ run: { segment: '1000h' } }));
     await setSource(page, `org 100h
         cli
         lgdt [gdtr]
@@ -1410,6 +1416,7 @@ idtr:   dw idt_end - idt - 1
 
   it('debugger: the memory view shows linear addresses beyond 1 MB, and protected-mode segments by their base', async () => {
     const page = await openApp(browser, server.url, { width: 1280, height: 800 });
+    await app(page, (p) => p.project.setConfig({ run: { segment: '1000h' } }));
     await setSource(page, ['org 100h', '        cli', '        in al, 92h', '        or al, 2', '        out 92h, al', '        lgdt [gdtr]', '        mov eax, cr0', '        or al, 1', '        mov cr0, eax',
       '        jmp dword 08h:10000h + pm32', 'bits 32', 'pm32:   mov ax, 10h', '        mov ds, ax', '        mov dword [200000h], 0DDCCBBAAh', '        mov esi, 200000h', '        jmp $',
       'gdt:    dq 0', '        dw 0FFFFh, 0, 9A00h, 0CFh', '        dw 0FFFFh, 0, 9200h, 0CFh', 'gdtr:   dw $ - gdt - 1', '        dd 10000h + gdt', ''].join('\n'));
@@ -1430,6 +1437,7 @@ idtr:   dw idt_end - idt - 1
 
   it('debugger in protected mode: a breakpoint in 32-bit code stops on its line; the Protected mode section shows CR0 and the descriptors', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    await app(page, (p) => p.project.setConfig({ run: { segment: '1000h' } }));
     await setSource(page, ['org 100h', '        cli', '        lgdt [gdtr]', '        mov eax, cr0', '        or al, 1', '        mov cr0, eax',
       '        jmp dword 08h:10000h + pm32', 'bits 32', 'pm32:   mov ax, 10h', '        mov ds, ax', '        mov byte [0B8000h], 50h', '        jmp $',
       'gdt:    dq 0', '        dw 0FFFFh, 0, 9A00h, 0CFh', '        dw 0FFFFh, 0, 9200h, 0CFh', 'gdtr:   dw $ - gdt - 1', '        dd 10000h + gdt', ''].join('\n'));
@@ -1996,7 +2004,7 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       await app(page, (p) => p.editor.toggleBreakpoint(5));
       await run(page);
       await waitForStop(page, 5);
-      assert.ok(await app(page, (p) => p.machine.loadSeg > 0x1000));
+      assert.ok(await app(page, (p) => p.machine.loadSeg > 0x01a2));
       await app(page, (p) => p.editor.toggleBreakpoint(5));
       await page.click('#btn-pause'); // continue
       await page.waitForFunction(() => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === 'TSR main', null, { timeout: 5000 });
@@ -2176,6 +2184,21 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       assert.deepEqual(await app(page, (p) => [...p.project.read('OTHER.COM')]), [0xb8, 0x05, 0x4c, 0xcd, 0x21]);
       await settings(page, async () => { await page.fill('#set-output', ''); await page.selectOption('#set-main', ''); });
+    });
+
+    it('sets the load segment (run.segment); without it a program is where DOS puts it; a wrong one is an error', async () => {
+      const runsAt = async (seg) => { await run(page); await page.waitForFunction((n) => window.__pocketasm.machine.exited && window.__pocketasm.machine.loadSeg === n, seg); };
+      await setSource(page, 'org 100h\n  ret\n');
+      await page.waitForFunction(() => window.__pocketasm.result?.ok && window.__pocketasm.result.bytes.length === 1);
+      await runsAt(0x01a2);
+      await settings(page, async () => { await page.fill('#set-segment', '1000h'); });
+      assert.equal((await config()).run.segment, '1000h', 'saved when the dialog closes');
+      await runsAt(0x1000);
+      await settings(page, async () => { await page.fill('#set-segment', 'here'); });
+      await run(page);
+      await page.waitForFunction(() => /Load segment: “here” is not a segment/.test(document.querySelector('#status').textContent));
+      await settings(page, async () => { await page.fill('#set-segment', ''); });
+      assert.equal((await config()).run?.segment, undefined);
     });
 
     it('adds and removes drives', async () => {
@@ -3606,7 +3629,7 @@ segment stack stack
       await app(page, (p) => p.editor.toggleBreakpoint(11)); // mov dx, msg (in the second segment)
       await run(page);
       await waitForStop(page, 11);
-      assert.equal(await app(page, (p) => p.machine.cpu.s[1]), 0x1010 + 1, 'CS is the helper segment (code is 15 bytes), relocated');
+      assert.equal(await app(page, (p) => p.machine.cpu.s[1] - p.machine.loadSeg), 0x10 + 1, 'CS is the helper segment (code is 15 bytes), relocated');
       await page.click('#btn-pause');
       await page.waitForFunction(() => window.__pocketasm.machine.exited);
       assert.equal(await app(page, (p) => p.machine.output), 'Hello from an EXE');
@@ -3668,8 +3691,8 @@ msg     db 'binary$'`);
       await page.click('#ex-tree button:has-text("VIEW.COM")');
       await page.waitForFunction(() => document.querySelector('#codemain').dataset.pane === 'disasm');
       assert.ok(await page.locator('#edtabs .edtab.exe.active i:text-is("VIEW.COM")').isVisible(), 'its own tab, the name in italics');
-      assert.match(await page.textContent('#disasmview .dnote'), /VIEW\.COM · \.COM, \d+ bytes · not running · decoded from 1000:0100/);
-      assert.equal(await page.textContent('#disasmview .dl .ad'), '1000:0100', 'from the entry point');
+      assert.match(await page.textContent('#disasmview .dnote'), /VIEW\.COM · \.COM, \d+ bytes · not running · decoded from 01A2:0100/);
+      assert.equal(await page.textContent('#disasmview .dl .ad'), '01A2:0100', 'from the entry point');
       assert.match(await page.textContent('#disasmview .dl .tx'), /^mov ah,0x9/);
       // a breakpoint can be set before it runs (a linear address, where the program will be)
       await page.locator('#disasmview .dl').nth(2).click();
@@ -3709,9 +3732,9 @@ msg     db 'binary$'`);
         await page.keyboard.press('F7');
         await page.waitForFunction((v) => ((window.__pocketasm.machine.cpu.s[1] << 16) | window.__pocketasm.machine.cpu.ip) !== v, at);
       };
-      for (let k = 0; k < 50 && (await app(page, (p) => p.machine.cpu.s[1])) !== 0x1000; k++) await step();
+      for (let k = 0; k < 50 && (await app(page, (p) => p.machine.cpu.s[1])) !== 0x01a2; k++) await step();
       if (/inc word/.test(await page.textContent('#disasmview .dl.cur .tx'))) await step();
-      assert.equal(await app(page, (p) => p.machine.cpu.s[1]), 0x1000, 'back in the program');
+      assert.equal(await app(page, (p) => p.machine.cpu.s[1]), 0x01a2, 'back in the program');
       // a breakpoint on `inc word [n]` (count), then continue: it stops there
       const row = page.locator('#disasmview .dl:has-text("inc word")').first();
       await row.click();
@@ -3749,15 +3772,15 @@ msg     db 'binary$'`);
       await page.waitForFunction(() => window.__pocketasm.machine.cpu.s[1] === 0xf000);
       await page.waitForSelector('#disasmview .dnote.away');
       const note = await page.textContent('#disasmview .dnote');
-      assert.match(note, /In the BIOS \(INT 16h\) at F000:FF16 · called from 1000:[0-9A-F]{4}, continues at 1000:/);
-      assert.equal(await page.textContent('#disasmview .dl.ret .ad'), `1000:${ret.toString(16).toUpperCase().padStart(4, '0')}`, 'the return line is marked');
+      assert.match(note, /In the BIOS \(INT 16h\) at F000:FF16 · called from 01A2:[0-9A-F]{4}, continues at 01A2:/);
+      assert.equal(await page.textContent('#disasmview .dl.ret .ad'), `01A2:${ret.toString(16).toUpperCase().padStart(4, '0')}`, 'the return line is marked');
       assert.equal(await page.locator('#disasmview .dl.cur').count(), 0);
       await page.click('#disasmview [data-act=cpu]');
       assert.match(await page.textContent('#disasmview .dl.cur .ad'), /^F000:FF16/, 'the code at CS:IP');
       await page.click('#disasmview [data-act=cpu]');
       assert.ok(await page.locator('#disasmview .dl.ret').isVisible(), 'back to the program');
       await page.keyboard.press('F7'); // IRET: back in the program
-      await page.waitForFunction(() => window.__pocketasm.machine.cpu.s[1] === 0x1000);
+      await page.waitForFunction(() => window.__pocketasm.machine.cpu.s[1] === 0x01a2);
       await page.waitForFunction(() => !document.querySelector('#disasmview .dnote') && document.querySelector('#disasmview .dl.cur'));
     });
 
@@ -3834,7 +3857,7 @@ msg     db 'exe without source$'`, { syntax: 'fasm' });
     await page.click('#btn-run');
     await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
     await page.click('#btn-pause');
-    await page.waitForFunction(() => !document.getElementById('srcpane').hidden && /1000:010[01]/.test(document.querySelector('#srcpane .sl.cur')?.textContent || ''));
+    await page.waitForFunction(() => !document.getElementById('srcpane').hidden && /01A2:010[01]/.test(document.querySelector('#srcpane .sl.cur')?.textContent || ''));
     assert.match(await page.textContent('#srcpane'), /inc ax/);
     assert.deepEqual(page.errors, []);
     await page.context().close();
@@ -3961,7 +3984,7 @@ again:  mov ah, 2
         mov ah, 4ch
         int 21h
 flags   db 0`;
-    const flags = () => app(page, (p) => p.machine.mem[0x10000 + p.result.symbols.get('flags').v]);
+    const flags = () => app(page, (p) => p.machine.mem[(p.machine.loadSeg << 4) + p.result.symbols.get('flags').v]);
 
     it('the on-screen keys have Shift, Ctrl, Alt and right Shift, held while touched', async () => {
       await setSource(page, PROG);
