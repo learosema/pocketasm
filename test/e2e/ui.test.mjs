@@ -2178,11 +2178,13 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
 
     it('adds and removes drives', async () => {
       await settings(page, async () => {
-        assert.ok(await page.isDisabled('#set-drive-add'), 'no folder yet');
+        await page.click('#set-drive-add');
+        assert.ok(await page.isDisabled('#set-drive-folder'), 'no folder yet');
       });
       await app(page, (p) => { p.project.mkdir('gfx'); p.project.mkdir('sfx'); });
       await settings(page, async () => {
         await page.click('#set-drive-add');
+        await page.click('#set-drive-folder');
         await page.waitForFunction(() => document.querySelectorAll('#set-drives .row').length === 1);
         await page.selectOption('#set-drives .row select[aria-label="Folder for D:"]', 'sfx');
         await page.waitForFunction(() => window.__pocketasm.project.config.drives?.D === 'sfx');
@@ -2618,6 +2620,136 @@ buf times 5 db 0`);
     it('logs no page errors', () => assert.deepEqual(page.errors, []));
   });
   describe('a folder of the device as a disk', () => {
+    const init = () => {
+      // the picker gives a folder of the origin private file system; window.__allowed: the browser's permission
+      window.showDirectoryPicker = async () => {
+        const disk = await (await navigator.storage.getDirectory()).getDirectoryHandle('dos', { create: true });
+        const w = await (await (await disk.getDirectoryHandle('games', { create: true })).getFileHandle('track.dat', { create: true })).createWritable();
+        await w.write('the track'); await w.close();
+        return disk;
+      };
+      FileSystemHandle.prototype.queryPermission = async () => (localStorage.__locked ? 'prompt' : 'granted');
+      FileSystemHandle.prototype.requestPermission = async () => { delete localStorage.__locked; return 'granted'; };
+    };
+    const show = (letter) => `org 100h
+  mov ax, 3D00h
+  mov dx, name
+  int 21h
+  mov dx, none
+  jc say
+  mov bx, ax
+  mov ah, 3Fh
+  mov cx, 50
+  mov dx, buf
+  int 21h
+  mov dx, buf
+say:
+  mov ah, 9
+  int 21h
+  ret
+name db '${letter}:\\GAMES\\TRACK.DAT', 0
+none db 'none$'
+buf times 51 db '$'`;
+    const prints = async (page, src, text) => {
+      await app(page, (p) => p.openFile('main.asm'));
+      await setSource(page, src);
+      await run(page);
+      await page.waitForFunction((t) => window.__pocketasm.machine.exited && window.__pocketasm.machine.output === t, text);
+    };
+    const rows = (page) => page.$$eval('#set-drives .row', (r) => r.map((x) => `${x.querySelector('select').value} ${x.querySelector('.disk')?.innerText.replace(/\s+/g, ' ').trim() ?? x.querySelectorAll('select')[1].value}`));
+    const addDisk = async (page) => {
+      await page.click('#btn-settings');
+      await page.click('#set-drive-add');
+      await page.click('#set-drive-disk');
+      await page.waitForSelector('#set-drives .disk');
+    };
+
+    it('is added in the settings, and is there again after a restart, once it\'s allowed', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      assert.deepEqual(await rows(page), ['D dos this device']);
+      await page.click('#set-drive-add'); await page.click('#set-drive-disk');
+      await page.waitForFunction(() => /dos is D: already/.test(document.getElementById('set-drive-problem').textContent));
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'the track');
+      assert.equal(await app(page, (p) => p.project.config.drives), undefined, 'not in pasm.json');
+      assert.ok(await page.isHidden('#diskbar'));
+
+      await page.evaluate(() => { localStorage.__locked = '1'; });
+      await page.reload(); await ready(page);
+      await page.waitForSelector('#diskbar:not([hidden])');
+      assert.match(await page.textContent('#disk-text'), /uses the disk D: dos/);
+      await prints(page, show('D'), 'none'); // the project runs without it
+      await page.click('#disk-later');
+      assert.ok(await page.isHidden('#diskbar'));
+      await page.click('#btn-settings');
+      assert.deepEqual(await rows(page), ['D dos needs permission']);
+      await page.click('#set-drives button:has-text("Allow")');
+      await page.waitForFunction(() => /this device/.test(document.querySelector('#set-drives .disk').textContent));
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'the track');
+      await page.click('#btn-settings');
+      await page.click('#set-drives button:has-text("Remove")');
+      await page.waitForFunction(() => !document.querySelector('#set-drives .row'));
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'none');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('moves to the next letter when pasm.json uses its own, and keeps what programs wrote', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      await prints(page, `org 100h
+  mov ah, 3Ch
+  xor cx, cx
+  mov dx, name
+  int 21h
+  mov bx, ax
+  mov ah, 40h
+  mov cx, 7
+  mov dx, text
+  int 21h
+  ret
+name db 'D:\\GAMES\\TRACK.DAT', 0
+text db 'changed'`, '');
+      await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
+      await page.waitForFunction(() => /uses D: itself, so the disk dos is E: now/.test(document.getElementById('status').textContent));
+      await page.click('#btn-settings');
+      assert.deepEqual(await rows(page), ['E dos this device', 'D data']);
+      await page.click('#settings-close');
+      await prints(page, show('D'), 'none');
+      await prints(page, show('E'), 'changed');
+      await app(page, (p) => p.project.setConfig({ drives: undefined }));
+      await prints(page, show('D'), 'changed');
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('belongs to its project: another project doesn\'t have it', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.click('#settings-close');
+      page.once('dialog', (d) => d.accept('Other'));
+      await page.click('#btn-home');
+      await page.click('#ld-new');
+      await page.waitForFunction(() => window.__pocketasm.project?.name === 'Other');
+      await prints(page, show('D'), 'none');
+      await page.context().close();
+    });
+
+    it('isn\'t offered where the browser can\'t open folders (Safari)', async () => {
+      const page = await openApp(browser, server.url, { init: () => { delete window.showDirectoryPicker; } });
+      await app(page, (p) => p.project.mkdir('data'));
+      await page.click('#btn-settings');
+      assert.equal(await page.locator('#set-drive-disk').count(), 0);
+      await page.click('#set-drive-add');
+      await page.waitForSelector('#set-drives .row');
+      assert.deepEqual(await rows(page), ['D data']);
+      await page.context().close();
+    });
+
     it('a program reads it in the worker, and what it writes stays in the copy', async () => {
       const page = await openApp(browser, server.url);
       const src = `org 100h
@@ -2657,7 +2789,7 @@ buf rb 50`;
         const games = await disk.getDirectoryHandle('games', { create: true }), fh = await games.getFileHandle('track.dat', { create: true });
         const w = await fh.createWritable(); await w.write('the track'); await w.close();
         const { assemble } = await import('./js/asm.js'), { machine } = window.__pocketasm;
-        await machine.setDisks({ D: disk });
+        await machine.setDisks([{ letter: 'D', id: 'x', handle: disk }]);
         await machine.setDrives({ C: { files: [], dirs: [] } }); // (the project's drives are sent again when it changes)
         await machine.load(assemble(src).bytes, 0x100);
         const end = new Promise((ok) => { machine.onStop = ok; });

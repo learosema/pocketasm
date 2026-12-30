@@ -157,8 +157,8 @@ export class RemoteMachine {
 
   /** Replaces the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path], hidden: [folders with files DOS can't see] }, D: … } (DOS paths). */
   setDrives(letters) { return this._call('setDrives', { letters }); }
-  /** Folders of the device as drives: { D: FileSystemDirectoryHandle, … } replaces all of them. A project's drive with the same letter hides one. */
-  setDisks(handles) { return this._call('setDisks', { handles }); }
+  /** Folders of the device as drives: [{ letter, id, handle (a FileSystemDirectoryHandle) }] replaces all of them. A project's drive with the same letter hides one. */
+  setDisks(list) { return this._call('setDisks', { list }); }
   /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true } | { letter, hidden: [path] }]. */
   fsApply(changes) { if (changes.length) this._post({ cmd: 'fsApply', changes }); }
 

@@ -293,3 +293,22 @@ buf rb 514`, folder({ 'big.dat': bytes(300_000) }));
     assert.deepEqual(seen[0], seen[1]);
   });
 });
+
+describe('a disk: batch files', () => {
+  const batch = (lines) => {
+    const m = new Machine();
+    m.dos.drives.C.put('START.BAT', Uint8Array.from(lines.join('\r\n') + '\r\n', (c) => c.charCodeAt(0)));
+    m.dos.mount('D', new DiskDrive(folder({ 'tool.com': ok('org 100h\n ret').bytes }), { readSync }));
+    m.load(null, 0, { batch: { path: 'C:\\START.BAT' } });
+    return m;
+  };
+  it('end with a message when they need something from a disk (they can\'t wait yet)', () => {
+    for (const line of ['d:\\tool', 'if exist d:\\tool.com echo yes', 'copy d:\\tool.com c:\\', 'type d:\\x.txt']) {
+      const m = batch(['@echo off', 'echo first', line, 'echo last']);
+      assert.equal(m.run(1_000_000), 'exit', line);
+      assert.match(m.output, /^first\r\n[^]*can't use the disk D: yet/);
+      assert.doesNotMatch(m.output, /last/);
+      assert.match(m.stopReason, /disk D:/);
+    }
+  });
+});

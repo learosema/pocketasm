@@ -309,12 +309,13 @@ const COMMANDS = {
     for (const [letter, d] of disks) if (!m.dos.drives[letter]) m.dos.mount(letter, d); // (the project's own letters come first)
     fsVersion++;
   },
-  /** The folders of the device that are drives: { D: FileSystemDirectoryHandle, … } replaces all of them. */
-  setDisks({ handles }) {
+  /** The folders of the device that are drives: [{ letter, id, handle }] replaces all of them. One with the same id goes on with what programs wrote to it. */
+  setDisks({ list }) {
+    const old = new Map([...disks.values()].map((d) => [d.id, d]));
     for (const [l, d] of disks) if (m.dos.drives[l] === d) m.dos.unmount(l);
     disks.clear();
-    for (const [letter, handle] of Object.entries(handles)) {
-      const d = new DiskDrive(handle);
+    for (const { letter, id, handle } of list) {
+      const d = old.get(id) ?? Object.assign(new DiskDrive(handle), { id });
       disks.set(letter, d);
       if (!m.dos.drives[letter]) m.dos.mount(letter, d);
     }

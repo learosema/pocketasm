@@ -26,6 +26,7 @@ import { nasmToFasm } from './nasm.js';
 import { download } from './files.js';
 import { Midi, midiSupported } from './midi.js';
 import { isDosName } from './core/dosfs.js';
+import { canAddDisks, projectLetters, placeDisks, freeLetter, allowed, askFor } from './disks.js';
 import { Project, CONFIG_FILE, listProjects, createBrowserProject, addFolderProject, removeProject, saveMeta, needsPermission,
   readOldDriveC, isTextFile, isValidName, baseOf, parentOf, joinPath, normalize } from './project.js';
 import { Explorer } from './explorer.js';
@@ -689,6 +690,63 @@ function syncDrives() {
   driveRoots = Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, v.root]));
   machine.setDrives(Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, { files: v.files, dirs: v.dirs, hidden: v.hidden }])));
   if (problems.length) status(problems.join('; '), 'err');
+  syncDisks();
+}
+
+/* disks: folders of this device as drives (js/disks.js) */
+let disksReady = Promise.resolve(); // the emulated PC has the disks (Run waits for it)
+let diskLetters = new Map();        // disk -> its letter now
+let lockedDisks = [], disksLater = false; // disks that need the permission; the bar was answered with "Not now"
+/** Gives the project's disks that may be read to the emulated PC; the bar asks for the others. */
+function syncDisks() {
+  const p = project;
+  disksReady = disksReady.then(async () => {
+    if (project !== p) return;
+    const placed = placeDisks(p?.meta.disks ?? [], projectLetters(p?.config ?? {}));
+    const open = await Promise.all(placed.map(({ disk }) => allowed(disk)));
+    if (project !== p) return;
+    const moved = placed.filter(({ disk, letter }) => letter !== disk.letter && letter !== diskLetters.get(disk));
+    diskLetters = new Map(placed.map(({ disk, letter }) => [disk, letter]));
+    lockedDisks = placed.filter((_, i) => !open[i]).map(({ disk }) => disk);
+    updateDiskBar();
+    if ($('settings').open) renderDrives();
+    for (const { disk, letter } of moved) status(letter ? `The project uses ${disk.letter}: itself, so the disk ${disk.handle.name} is ${letter}: now` : `No drive letter is free for the disk ${disk.handle.name}`, letter ? '' : 'err');
+    await machine.setDisks(placed.filter(({ letter }, i) => letter && open[i]).map(({ disk: { id, handle }, letter }) => ({ letter, id, handle })));
+  }).catch((e) => status(`Disks: ${e.message}`, 'err'));
+  return disksReady;
+}
+function updateDiskBar() {
+  const [disk] = lockedDisks, more = lockedDisks.length - 1;
+  $('diskbar').hidden = !disk || disksLater;
+  if (disk) $('disk-text').textContent = `This project uses the disk ${diskLetters.get(disk) ?? disk.letter}: ${disk.handle.name}. The browser needs your permission to read it again.${more ? ` (${more} more)` : ''}`;
+}
+async function allowDisk(disk) {
+  const yes = await askFor(disk);
+  await syncDisks();
+  if (yes) status(`${diskLetters.get(disk)}: is ${disk.handle.name}`, 'ok');
+}
+$('disk-allow').addEventListener('click', () => { if (lockedDisks[0]) allowDisk(lockedDisks[0]); });
+$('disk-later').addEventListener('click', () => { disksLater = true; updateDiskBar(); });
+/** Lets the user pick a folder and makes it a disk of the project. Resolves to why it didn't work, or ''. */
+async function addDisk() {
+  const p = project;
+  let handle;
+  try { handle = await window.showDirectoryPicker({ mode: 'read' }); } catch (e) { return e.name === 'AbortError' ? '' : `The browser can't open this folder: ${e.message}`; } // (AbortError: cancelled)
+  if (project !== p) return '';
+  const same = async (h) => { try { return !!h && await h.isSameEntry(handle); } catch { return false; } };
+  if (p.kind === 'folder' && await same(p.meta.handle)) return `${handle.name} is the project itself (C:)`;
+  for (const d of p.meta.disks ?? []) if (await same(d.handle)) return `${handle.name} is ${diskLetters.get(d) ?? d.letter}: already`;
+  const letter = freeLetter(new Set([...projectLetters(p.config), ...diskLetters.values()]));
+  if (!letter) return 'No drive letter is free';
+  await changeDisks([...(p.meta.disks ?? []), { id: crypto.randomUUID(), letter, handle }]);
+  status(`${letter}: is ${handle.name}`, 'ok');
+  return '';
+}
+/** The project's disks are these now: remembered in this browser. */
+async function changeDisks(disks) {
+  project.meta.disks = disks;
+  await saveMeta(project.meta).catch((e) => status(`Couldn't remember the disks: ${e.message}`, 'err'));
+  await syncDisks();
 }
 
 /** For the emulated PC: which folders have files that DOS can't see. */
@@ -907,7 +965,9 @@ async function closeProject({ toLanding = true } = {}) {
   project = null; activePath = null; openTabs = []; loaded = false; exeTabs = []; disasmOpen = false; disasmKey = null;
   screenOpen = false;
   if ($('codemain').dataset.pane === 'screen') $('codemain').dataset.pane = 'editor';
-  $('trustbar').hidden = $('conflictbar').hidden = true;
+  $('trustbar').hidden = $('conflictbar').hidden = $('diskbar').hidden = true;
+  lockedDisks = []; diskLetters = new Map(); disksLater = false;
+  machine.setDisks([]);
   $('proj-menu').hidden = true;
   $('win-title').textContent = '';
   if (toLanding) { store.del('lastProject'); await showLanding(); }
@@ -1375,6 +1435,7 @@ async function start({ collect = false } = {}) {
   clearTimeout(asmTimer); // assembling now; a pending background assemble would overwrite the status
   commitEditor();
   flushSettings();
+  await disksReady;
   const r = doAssemble();
   if (!r.main) return false;
   if (!r.ok) { showTab('code'); openFile(r.errors[0].file || r.main, { line: r.errors[0].line }); return false; }
@@ -3347,25 +3408,44 @@ for (const k of ['xms', 'ems']) {
   $('set-' + k).addEventListener('change', saveMemory);
 }
 
-/** pasm.json "drives": one row per drive letter (letter, folder of the project, remove). */
+/** One row per drive letter: the disks of this device (letter, name, remove), then pasm.json "drives" (letter, folder of the project, remove). */
 function renderDrives() {
   const box = $('set-drives');
   box.textContent = '';
   const drives = project.config.drives && typeof project.config.drives === 'object' ? project.config.drives : {};
   const folders = [...project.dirs].filter(Boolean).sort();
-  const used = new Set(Object.keys(drives).map((k) => k.replace(/:$/, '').toUpperCase()));
+  const disks = project.meta.disks ?? [], letterOf = (d) => diskLetters.get(d) ?? d.letter;
+  const used = new Set([...projectLetters(project.config), ...disks.map(letterOf)]);
+  const letterSelect = (letter) => {
+    const s = document.createElement('select'); s.setAttribute('aria-label', 'Drive letter');
+    for (const l of 'DEFGHIJKLMNOPQRSTUVWXYZ') if (l === letter || !used.has(l)) s.append(option(l, l + ':'));
+    s.value = letter;
+    return s;
+  };
+  const button = (text, label, onClick) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; if (label) b.setAttribute('aria-label', label); b.addEventListener('click', onClick); return b; };
   const save = (next) => { project.setConfig({ drives: undefined }); if (Object.keys(next).length) project.setConfig({ drives: next }); };
+  for (const disk of disks) {
+    const letter = letterOf(disk), name = disk.handle.name;
+    const row = document.createElement('div'); row.className = 'row';
+    const ls = letterSelect(letter);
+    ls.addEventListener('change', () => changeDisks(disks.map((d) => (d === disk ? { ...d, letter: ls.value } : d))));
+    const what = document.createElement('span'); what.className = 'disk';
+    const b = document.createElement('b'), small = document.createElement('small');
+    b.textContent = name; small.textContent = lockedDisks.includes(disk) ? 'needs permission' : 'this device';
+    what.append(iconEl('states', 14), b, small);
+    row.append(ls, what);
+    if (lockedDisks.includes(disk)) row.append(button('Allow…', `Allow ${letter}: ${name}`, () => allowDisk(disk)));
+    row.append(button('Remove', `Remove drive ${letter}:`, () => changeDisks(disks.filter((d) => d !== disk))));
+    box.append(row);
+  }
   for (const [k, v] of Object.entries(drives)) {
     const letter = k.replace(/:$/, '').toUpperCase();
     const row = document.createElement('div'); row.className = 'row';
-    const ls = document.createElement('select'); ls.setAttribute('aria-label', 'Drive letter');
-    for (const l of 'DEFGHIJKLMNOPQRSTUVWXYZ') if (l === letter || !used.has(l)) ls.append(option(l, l + ':'));
-    ls.value = letter;
+    const ls = letterSelect(letter);
     const fs = document.createElement('select'); fs.setAttribute('aria-label', `Folder for ${letter}:`);
     for (const f of folders) fs.append(option(f, f));
     if (!folders.includes(String(v))) fs.append(option(String(v), `${v} (not found)`));
     fs.value = String(v);
-    const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Remove'; x.setAttribute('aria-label', `Remove drive ${letter}:`);
     const rebuild = (drop) => {
       const next = {};
       for (const [k2, v2] of Object.entries(drives)) {
@@ -3376,17 +3456,40 @@ function renderDrives() {
     };
     ls.addEventListener('change', () => rebuild(false));
     fs.addEventListener('change', () => rebuild(false));
-    x.addEventListener('click', () => rebuild(true));
-    row.append(ls, fs, x);
+    row.append(ls, fs, button('Remove', `Remove drive ${letter}:`, () => rebuild(true)));
     box.append(row);
   }
   const add = document.createElement('button');
   add.type = 'button'; add.id = 'set-drive-add'; add.append(iconEl('plus', 14), ' Add drive');
   const free = [...'DEFGHIJKLMNOPQRSTUVWXYZ'].find((l) => !used.has(l));
-  add.disabled = !folders.length || !free;
-  add.addEventListener('click', () => save({ ...Object.fromEntries(Object.entries(drives).map(([k, v]) => [k.replace(/:$/, '').toUpperCase(), v])), [free]: folders[0] }));
+  const addFolder = () => save({ ...Object.fromEntries(Object.entries(drives).map(([k, v]) => [k.replace(/:$/, '').toUpperCase(), v])), [free]: folders[0] });
+  const hint = (text) => { const h = document.createElement('span'); h.className = 'hint'; h.textContent = text; box.append(h); return h; };
   box.append(add);
-  if (!folders.length) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = 'A drive shows a folder of the project: create a folder first.'; box.append(h); }
+  if (!canAddDisks()) {
+    add.disabled = !folders.length || !free;
+    add.addEventListener('click', addFolder);
+    if (!folders.length) hint('A drive shows a folder of the project: create a folder first.');
+    return;
+  }
+  // a folder of the project, or one of this device
+  const kinds = document.createElement('div'); kinds.className = 'drive-kinds'; kinds.id = 'set-drive-kinds'; kinds.hidden = true;
+  const kind = (id, icon, text, sub, onClick) => {
+    const b = document.createElement('button'), t = document.createElement('span'), s = document.createElement('small');
+    b.type = 'button'; b.id = id; t.textContent = text; s.textContent = sub; t.append(s); b.append(iconEl(icon), t);
+    b.addEventListener('click', onClick); kinds.append(b);
+    return b;
+  };
+  kind('set-drive-folder', 'files', 'A folder of the project', folders.length ? 'Saved in pasm.json' : 'Create a folder in the project first', addFolder).disabled = !folders.length;
+  kind('set-drive-disk', 'states', 'A folder of this device…', 'Remembered in this browser only', async () => {
+    const problem = await addDisk();
+    if (problem && $('settings').open) $('set-drive-problem').textContent = problem;
+  });
+  add.disabled = !free;
+  add.setAttribute('aria-controls', kinds.id); add.setAttribute('aria-expanded', 'false');
+  add.addEventListener('click', () => { kinds.hidden = !kinds.hidden; add.setAttribute('aria-expanded', String(!kinds.hidden)); });
+  box.append(kinds);
+  const problem = hint(''); problem.id = 'set-drive-problem'; problem.classList.add('err'); problem.setAttribute('role', 'status');
+  if (disks.length) hint('Folders of this device stay in this browser, not in pasm.json: other devices don’t have them. Programs work on a copy; what they write there isn’t kept yet when you close the project.');
 }
 
 /** pasm.json "gamepad": a key for each button of a game controller (only changes from the default are saved). */

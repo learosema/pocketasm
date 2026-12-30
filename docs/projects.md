@@ -147,11 +147,27 @@ when you edit it.
 | `output` | a file name: **Run** also writes the assembled program into the project (e.g. `GAME.COM`, to run it from DOS later or keep it in git) |
 | `files` | settings per file: `"format": "mz"` makes a NASM file an `.exe` ([EXE files](assembler.md#exe-files-mz)); FASM says `format MZ` in the source |
 | `gamepad` | keys for a game controller's buttons (`up` `down` `left` `right` `a` `b` `x` `y` `l` `r` `select` `start`), as key codes like `"Space"`, `"KeyZ"`, `"ControlLeft"`, `"ArrowUp"`, or `"none"`; only the changes from the [default](getting-started.md) |
-| `drives` | extra drive letters (`D`–`Z`) for folders of the project: `{ "D": "assets" }` makes `assets` drive D: |
+| `drives` | extra drive letters (`D`–`Z`) for folders of the project: `{ "D": "assets" }` makes `assets` drive D: (a folder of your device: see [Disks](#disks)) |
 
 **⚙ Settings** shows the same settings under *Project* (`autoexec` as *Before the program*: the files in order, each
 with its command line; `run.cwd` as *Start folder*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
 devices, speed) are not part of a project.
+
+## Disks
+
+A big folder of your device, such as `C:\dos` with your games and compilers, doesn't have to be a project. Your project can
+use it as a **disk**: **⚙ Settings** → *Drives* → **Add drive** → **A folder of this device…** (Chrome and Edge). It becomes
+drive `D:`, or the next free letter; the project stays `C:`.
+
+- It can be any size: a folder is read when a program looks into it, a file when a program needs it. If that takes a moment,
+  the status line says so.
+- Programs work on a copy. What they write to a disk isn't kept yet when you close the project; the folder never changes.
+- Files need DOS 8.3 names, as in the project.
+- The disk belongs to this project in this browser. It isn't in `pasm.json`, so it's not there on another device.
+- After a restart, the browser wants your permission again: a bar asks for it. Until then the project runs without the disk.
+- If `pasm.json` uses the same letter, the disk moves to the next free one.
+- [Batch files](#batch-files) and the programs in `autoexec` can't be on a disk yet, or use files there.
+- The browser doesn't open some folders, such as those of the system. Then pick a folder inside or somewhere else.
 
 ## Changes from other programs
 
@@ -169,7 +185,7 @@ A file with Windows line ends keeps them when you edit it. Deleting a folder lea
 project (hidden ones, or `node_modules`), and the folder with them.
 
 The project is read into memory when you open it, up to 4096 files or 64 MB together. It's meant for the folder of a
-program, not for a whole hard disk.
+program, not for a whole hard disk: that can be a [disk](#disks).
 
 ## Folders and trust
 

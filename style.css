@@ -461,6 +461,15 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 .drives .row { display: flex; gap: 6px; align-items: center; }
 .drives .row select:first-child { width: auto; flex: none; }
 .drives .row button { flex: none; }
+.drives .disk { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.drives .disk b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .drives .disk svg { flex: none; }
+.drives small { color: var(--dim); font-size: 12px; white-space: nowrap; }
+#set-drive-add { align-self: flex-start; }
+.drive-kinds { display: flex; flex-direction: column; gap: 2px; width: min(330px, 100%); padding: 5px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg2); }
+.drive-kinds button { display: flex; align-items: center; gap: 10px; border: 0; background: none; color: var(--fg); text-align: left; }
+.drive-kinds button:hover:not(:disabled), .drive-kinds button:focus-visible { background: var(--hl); }
+.drive-kinds small { display: block; white-space: normal; }
+.drives .hint.err { color: var(--err); } .drives .hint:empty { display: none; }
 .drives .hint { font-size: 12px; }
 #set-autoexec { gap: 10px; }
 #set-autoexec .row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 6px; }
