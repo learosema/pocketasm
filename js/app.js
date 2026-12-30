@@ -740,6 +740,14 @@ machine.onFsChanges = (changes) => {
     const root = driveRoots[c.letter];
     if (root === undefined) continue;
     const path = project.hostPath(root, c.path);
+    if (c.from !== undefined) { // a folder was renamed: with everything in it
+      const old = project.hostPath(root, c.from), gone = dosPathsOf(old);
+      try { project.rename(old, path, 'program'); } catch (e) { status(`Couldn't rename ${old}: ${e.message}`, 'err'); continue; }
+      const inside = [...project.dirs, ...project.files.keys()].filter((p) => p === path || p.startsWith(path + '/'));
+      for (const v of gone) if (v.letter !== c.letter) echo.push({ ...v, deleted: true });
+      for (const p of inside) for (const v of dosPathsOf(p)) if (v.letter !== c.letter) echo.push(project.dirs.has(p) ? { ...v, dir: true } : { ...v, data: project.read(p) });
+      continue;
+    }
     if (c.deleted) project.remove(path, 'program');
     else if (c.dir) project.mkdir(path, 'program');
     else project.write(path, c.data, 'program');
