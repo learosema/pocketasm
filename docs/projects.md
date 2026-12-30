@@ -59,7 +59,8 @@ The explorer (the **Files** tab on phones, the sidebar next to the editor on wid
 - Everything is saved automatically: in the browser, or in the folder. **Ctrl+S** saves right away.
 
 Files and folders with DOS 8.3 names (up to 8 characters, a dot and up to 3 more, like `LEVEL1.DAT`) are visible to
-your programs; the others are dimmed in the explorer. If the main file is a program that DOS can't see, because of its name or its
+your programs; the others are dimmed in the explorer. A program can't remove a folder that has dimmed files in it: DOS
+says that it isn't empty. If the main file is a program that DOS can't see, because of its name or its
 folder's, it still runs, and the status line says so: it often can't find its files then. When a program creates or changes a file, it appears in the
 explorer (and in the folder).
 

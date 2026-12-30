@@ -186,6 +186,28 @@ res dw 0`, { setup: (m) => { m.dos.mkdir('C', 'OLD'); m.dos.mkdir('C', 'OLD\\SUB
     assert.deepEqual([...m.dos.drives.C.dirs].sort(), ['', 'NEW', 'NEW\\SUB']);
   });
 
+  it('doesn\'t remove a folder with files that DOS can\'t see (RD), also after it was renamed', () => {
+    const { m, word } = dos(`org 100h
+  mov ah, 56h
+  mov dx, old
+  mov di, new
+  int 21h
+  mov ah, 3Ah
+  mov dx, new
+  int 21h
+  mov [res], ax
+  mov ah, 3Ah
+  mov dx, empty
+  int 21h
+  ret
+old db 'OLD', 0
+new db 'NEW', 0
+empty db 'EMPTY', 0
+res dw 0`, { setup: (m) => { m.dos.mkdir('C', 'OLD'); m.dos.mkdir('C', 'EMPTY'); m.dos.drives.C.hidden.add('OLD'); } });
+    assert.equal(word('res'), 5);
+    assert.deepEqual([...m.dos.drives.C.dirs], ['', 'NEW']);
+  });
+
   it('makes directories, changes into them and reports the current directory', () => {
     const { m, word, bytes } = dos(`org 100h
   mov ah, 39h

@@ -76,13 +76,15 @@ export class DiskDrive extends Drive {
   }
   async list(node) {
     const found = [];
-    try { for await (const [name, handle] of node.handle.entries()) if (isDosName(name)) found.push([name, handle]); } catch (e) {
+    let hidden = false;
+    try { for await (const [name, handle] of node.handle.entries()) { if (isDosName(name)) found.push([name, handle]); else hidden = true; } } catch (e) {
       if (!node.path || !gone(e)) throw e;
       this.dirs.delete(node.path); // deleted meanwhile
       return;
     }
     if (this.nodes.get(node.path) !== node || node.listed) return;
     node.listed = true;
+    if (hidden) this.hidden.add(node.path);
     const at = node.path ? node.path + '\\' : '';
     // (names that differ only in case: the first one, as in a project)
     for (const [name, handle] of found.sort((a, b) => (a[0] < b[0] ? -1 : 1))) {

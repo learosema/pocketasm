@@ -62,13 +62,15 @@ function fileChange(letter, path) {
   const f = d.files.get(path);
   return f ? { letter, path, data: f.data.slice(0, f.size) } : d.dirs.has(path) ? { letter, path, dir: true } : { letter, path, deleted: true };
 }
-/** Applies a change from the UI: { letter, path, data } (write), { dir: true } (mkdir) or { deleted: true }. */
-function applyFs({ letter, path, data, dir, deleted }) {
+/** Applies a change from the UI: { letter, path, data } (write), { dir: true } (mkdir) or { deleted: true }; { letter, hidden }: see Drive.hidden. */
+function applyFs({ letter, path, data, dir, deleted, hidden }) {
   const d = m.dos.drives[letter];
   if (!d) return;
+  if (hidden) { d.hidden = new Set(hidden); return; }
   if (!deleted) for (let p = d.parent(path); p && !d.dirs.has(p); p = d.parent(p)) d.dirs.add(p);
   if (deleted) {
     d.files.delete(path);
+    d.forgetHidden(path);
     for (const k of [...d.files.keys()]) if (k.startsWith(path + '\\')) d.files.delete(k);
     for (const k of [...d.dirs]) if (k === path || k.startsWith(path + '\\')) d.dirs.delete(k);
   } else if (dir) d.dirs.add(path);
@@ -292,13 +294,14 @@ const COMMANDS = {
     outSent = 0;
     m.syncAudio();
   },
-  // the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path] }, D: … } replaces all of them
+  // the project's drives: { C: { files: [{ path, data, mtime }], dirs: [path], hidden: [path] }, D: … } replaces all of them
   setDrives({ letters }) {
     sendFsChanges(); // a program's last changes still go to the UI first
     for (const l of Object.keys(m.dos.drives)) m.dos.unmount(l);
     for (const [letter, v] of Object.entries(letters)) {
       const d = new Drive();
       for (const p of v.dirs) d.dirs.add(p);
+      d.hidden = new Set(v.hidden);
       for (const f of v.files) d.put(f.path, f.data, ATTR.ARCHIVE, f.mtime);
       m.dos.mount(letter, d);
     }

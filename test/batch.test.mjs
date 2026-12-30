@@ -400,6 +400,10 @@ describe('batch files: file commands', () => {
     }
   });
   it('MD and RD', () => {
+    const kept = new Machine(); kept.dos.mkdir('C', 'NOTES'); kept.dos.drives.C.hidden.add('NOTES'); kept.dos.drives.C.put('START.BAT', Uint8Array.from('@rd notes\r\n', (c) => c.charCodeAt(0)));
+    kept.load(null, 0, { batch: { path: 'C:\\START.BAT' } }); kept.run(100000);
+    assert.match(kept.output, /directory not empty/); // (it has files that DOS can't see)
+    assert.ok(kept.dos.drives.C.dirs.has('NOTES'));
     const r = files('md new\nmd new\\sub\nmd new\nrd new\nrd new\\sub\nmkdir x\ncd x\nrd \\x\n');
     assert.deepEqual(r.dirs, ['NEW', 'X']);
     assert.equal(r.out, 'Unable to create directory\nInvalid path, not directory,\nor directory not empty\nAttempt to remove current directory - \\X\n');

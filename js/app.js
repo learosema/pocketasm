@@ -687,9 +687,12 @@ function syncDrives() {
   if (!project) return;
   const { letters, problems } = project.dosDrives();
   driveRoots = Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, v.root]));
-  machine.setDrives(Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, { files: v.files, dirs: v.dirs }])));
+  machine.setDrives(Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, { files: v.files, dirs: v.dirs, hidden: v.hidden }])));
   if (problems.length) status(problems.join('; '), 'err');
 }
+
+/** For the emulated PC: which folders have files that DOS can't see. */
+const hiddenChanges = () => Object.entries(driveRoots).map(([letter, root]) => ({ letter, hidden: project.hiddenIn(root) }));
 
 /** The DOS drives and paths a project path is visible as: [{ letter, path }]. */
 function dosPathsOf(path) {
@@ -715,6 +718,7 @@ function projectChanged(path, source) {
       const f = project.files.get(path);
       changes.push(f ? { ...v, data: f.data } : project.dirs.has(path) ? { ...v, dir: true } : { ...v, deleted: true });
     }
+    if (!path.split('/').every(isDosName)) changes.push(...hiddenChanges());
     machine.fsApply(changes);
   }
   if (source === 'disk' && path === activePath && project.files.has(path)) showNewText();
@@ -748,7 +752,9 @@ machine.onFsChanges = (changes) => {
       for (const p of inside) for (const v of dosPathsOf(p)) if (v.letter !== c.letter) echo.push(project.dirs.has(p) ? { ...v, dir: true } : { ...v, data: project.read(p) });
       continue;
     }
-    if (c.deleted) project.remove(path, 'program');
+    if (c.deleted) {
+      if (!project.removeForDos(path)) { echo.push({ letter: c.letter, path: c.path, dir: true }, ...hiddenChanges()); continue; } // (it stayed)
+    }
     else if (c.dir) project.mkdir(path, 'program');
     else project.write(path, c.data, 'program');
     for (const v of dosPathsOf(path)) if (v.letter !== c.letter) echo.push(c.deleted ? { ...v, deleted: true } : c.dir ? { ...v, dir: true } : { ...v, data: c.data });

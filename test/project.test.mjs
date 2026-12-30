@@ -53,6 +53,15 @@ describe('projects', () => {
     assert.equal(p.hostPath('Data', 'LEVEL1.DAT'), 'Data/Level1.dat');
   });
 
+  it('knows which folders have files that DOS can\'t see, and keeps those files when a program deletes the folder', () => {
+    const p = project({ 'a/x.dat': 'x', 'a/Design notes.txt': 'n', 'b/y.dat': 'y', 'c/Long folder/z.dat': 'z', 'd/e.txt': '1', 'd/E.TXT': '2' });
+    assert.deepEqual(p.dosDrives().letters.C.hidden.sort(), ['A', 'C', 'D']);
+    assert.deepEqual(p.hiddenIn('c'), ['']);
+    assert.equal(p.removeForDos('b'), true);
+    assert.equal(p.removeForDos('a'), false);
+    assert.deepEqual([p.exists('b'), p.exists('a/x.dat'), p.readText('a/Design notes.txt')], [false, false, 'n']);
+  });
+
   it('finds the main file: pasm.json "main", else the open .asm file, else the first .asm', () => {
     const p = project({ 'b.asm': '', 'a.asm': '', 'lib/x.inc': '' });
     assert.equal(p.mainFile(), 'a.asm');

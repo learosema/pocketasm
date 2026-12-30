@@ -2772,6 +2772,27 @@ file db 'D:\\NEW\\LEVEL.DAT', 0`);
       await app(page, (p) => { p.project.setConfig({ drives: undefined }); p.project.remove('stuff'); });
     });
 
+    it('doesn\'t let a program remove a folder that has files DOS can\'t see', async () => {
+      const rd = (x) => runProgram(`org 100h
+  mov ah, 3Ah
+  mov dx, dir
+  int 21h
+  mov dl, '${x}'
+  adc dl, 0
+  mov ah, 2
+  int 21h
+  ret
+dir db 'C:\\KEEP', 0`);
+      await app(page, (p) => { p.project.mkdir('keep'); p.project.write('keep/Design notes.txt', 'long name'); });
+      await rd('A');
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'B'); // (the carry flag: refused)
+      assert.equal(await app(page, (p) => p.project.readText('keep/Design notes.txt')), 'long name');
+      await app(page, (p) => p.project.remove('keep/Design notes.txt'));
+      await rd('C');
+      await page.waitForFunction(() => window.__pocketasm.machine.output === 'C');
+      await page.waitForFunction(() => !window.__pocketasm.project.exists('keep'));
+    });
+
     it('passes the standard input box and the command line to the program', async () => {
       await app(page, (p) => p.project.write('IN.TXT', 'piped text'));
       await settings(page, async () => {
