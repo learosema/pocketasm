@@ -5,7 +5,7 @@
 // after the snapshot that reflects them has arrived. `onStop(result)` fires when the running program stops on its own
 // (breakpoint, exit, halt, error, end of a step over); `onSnapshot()` after every snapshot.
 
-import { MEM_SIZE, keyToScancode, keyToAscii } from './x86.js';
+import { MEM_SIZE, DOS_SEG, keyToScancode, keyToAscii } from './x86.js';
 import { drawHighColour } from './screen.js';
 
 class RemoteCPU {
@@ -42,7 +42,7 @@ export class RemoteMachine {
     this.cursorShape = 0x0d0e; this.frame = { width: 320, height: 200, pixels: new Uint8Array(64000) };
     this.video = { graphics: false, cell: 9, blink: true, mono: false, cols: 80, start: 0, base: 0xb8000, underline: 31, mode: 3, attrDac: [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63] };
     this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
-    this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = 0x1000; this.ticks = 0;
+    this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = DOS_SEG; this.ticks = 0;
     this.output = '';
     this.version = 0; // increases with every snapshot
     this.onStop = null;
@@ -133,14 +133,14 @@ export class RemoteMachine {
    * Load a program (resets the machine). Rejects if it doesn't fit into memory. Options: cmdline (the PSP command
    * line), stdin (text read as standard input, like `prog < file`; empty or null = the keyboard), exe (an MZ file),
    * cwd (the current directory it starts in, e.g. 'C:\\GAMES'), path (its own full DOS path, after the environment),
-   * autoexec (programs that run first and may stay resident: [{ bytes, cmdline, path, cwd }]), memory ({ xms, ems } in KB),
+   * autoexec (programs that run first and may stay resident: [{ bytes, cmdline, path, cwd }]), memory ({ xms, ems } in KB), segment (see Machine.load),
    * batch (a batch file instead of a program: { path, args, sources }),
    * collect (onProgram(program) gets each program that this one loads and starts itself, see collect.js, until collectStop()).
    */
-  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false } = {}) {
+  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, collect = false } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch, collect });
+    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch, segment, collect });
     /** Where the autoexec programs ended up: [{ psp, resident }]. */
     this.autoexecInfo = res?.autoexec || [];
   }

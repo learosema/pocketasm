@@ -215,7 +215,7 @@ again:  mov ah, 2
         ret
 state   db 0`);
       assert.equal(res, 'ok');
-      const state = () => m.mem[0x10000 + r.symbols.get('state').v];
+      const state = () => m.mem[(m.loadSeg << 4) + r.symbols.get('state').v];
       for (const [code, bit] of [['ShiftRight', 1], ['ShiftLeft', 2], ['ControlLeft', 4], ['AltLeft', 8]]) {
         m.key(code, '', true); m.run(2000);
         assert.equal(state() & bit, bit, code + ' down');

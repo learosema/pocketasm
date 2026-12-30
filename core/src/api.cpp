@@ -21,7 +21,9 @@ EXPORT(pa_stop_reason) const char *pa_stop_reason() { return M.stopReason; }
 
 // machine
 EXPORT(pa_reset) void pa_reset() { M.reset(); }
-EXPORT(pa_load) int pa_load(uint32_t len, uint32_t org) { return len <= sizeof loadBuf && M.load(loadBuf, len, org) ? 1 : 0; }
+EXPORT(pa_load) int pa_load(uint32_t len, uint32_t org, int32_t rawSeg) { return len <= sizeof loadBuf && M.load(loadBuf, len, org, rawSeg) ? 1 : 0; }
+/** Where the first DOS program after the next reset/load gets its PSP (A0h-9000h; the shell is right before it). */
+EXPORT(pa_set_dos_segment) void pa_set_dos_segment(uint32_t seg) { if (seg >= 0xa0 && seg <= 0x9000) M.dosSeg = seg; }
 EXPORT(pa_load_exe) int pa_load_exe(uint32_t len) { return len <= sizeof loadBuf && M.loadExe(loadBuf, len) ? 1 : 0; }
 // DOS processes: one more program started at load time (after an autoexec program ended or stayed resident), and
 // INT 21h/4Bh (EXEC, from dosfs.js) with the command line in pa_tail_buf() (length byte, text, CR)

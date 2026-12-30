@@ -256,7 +256,7 @@ msg     db 'Hello from an EXE$'`, { syntax: 'fasm' });
     assert.equal(res, 'exit');
     assert.equal(m.output, 'Hello from an EXE!');
     assert.equal(m.exitCode, 7);
-    assert.equal(m.loadSeg, 0x1000);
+    assert.equal(m.loadSeg, 0x01a2);
     assert.equal(m.cpu.r[1] & 0xff, ' hello there'.length);
   });
 
@@ -281,11 +281,11 @@ segment stack stack
         resb 128`, { syntax: 'nasm', format: 'mz' });
     assert.equal(res, 'exit');
     assert.equal(m.output, 'NASM EXE');
-    const base = 0x1010 << 4;
-    const rd = (name) => { const a = base + r.symbols.get(name).v; return m.mem[a] | (m.mem[a + 1] << 8); };
+    const seg = m.loadSeg + 0x10; // (the image, after the PSP)
+    const rd = (name) => { const a = (seg << 4) + r.symbols.get(name).v; return m.mem[a] | (m.mem[a + 1] << 8); };
     // code: 32 bytes, data (msg) at paragraph 2, the stack segment at paragraph 3
     assert.equal(r.symbols.get('stack').v, 3);
-    assert.equal(rd('ssv'), 0x1010 + 3);
+    assert.equal(rd('ssv'), seg + 3);
     assert.equal(rd('spv'), 128);
   });
 

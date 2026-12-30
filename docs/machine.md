@@ -17,9 +17,9 @@ Settings › This device › *Compile hot code (JIT)* turns it off.
 |---------|--------------|
 | `0000:0000` | interrupt vector table (256 × segment:offset) |
 | `0040:0000` | BIOS data area (see [BIOS data area](bios-dos.md#bios-data-area)) |
-| `0FC0:0000` | the first DOS memory block (MCB): a small shell with the master environment |
-| `0FDF:0000` | the program's environment (`BLASTER=…`, `COMSPEC=…`, then its path) |
-| `1000:0000` | the PSP of the program (a `.COM` program starts at `1000:0100`; with `autoexec` programs it's higher) |
+| `0162:0000` | the first DOS memory block (MCB): a small shell with the master environment |
+| `0181:0000` | the program's environment (`BLASTER=…`, `COMSPEC=…`, then its path) |
+| `01A2:0000` | the PSP of the program (a `.COM` program starts at `01A2:0100`; with `autoexec` programs it's higher). As in DOS, don't count on this segment: use CS. `run.segment` in [pasm.json](projects.md#pasmjson) changes it |
 | `A000:0000` | VGA memory: mode 13h (320 × 200 bytes, one byte per pixel); the 16-colour modes 0Dh–12h (4 planes) |
 | `B000:0000` | text screen in mode 07h (monochrome) |
 | `B800:0000` | text screen: 80 × 25 words (character, attribute); 80 × 28 or 80 × 50 with the 8×14 / 8×8 font; the CGA modes 04h–06h |
@@ -161,12 +161,17 @@ The CPU can switch to **protected mode** like a 386, for learning how operating 
 - Not (yet): V86 mode.
 
 ```nasm
+        xor     ebx, ebx
+        mov     bx, cs
+        shl     ebx, 4                  ; the linear address of offset 0: segment * 16
+        add     [gdtr + 2], ebx         ; what needs linear addresses: the GDT,
+        add     [jump + 2], ebx         ; and the jump into the flat segment (its address is after 66h EAh)
         cli
         lgdt    [gdtr]
         mov     eax, cr0
         or      al, 1
         mov     cr0, eax
-        jmp     dword 08h:10000h + pm32 ; a .COM at 1000:0100: linear = 10000h + offset
+jump:   jmp     dword 08h:pm32
 bits 32
 pm32:   mov     ax, 10h
         mov     ds, ax
@@ -176,8 +181,11 @@ gdt:    dq      0
         dw      0FFFFh, 0, 9A00h, 0CFh  ; 08h: code, base 0, 4 GB, 32-bit
         dw      0FFFFh, 0, 9200h, 0CFh  ; 10h: data, base 0, 4 GB
 gdtr:   dw      $ - gdt - 1
-        dd      10000h + gdt
+        dd      gdt
 ```
+
+DOS decides which segment a program gets, so it calculates its linear addresses from CS. In the 32-bit code, EBX is still
+the start: the variable `x` is at `[ebx + x]`.
 
 ## Interrupts and the timer
 
