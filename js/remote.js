@@ -167,6 +167,8 @@ export class RemoteMachine {
   listDisk(disk, path) { return this._call('listDisk', { disk, path }); }
   /** The first `max` bytes of a file on a disk: { data, size }, or null. */
   readDisk(disk, path, max) { return this._call('readDisk', { disk, path, max }); }
+  /** What the user does with a disk's files: 'edit', 'save', 'make', 'rename', 'remove', 'count', 'refresh' with DiskDrive's arguments. */
+  editDisk(disk, what, ...args) { return this._call('editDisk', { disk, what, args }); }
   /** Forgets what programs changed on a disk. */
   discardDisk(disk) { return this._call('discardDisk', { disk }); }
   /** Changes from the UI: [{ letter, path, data } | { letter, path, dir: true } | { letter, path, deleted: true } | { letter, hidden: [path] }]. */

@@ -162,11 +162,21 @@ drive `D:`, or the next free letter; the project stays `C:`.
 
 - The explorer shows it below the project, and **+ Add a disk…** adds another one. Folders are read when you open them. Click
   a program (`.COM`, `.EXE`, `.IMG`) to see its disassembly, **Run** starts it (or a `.BAT`), in its own folder. It doesn't
-  become the main file: **Restart** starts it again, **Run** at the top starts your main file. Other files show a preview;
-  **Download** saves a copy. **⋯** next to the drive opens its settings.
+  become the main file: **Restart** starts it again, **Run** at the top starts your main file. Text files open in the editor,
+  others show a preview. **⋯** next to the drive opens its settings.
+- **Editing files there** works as in an opened folder: what you type is saved straight to the folder on your device. New
+  files and folders, and files you add, go into the folder that is selected (click the drive's heading for its top folder).
+  You can rename files (not folders: browsers can't do that) and delete both. A deleted file is gone from your device.
+  The browser asks for the permission to write the first time. If you say no, your text stays in the editor, and Ctrl+S
+  asks again.
+- Text files that aren't UTF-8, such as old DOS texts with umlauts or box characters, are only shown: saving them would
+  destroy these characters.
+- **Changes from other programs** show up when you come back to PocketASM, in the folders you opened. If a file changed both
+  here and in the folder, the same bar as for [projects](#changes-from-other-programs) asks which version you want.
 - It can be any size: a folder is read when a program looks into it, a file when a program needs it. If that takes a moment,
   the status line says so.
-- Programs work on a copy, as in an [opened folder](#folders-and-trust). When they changed something, the same bar shows up:
+- Programs work on a copy, as in an [opened folder](#folders-and-trust). If you edit a file that a program changed, your
+  version goes to the folder. When they changed something, the same bar shows up:
   **Apply to folder** writes it to the folder, **Discard** forgets it, **Trust this disk** lets programs write to the
   folder from now on (the settings have that, too). If a file was changed by something else meanwhile, it asks before
   replacing it. The browser asks for the permission to write the first time.

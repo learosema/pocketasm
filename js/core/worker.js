@@ -350,6 +350,15 @@ const COMMANDS = {
   /** A folder of a disk for the explorer (DiskDrive.explore), and the start of a file (DiskDrive.peek). */
   listDisk({ disk, path }) { return diskById(disk).explore(path); },
   readDisk({ disk, path, max }) { return diskById(disk).peek(path, max); },
+  /** What the user does with files on a disk, or a look for changes from outside: one of EDITS, a method of DiskDrive. */
+  async editDisk({ disk, what, args }) {
+    if (!EDITS.has(what)) throw new Error(`editDisk: ${what}`);
+    const d = diskById(disk);
+    let r;
+    try { return (r = await d[what](...args)); } finally {
+      if (what !== 'edit' && what !== 'count' && !(what === 'refresh' && !r?.length)) { disksChanged = true; fsVersion++; sendFsChanges(); }
+    }
+  },
   async discardDisk({ disk }) {
     await [...disks.values()].find((x) => x.id === disk)?.discard();
     disksChanged = true; fsVersion++;
@@ -405,7 +414,8 @@ let memWin = null;
 
 const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
 
-const ASIDE = new Set(['applyDisk', 'listDisk', 'readDisk']);
+const EDITS = new Set(['edit', 'save', 'make', 'rename', 'remove', 'count', 'refresh']);
+const ASIDE = new Set(['applyDisk', 'listDisk', 'readDisk', 'editDisk']);
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();
 onmessage = (e) => {

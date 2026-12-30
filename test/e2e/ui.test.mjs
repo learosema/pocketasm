@@ -2940,9 +2940,12 @@ buf times 10 db '$'`);
         assert.deepEqual((await names()).slice(-6), ['games', 'A long name.txt', 'play.bat', 'Tool.com', 'track.dat', 'readme.txt']);
         assert.ok(await row('A long name.txt').isDisabled(), 'DOS can\'t see it');
         await row('readme.txt').click();
-        await page.waitForFunction(() => document.getElementById('ex-preview').textContent === 'read me');
+        await page.waitForFunction(() => window.__pocketasm.activePath === 'D:/README.TXT' && window.__pocketasm.editor.value === 'read me');
         assert.match(await page.textContent('#ex-name'), /^D:\\README\.TXT · 7 B$/);
-        assert.ok(await page.isHidden('#ex-run') && await page.isHidden('#ex-delete') && await page.isHidden('#ex-main'));
+        assert.ok(await page.isHidden('#ex-run') && await page.isVisible('#ex-delete') && await page.isVisible('#ex-rename') && await page.isHidden('#ex-main'));
+        await row('track.dat').click(); // no text: a preview
+        await page.waitForFunction(() => /the track/.test(document.getElementById('ex-preview').textContent) && !document.getElementById('ex-preview').hidden);
+        await row('readme.txt').click();
         const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#ex-download')]);
         assert.equal(dl.suggestedFilename(), 'readme.txt');
       });
@@ -2980,7 +2983,7 @@ buf times 10 db '$'`);
         const tidy = (re) => page.waitForFunction((s) => new RegExp(s).test(window.__pocketasm.machine.output.replace(/\r/g, '')), re.source);
         const key = () => app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
         await row('play.bat').click();
-        await page.waitForFunction(() => /echo batch/.test(document.getElementById('ex-preview').textContent));
+        await page.waitForFunction(() => /echo batch/.test(window.__pocketasm.editor.value));
         assert.ok(await page.isVisible('#ex-run') && await page.isHidden('#ex-main'));
         await page.click('#ex-run');
         await tidy(/^batch D:\\GAMES\\PLAY\.BAT\nthe track$/);
@@ -3082,6 +3085,171 @@ buf times 51 db 0`;
       assert.equal(await app(page, (p) => p.machine.output), '');
       assert.deepEqual(page.errors, []);
       await page.context().close();
+    });
+
+    describe('its files are edited in the explorer and the editor', () => {
+      let page;
+      const row = (name) => page.locator(`#ex-tree li > button:has(.fn:text-is("${name}"))`);
+      const active = (path) => page.waitForFunction((p) => window.__pocketasm.activePath === p, path);
+      const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source);
+      const type = (text) => setSource(page, text);
+      /** Waits until a file in the folder has this text (null: it isn't there). */
+      const inFolder = (path, text) => page.waitForFunction(async ([path, text]) => {
+        try {
+          let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('dos');
+          const parts = path.split('/'), name = parts.pop();
+          for (const p of parts) dir = await dir.getDirectoryHandle(p);
+          return (await (await (await dir.getFileHandle(name)).getFile()).text()) === text;
+        } catch (e) { return text === null && e.name === 'NotFoundError'; }
+      }, [path, text]);
+      const outside = (path, text) => page.evaluate(async ([path, text]) => {
+        let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('dos');
+        const parts = path.split('/'), name = parts.pop();
+        for (const p of parts) dir = await dir.getDirectoryHandle(p, { create: true });
+        if (text === null) { await dir.removeEntry(name); return; }
+        const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await w.write(typeof text === 'string' ? text : new Uint8Array(text)); await w.close();
+      }, [path, text]);
+      /** The app gets the focus again (it looks at most once a second). */
+      const look = async () => { await page.waitForTimeout(1050); await page.evaluate(() => dispatchEvent(new Event('focus'))); };
+      const answer = (text) => page.once('dialog', (d) => (text === false ? d.dismiss() : d.accept(text)));
+      before(async () => {
+        page = await openApp(browser, server.url, { init });
+        await page.evaluate(() => window.showDirectoryPicker());
+        await outside('games/notes.txt', 'one\r\ntwo\r\n'); await outside('games/umlaut.txt', [0x84, 0x94, 0x81, 13, 10]); await outside('src/a.asm', '; a\n');
+        await page.click('#ex-adddisk');
+        await row('games').click();
+        await row('notes.txt').waitFor();
+      });
+      after(async () => { assert.deepEqual(page.errors, []); await page.context().close(); });
+
+      it('saves what is typed straight to the folder, and programs read it; line ends stay', async () => {
+        await row('notes.txt').click();
+        await active('D:/GAMES/NOTES.TXT');
+        // no permission to write: it isn't lost, and Ctrl+S asks again
+        await page.evaluate(() => { localStorage.__no = '1'; });
+        await type('one\nthree\n');
+        await says(/may not write to D: dos.*NOTES\.TXT isn’t saved/);
+        await inFolder('games/notes.txt', 'one\r\ntwo\r\n');
+        await page.evaluate(() => { delete localStorage.__no; });
+        await page.keyboard.press('Control+s');
+        await inFolder('games/notes.txt', 'one\r\nthree\r\n');
+        await says(/Saved D:\\GAMES\\NOTES\.TXT/);
+        await type('one\nfour\n');
+        await inFolder('games/notes.txt', 'one\r\nfour\r\n');
+        assert.ok(await page.isHidden('#trustbar'), 'no change by a program');
+        assert.deepEqual(await app(page, (p) => p.project.allFiles()), ['main.asm', 'pasm.json']);
+        await prints(page, show('D').replace('TRACK.DAT', 'NOTES.TXT'), 'one\r\nfour\r\n');
+      });
+
+      it('doesn\'t edit a text that isn\'t UTF-8: saving would destroy it', async () => {
+        await row('umlaut.txt').click();
+        await says(/UMLAUT\.TXT has characters/);
+        await page.waitForSelector('#ex-preview:not([hidden])');
+        assert.notEqual(await app(page, (p) => p.activePath), 'D:/GAMES/UMLAUT.TXT');
+      });
+
+      it('makes, renames and deletes files and folders', async () => {
+        await row('games').click();
+        answer('A long name.txt'); await page.click('#ex-newfile');
+        await says(/isn't an 8\.3 name/);
+        answer('Work'); await page.click('#ex-newdir');
+        await page.waitForSelector('#ex-tree .sel:has-text("Work")');
+        assert.match(await page.textContent('#ex-name'), /D:\\GAMES\\WORK\\/);
+        assert.ok(await page.isHidden('#ex-rename'));
+        answer('new.txt'); await page.click('#ex-newfile');
+        await active('D:/GAMES/WORK/NEW.TXT');
+        await type('new text');
+        answer('Better.txt'); await page.click('#ex-rename');
+        await active('D:/GAMES/WORK/BETTER.TXT');
+        await inFolder('games/Work/Better.txt', 'new text'); await inFolder('games/Work/new.txt', null);
+        await type('after');
+        await inFolder('games/Work/Better.txt', 'after');
+        answer('BETTER.TXT'); await page.click('#ex-rename');
+        await says(/upper and lower case/);
+        await page.setInputFiles('#ex-file', { name: 'up.dat', mimeType: 'application/octet-stream', buffer: Buffer.from('up') });
+        await inFolder('games/Work/up.dat', 'up');
+        await row('Work').click();
+        const asked = page.waitForEvent('dialog');
+        const click = page.click('#ex-delete');
+        const d = await asked;
+        assert.match(d.message(), /D:\\GAMES\\WORK and everything in it \(2 files and folders\)/);
+        await d.dismiss(); await click;
+        await inFolder('games/Work/Better.txt', 'after');
+        answer(); await page.click('#ex-delete');
+        await row('Work').waitFor({ state: 'detached' });
+        await inFolder('games/Work/Better.txt', null);
+        assert.equal(await page.locator('.edtab:has-text("BETTER.TXT")').count(), 0, 'its tab is closed');
+        await inFolder('games/notes.txt', 'one\r\nfour\r\n');
+        // the disk itself: a click on its heading, then new files go there
+        await page.click('#ex-tree li.drive .dr:has-text("dos")');
+        answer('top.txt'); await page.click('#ex-newfile');
+        await inFolder('top.txt', '');
+      });
+
+      it('shows what something else changed when the app gets the focus; asks when both changed a file', async () => {
+        await row('notes.txt').click();
+        await active('D:/GAMES/NOTES.TXT');
+        await outside('games/notes.txt', 'from outside'); await outside('games/late.txt', 'x'); await outside('top.txt', null);
+        await look();
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'from outside');
+        await row('late.txt').waitFor(); await row('top.txt').waitFor({ state: 'detached' });
+        await page.waitForFunction(() => ![...document.querySelectorAll('.edtab')].some((t) => /TOP\.TXT/.test(t.textContent)));
+
+        await outside('games/notes.txt', 'theirs, 2');
+        await type('mine, 2');
+        await page.waitForSelector('#conflictbar:not([hidden])');
+        assert.match(await page.textContent('#conflict-text'), /D:\\GAMES\\NOTES\.TXT was changed here and in the folder/);
+        await look();
+        await inFolder('games/notes.txt', 'theirs, 2');
+        await page.click('#conflict-mine');
+        await inFolder('games/notes.txt', 'mine, 2');
+        await page.waitForSelector('#conflictbar', { state: 'hidden' });
+        await outside('games/notes.txt', 'theirs, 3!');
+        await type('mine, 3');
+        await page.waitForSelector('#conflictbar:not([hidden])');
+        await page.click('#conflict-folder');
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'theirs, 3!');
+        await inFolder('games/notes.txt', 'theirs, 3!');
+      });
+
+      it('a program\'s version shows up in the editor; removing the disk closes its files', async () => {
+        await prints(page, writes('prog').replace('TRACK.DAT', 'NOTES.TXT'), 'wrote prog');
+        await row('notes.txt').click();
+        await active('D:/GAMES/NOTES.TXT');
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'prog');
+        await inFolder('games/notes.txt', 'theirs, 3!');
+        await page.click('#trust-discard');
+        await page.waitForFunction(() => window.__pocketasm.editor.value === 'theirs, 3!');
+        await app(page, (p) => { p.project.mkdir('data'); p.project.setConfig({ drives: { D: 'data' } }); });
+        await active('E:/GAMES/NOTES.TXT'); // (pasm.json takes D:)
+        await type('on E');
+        await inFolder('games/notes.txt', 'on E');
+        await page.click('#btn-settings');
+        await page.click('#set-drives button:has-text("Remove")');
+        await page.waitForFunction(() => !/NOTES/.test(document.getElementById('edtabs').textContent));
+        await page.click('#settings-close');
+        await inFolder('games/notes.txt', 'on E');
+      });
+
+      it('asks before the project closes with a text that couldn\'t be saved', async () => {
+        await page.click('#ex-adddisk');
+        await row('games').click();
+        await row('notes.txt').click();
+        await page.waitForFunction(() => /NOTES\.TXT$/.test(window.__pocketasm.activePath));
+        await page.evaluate(() => { delete localStorage.__write; localStorage.__no = '1'; });
+        await type('only here');
+        await says(/isn’t saved/);
+        const question = page.waitForEvent('dialog');
+        await page.click('#menubar > button:has-text("File")');
+        const click = page.click('.menu-drop button:has-text("Close project")');
+        const d = await question;
+        assert.match(d.message(), /NOTES\.TXT: your changes couldn't be saved/);
+        await d.dismiss(); await click;
+        assert.equal(await app(page, (p) => p.editor.value), 'only here');
+        await page.evaluate(() => { delete localStorage.__no; });
+        await page.keyboard.press('Control+s');
+        await inFolder('games/notes.txt', 'only here');
+      });
     });
 
     describe('instead of a project that would be too big', () => {

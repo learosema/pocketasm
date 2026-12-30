@@ -49,7 +49,7 @@ function fileHandle(data) {
       // now(): the bytes at once, as FileReaderSync reads them; not once the file has changed
       return { size: d.length, lastModified: time, arrayBuffer: async () => d.slice().buffer, now: (from, to) => (h.time === time ? d.slice(from, to) : fail('NotReadableError')) };
     },
-    async createWritable() { let d; return { write: async (x) => { d = x; }, close: async () => { h.data = d; h.time = ++Dir.clock; h.writes++; } }; },
+    async createWritable() { let d; return { write: async (x) => { d = x.now ? x.now(0, x.size) : x; }, close: async () => { h.data = d; h.time = ++Dir.clock; h.writes++; } }; },
   };
   return h;
 }

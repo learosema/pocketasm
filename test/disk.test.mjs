@@ -477,3 +477,117 @@ describe('a disk: writing what programs changed to the folder', () => {
     assert.equal(count(), 1);
   });
 });
+
+describe('a disk: what the user changes goes straight to the folder', () => {
+  const enc = (s) => new TextEncoder().encode(s);
+  const on = (files) => { const dir = folder(files), d = dosOn(dir); d.fs.onChange = (l, p) => d.drive.touched.add(p); return { dir, d, drive: d.drive }; };
+  const names = async (drive, at = '') => (await drive.explore(at)).filter((e) => !e.hidden).map((e) => e.name);
+  const program = async (d, path, data) => {
+    const h = (await d.call(0x3c, { dx: path })).ax;
+    d.m.mem.set(enc(data), 0x21000);
+    await d.call(0x40, { bx: h, cx: data.length, dx: 0x1000 }); await d.call(0x3e, { bx: h });
+  };
+
+  it('saves a file under its real name; DOS reads the new text, also from a file that is open', async () => {
+    const { dir, d, drive } = on({ 'Src/Main.c': 'old' });
+    const h = (await d.call(0x3d, { dx: 'D:\\SRC\\MAIN.C' })).ax;
+    const e = await drive.edit('SRC\\MAIN.C', 1000);
+    assert.equal(text(e.data), 'old');
+    const r = await drive.save('SRC\\MAIN.C', enc('newer'), { base: e.base });
+    assert.notEqual(r.base, e.base);
+    assert.deepEqual([...dir.at('Src').items.keys()], ['Main.c']);
+    assert.equal(dir.text('Src/Main.c'), 'newer');
+    assert.equal((await d.call(0x3f, { bx: h, cx: 10, dx: 0x1000 })).ax, 5);
+    assert.equal(text(await d.read('D:\\SRC\\MAIN.C')), 'newer');
+    assert.equal(drive.changes().length, 0);
+    assert.deepEqual(await drive.save('SRC\\MAIN.C', enc('again'), { base: r.base }).then((x) => !!x.base), true, 'its own write is no conflict');
+    assert.deepEqual([(await drive.edit('SRC\\MAIN.C', 2)).data, await drive.edit('SRC\\NO.C', 9)], [null, null]);
+  });
+
+  it('doesn\'t overwrite a version it hasn\'t seen, not even after a look at the folder', async () => {
+    const { dir, drive } = on({ 'a.txt': 'old' });
+    const { base } = await drive.edit('A.TXT', 100);
+    dir.put('a.txt', 'theirs');
+    assert.deepEqual(await drive.save('A.TXT', enc('mine'), { base }), { conflict: true });
+    assert.deepEqual(await drive.refresh(), ['A.TXT']);
+    assert.deepEqual(await drive.save('A.TXT', enc('mine'), { base }), { conflict: true });
+    assert.equal(dir.text('a.txt'), 'theirs');
+    assert.equal(text((await drive.edit('A.TXT', 100)).data), 'theirs');
+    assert.ok((await drive.save('A.TXT', enc('mine'), { base, force: true })).base);
+    assert.equal(dir.text('a.txt'), 'mine');
+  });
+
+  it('saving replaces what a program wrote to the copy', async () => {
+    const { dir, d, drive } = on({ 'a.txt': 'old' });
+    await program(d, 'D:\\A.TXT', 'program'); await program(d, 'D:\\B.TXT', 'b');
+    const e = await drive.edit('A.TXT', 100);
+    assert.equal(text(e.data), 'program');
+    await drive.save('A.TXT', enc('mine'), { base: e.base });
+    assert.deepEqual([dir.text('a.txt'), dir.text('B.TXT'), drive.changes().map((c) => c.path)], ['mine', null, ['B.TXT']]);
+  });
+
+  it('makes files and folders, not over what is there', async () => {
+    const { dir, d, drive } = on({ 'a.txt': 'a' });
+    assert.equal(await drive.make('', 'Lib', { folder: true }), 'LIB');
+    assert.equal(await drive.make('LIB', 'new.asm', { data: enc('x') }), 'LIB\\NEW.ASM');
+    assert.equal(dir.text('Lib/new.asm'), 'x');
+    assert.deepEqual(await names(drive, 'LIB'), ['new.asm']);
+    await assert.rejects(drive.make('', 'A.TXT'), /exists already/);
+    await assert.rejects(drive.make('', 'lib', { folder: true }), /exists already/);
+    await drive.explore('');
+    dir.put('late.txt', 'theirs'); dir.put('late/x', '');
+    await assert.rejects(drive.make('', 'late.txt'), /exists already/);
+    await assert.rejects(drive.make('', 'late', { folder: true }), /folder of that name/);
+    assert.equal(dir.text('late.txt'), 'theirs');
+    assert.equal(drive.changes().length, 0);
+    assert.equal(text(await d.read('D:\\LIB\\NEW.ASM')), 'x');
+  });
+
+  it('renames a file; the old one only goes when the new one is there', async () => {
+    const { dir, drive, d } = on({ 'dir/a.txt': 'text', 'dir/b.txt': 'b' });
+    const h = (await d.call(0x3d, { dx: 'D:\\DIR\\A.TXT' })).ax;
+    assert.equal(await drive.rename('DIR\\A.TXT', 'New.txt'), 'DIR\\NEW.TXT');
+    assert.deepEqual([...dir.at('dir').items.keys()].sort(), ['New.txt', 'b.txt']);
+    assert.equal(dir.text('dir/New.txt'), 'text');
+    assert.deepEqual(await names(drive, 'DIR'), ['b.txt', 'New.txt']);
+    assert.equal((await d.call(0x3f, { bx: h, cx: 10, dx: 0x1000 })).error, 6, 'as in a project: for a program that has it open, it\'s gone');
+    await assert.rejects(drive.rename('DIR\\B.TXT', 'new.TXT'), /exists already/);
+    await assert.rejects(drive.rename('DIR\\B.TXT', 'B.txt'), /upper and lower case/);
+    await assert.rejects(drive.rename('DIR', 'other'), /Only files/);
+    const get = dir.at('dir').getFileHandle.bind(dir.at('dir'));
+    dir.at('dir').getFileHandle = async (n, o) => { const x = await get(n, o); if (o?.create) x.createWritable = async () => { throw new Error('disk full'); }; return x; };
+    await assert.rejects(drive.rename('DIR\\B.TXT', 'c.txt'), /disk full/);
+    assert.equal(dir.text('dir/b.txt'), 'b');
+    assert.equal(dir.at('dir/c.txt'), undefined, 'no empty file stays');
+  });
+
+  it('deletes files and whole folders, and counts what is in them first', async () => {
+    const { dir, drive, d } = on({ 'g/a.txt': 'a', 'g/A long name.txt': 'l', 'g/sub/b.txt': 'b', 'x.txt': 'x' });
+    await program(d, 'D:\\G\\NEW.TXT', 'n');
+    assert.equal(await drive.count('G'), 4);
+    assert.equal(await drive.count('G', 2), 3, 'more than 2');
+    await drive.remove('X.TXT'); await drive.remove('G');
+    assert.deepEqual([[...dir.items], await names(drive), drive.changes()], [[], [], []]);
+    assert.equal((await d.call(0x3d, { dx: 'D:\\G\\A.TXT' })).error, 3);
+  });
+
+  it('finds what something else changed, only where somebody looked; what programs changed stays', async () => {
+    const { dir, drive, d } = on({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c', 'gone/x.txt': 'x', 'kept/y.txt': 'y', 'closed/z.txt': 'z' });
+    for (const p of ['', 'GONE', 'KEPT']) await drive.explore(p);
+    await program(d, 'D:\\C.TXT', 'mine'); await program(d, 'D:\\KEPT\\MINE.TXT', 'mine');
+    assert.deepEqual(await drive.refresh(), []);
+    const looks = dir.at('closed').looks;
+    dir.put('a.txt', 'newer'); dir.del('b.txt'); dir.put('c.txt', 'theirs'); dir.del('gone'); dir.del('kept'); dir.put('new/n.txt', 'n'); dir.put('A long name.txt', '');
+    assert.deepEqual((await drive.refresh()).sort(), ['A.TXT', 'B.TXT', 'GONE', 'NEW']);
+    assert.equal(dir.at('closed').looks, looks);
+    assert.deepEqual(await names(drive), ['closed', 'kept', 'new', 'a.txt', 'c.txt']);
+    assert.equal(text(await d.read('D:\\A.TXT')), 'newer');
+    assert.equal(text(await d.read('D:\\NEW\\N.TXT')), 'n');
+    assert.equal(text(await d.read('D:\\C.TXT')), 'mine');
+    assert.ok(drive.hidden.has(''));
+    drive.seen.get('C.TXT').handle = dir.at('c.txt'); // (put() makes a new file, see above)
+    assert.ok((await drive.apply()).conflicts.includes('C.TXT'));
+    dir.del('A long name.txt'); await drive.refresh();
+    assert.ok(!drive.hidden.has(''));
+  });
+});
