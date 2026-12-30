@@ -657,7 +657,7 @@ export class Project {
   /**
    * The drives the emulated PC sees: C: = the project, plus pasm.json "drives" ({ "D": "assets" }, folders of the project).
    * Only files and folders whose path consists of valid 8.3 names are visible. Returns
-   * { letters: { C: { root, files: [{ path, data, mtime }], dirs: [path] } }, problems: [text] }.
+   * { letters: { C: { root, files: [{ path, data, mtime }], dirs: [path], hidden: [path] } }, problems: [text] }.
    */
   dosDrives() {
     const { roots, problems } = this.driveRoots();
@@ -717,7 +717,33 @@ export class Project {
       const f = this.files.get(p);
       files.push({ path: dos, data: f.data, mtime: f.mtime });
     }
-    return { root, files, dirs };
+    return { root, files, dirs, hidden: this.hiddenIn(root) };
+  }
+
+  /** The folders of a drive view (rooted at `root`; DOS paths) that have something DOS can't see: long names, or names that differ only in case. */
+  hiddenIn(root) {
+    const pre = root ? root + '/' : '', out = new Set(), seen = new Set();
+    for (const p of [...this.dirs, ...this.files.keys()]) {
+      if (!p || !p.startsWith(pre)) continue;
+      const parts = p.slice(pre.length).split('/'), name = parts.pop();
+      if (!parts.every(isDosName)) continue;
+      const dir = parts.join('\\').toUpperCase(), path = `${dir}\\${name.toUpperCase()}`;
+      if (!isDosName(name) || seen.has(path)) out.add(dir);
+      seen.add(path);
+    }
+    return [...out];
+  }
+
+  /**
+   * A program deleted a file or folder. A folder with files that DOS can't see stays, with those files (DOS doesn't
+   * delete such a folder, but the files can be newer than what it knew). Returns false if it stayed.
+   */
+  removeForDos(path) {
+    const inside = [...this.files.keys(), ...this.dirs].filter((p) => p.startsWith(path + '/'));
+    const visible = (p) => p.slice(path.length + 1).split('/').every(isDosName);
+    if (inside.every(visible)) { this.remove(path, 'program'); return true; }
+    for (const p of inside) if (this.files.has(p) && visible(p)) this.remove(p, 'program');
+    return false;
   }
 
   /** The project path of a DOS path on a drive view (rooted at `root`): an existing file whose name matches, or a new name. */

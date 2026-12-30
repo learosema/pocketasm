@@ -142,6 +142,11 @@ describe('a disk: DOS calls on a folder that is read bit by bit', () => {
     assert.deepEqual([...dir.at('save').items.keys()], ['score.dat', 'old.dat', 'deep']);
   });
 
+  it('doesn\'t remove a folder that only has files with long names', async () => {
+    const d = dosOn(folder({ 'a/A long name.txt': 'x' }));
+    assert.equal((await d.call(0x3a, { dx: 'D:\\A' })).error, 5);
+  });
+
   it('renames folders that nobody has looked into yet', async () => {
     const d = dosOn(folder({ 'a/b/c.txt': 'c', 'a/d.txt': 'd' }));
     assert.ok(!(await d.call(0x56, { dx: 'D:\\A', di: 'D:\\Z' })).error);

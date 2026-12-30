@@ -39,7 +39,15 @@ export class DiskError extends Error { constructor(code, message) { super(messag
 
 /** A drive: files and directories by path (components joined with '\', no leading '\'; '' is the root). */
 export class Drive {
-  constructor() { this.files = new Map(); this.dirs = new Set(['']); }
+  constructor() {
+    this.files = new Map(); this.dirs = new Set(['']);
+    /** Folders that also have something DOS can't see (long names): not empty, whatever DOS thinks. */
+    this.hidden = new Set();
+  }
+  /** Nothing in this folder, also nothing hidden? */
+  empty(dir) { return !this.children(dir).length && !this.hidden.has(dir); }
+  /** A folder is gone, with everything in it. */
+  forgetHidden(dir) { for (const k of [...this.hidden]) if (k === dir || k.startsWith(dir + '\\')) this.hidden.delete(k); }
   parent(path) { const i = path.lastIndexOf('\\'); return i < 0 ? '' : path.slice(0, i); }
   base(path) { return path.slice(path.lastIndexOf('\\') + 1); }
   exists(path) { return this.files.has(path) || this.dirs.has(path); }
@@ -62,6 +70,7 @@ export class Drive {
     const moved = (k) => to + k.slice(from.length), inside = (k) => k.startsWith(from + '\\');
     for (const k of [...this.files.keys()]) if (inside(k)) { this.files.set(moved(k), this.files.get(k)); this.files.delete(k); }
     for (const k of [...this.dirs]) if (inside(k)) { this.dirs.delete(k); this.dirs.add(moved(k)); }
+    for (const k of [...this.hidden]) if (k === from || inside(k)) { this.hidden.delete(k); this.hidden.add(moved(k)); }
   }
   // What a drive that's read bit by bit does differently (diskdrive.js); each can throw NotReady there.
   /** Makes sure `files` and `dirs` know whether `path` exists. */
@@ -296,7 +305,7 @@ export class DosFs {
         }
         if (!path || !drive.dirs.has(path)) return fail(ERR.PATH);
         if (this.cwd[letter] === path || this.cwd[letter].startsWith(path + '\\')) return fail(ERR.CURDIR);
-        if (drive.children(path).length) return fail(ERR.DENIED);
+        if (!drive.empty(path)) return fail(ERR.DENIED);
         drive.dirs.delete(path); this.changed(letter, path); return ok();
       }
       case 0x3c: case 0x5b: return this.create(str(DS, dx), cx, ah === 0x5b, ok, fail);
@@ -611,6 +620,7 @@ export class DosFs {
     if (!d || !path) return false;
     if (d.files.delete(path)) { this.changed(letter, path); return true; }
     if (!d.dirs.has(path)) return false;
+    d.forgetHidden(path);
     for (const k of [...d.files.keys()]) if (k.startsWith(path + '\\')) { d.files.delete(k); this.changed(letter, k); }
     for (const k of [...d.dirs]) if (k === path || k.startsWith(path + '\\')) { d.dirs.delete(k); this.changed(letter, k); }
     return true;

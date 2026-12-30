@@ -483,7 +483,7 @@ export class Batch {
   do_rd(a) {
     const [name] = this.names(a), dir = name ? this.folder(name) : null, dos = this.m.dos;
     if (!name) this.print('Required parameter missing\r\n');
-    else if (!dir || !dir.path || dir.drive.children(dir.path).length) this.print('Invalid path, not directory,\r\nor directory not empty\r\n');
+    else if (!dir || !dir.path || !dir.drive.empty(dir.path)) this.print('Invalid path, not directory,\r\nor directory not empty\r\n');
     else if ((dos.cwd[dir.letter] + '\\').startsWith(dir.at)) this.print('Attempt to remove current directory - ' + name.toUpperCase() + '\r\n');
     else dos.remove(dir.letter, dir.path);
   }
