@@ -1595,6 +1595,7 @@ idtr:   dw idt_end - idt - 1
     await page.click('#btn-pause');
     await says(/^Waiting for a key…(?!.*collected)/);
     await page.click('#btn-pause');
+    await says(/^Paused$/); // (pausing shows the paused program's tab: only then open another)
     // the part says where it comes from
     await app(page, (p) => p.openFile('DEMO_P/PART01.EXE'));
     await page.waitForFunction(() => /PART01\.EXE was started by DEMO\.EXE\. It may not run on its own\.Create PART01\.ASM from it/.test(document.getElementById('pairbar').textContent));
