@@ -268,10 +268,17 @@ m.onProgram = setBreakpoints;
 function checkPrograms() { if (m.batch && JSON.stringify(m.batch.info.programs) !== bpPrograms) setBreakpoints(); }
 
 let stopCollecting = null;
+function diskById(id) {
+  const d = [...disks.values()].find((x) => x.id === id);
+  if (!d) throw new Error('The disk isn\'t there any more');
+  return d;
+}
 const COMMANDS = {
-  load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false }) {
+  async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, collect = false }) {
     running = false;
     COMMANDS.collectStop();
+    const at = /^([D-Z]):\\(.*)$/i.exec(cwd), disk = at && m.dos.drives[at[1].toUpperCase()];
+    if (disk?.lazy) await disk.ready(at[2] ? `${at[2].toUpperCase()}\\X` : 'X'); // (it starts in a folder of a disk)
     m.load(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
@@ -342,6 +349,9 @@ const COMMANDS = {
     const d = [...disks.values()].find((x) => x.id === disk);
     try { return await d?.apply({ force }); } finally { disksChanged = true; sendFsChanges(); }
   },
+  /** A folder of a disk for the explorer (DiskDrive.explore), and the start of a file (DiskDrive.peek). */
+  listDisk({ disk, path }) { return diskById(disk).explore(path); },
+  readDisk({ disk, path, max }) { return diskById(disk).peek(path, max); },
   async discardDisk({ disk }) {
     await [...disks.values()].find((x) => x.id === disk)?.discard();
     disksChanged = true; fsVersion++;
@@ -397,12 +407,13 @@ let memWin = null;
 
 const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
 
+const ASIDE = new Set(['applyDisk', 'listDisk', 'readDisk']);
 // Commands run in order (a command may be async: it's awaited before the next one runs).
 let queue = Promise.resolve();
 onmessage = (e) => {
   const msg = e.data;
-  if (msg.cmd === 'applyDisk') { // (can take a while: the program and its keys go on)
-    COMMANDS.applyDisk(msg).then((result) => postMessage({ type: 'reply', id: msg.id, result, error: null }), (err) => postMessage({ type: 'reply', id: msg.id, error: err.message }));
+  if (ASIDE.has(msg.cmd)) { // (can take a while: the program and its keys go on)
+    (async () => COMMANDS[msg.cmd](msg))().then((result) => postMessage({ type: 'reply', id: msg.id, result, error: null }), (err) => postMessage({ type: 'reply', id: msg.id, error: err.message }));
     return;
   }
   queue = queue.then(async () => {

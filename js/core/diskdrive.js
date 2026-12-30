@@ -82,16 +82,16 @@ export class DiskDrive extends Drive {
     this.wait(`dir:${dir}`, dir, async () => { for (let n; (n = this.unlisted(dir));) await this.list(n); });
   }
   async list(node) {
-    const found = [];
-    let hidden = false;
-    try { for await (const [name, handle] of node.handle.entries()) { if (isDosName(name)) found.push([name, handle]); else hidden = true; } } catch (e) {
+    const found = [], others = [];
+    try { for await (const [name, handle] of node.handle.entries()) { if (isDosName(name)) found.push([name, handle]); else others.push({ name, dir: handle.kind === 'directory' }); } } catch (e) {
       if (!node.path || !gone(e)) throw e;
       this.dirs.delete(node.path); // deleted meanwhile
       return;
     }
     if (this.nodes.get(node.path) !== node || node.listed) return;
     node.listed = true;
-    if (hidden) this.hidden.add(node.path);
+    node.others = others; // what DOS can't see (for the explorer)
+    if (others.length) this.hidden.add(node.path);
     const at = node.path ? node.path + '\\' : '';
     // (names that differ only in case: the first one, as in a project)
     for (const [name, handle] of found.sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
@@ -201,15 +201,33 @@ export class DiskDrive extends Drive {
     }
     return out;
   }
-  /** Makes sure a path is known: its folders, and a file's size and time. */
-  async ready(path) {
+  /** Runs `f` (synchronous, as a DOS call) as soon as everything it needs from the folder is there. */
+  async when(f) {
     for (;;) {
-      try { this.look(path); this.get(path); return; } catch (e) {
+      try { return f(); } catch (e) {
         if (!(e instanceof NotReady)) throw e;
         await this.settled();
       }
     }
   }
+  /** Makes sure a path is known: its folders, and a file's size and time. */
+  ready(path) { return this.when(() => { this.look(path); this.get(path); }); }
+  /**
+   * A folder for the explorer, with what programs changed: [{ name (the real one), path (DOS), dir, size, changed }], and
+   * what DOS can't see: { name, dir, hidden: true }.
+   */
+  explore(dir) {
+    return this.when(() => {
+      const kids = this.children(dir);
+      this.stat(kids.filter((k) => !k.dir).map((k) => k.path));
+      const changed = this.changes().map((c) => c.path);
+      return [...this.children(dir).map((k) => ({ name: this.seen.get(k.path)?.name ?? k.name, path: k.path, dir: k.dir, size: k.dir ? 0 : k.file.size,
+        changed: changed.some((p) => p === k.path || (k.dir && p.startsWith(k.path + '\\'))) })),
+      ...(this.nodes.get(dir)?.others ?? []).map((o) => ({ ...o, hidden: true }))];
+    });
+  }
+  /** The first `max` bytes of a file, and its size; null if it isn't there. */
+  peek(path, max) { return this.when(() => { const f = this.get(path); return f ? { data: this.read(f, 0, max).slice(), size: f.size } : null; }); }
   /** Forgets what programs changed: the folder is read again. */
   discard() {
     return (this.busy = this.busy.then(() => {

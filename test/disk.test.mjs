@@ -157,6 +157,20 @@ describe('a disk: DOS calls on a folder that is read bit by bit', () => {
     assert.equal((await d.read('D:\\A\\D.TXT')).error, 2);
   });
 
+  it('shows a folder to the explorer, with real names, changes and what DOS can\'t see', async () => {
+    const d = dosOn(folder({ 'Games/Racer/Track.dat': '12345', 'Games/A long name.txt': 'x', 'Games/.git/HEAD': 'x', 'readme.txt': 'read me' }));
+    d.fs.onChange = (letter, path) => d.drive.touched.add(path);
+    assert.deepEqual(await d.drive.explore(''), [{ name: 'Games', path: 'GAMES', dir: true, size: 0, changed: false }, { name: 'readme.txt', path: 'README.TXT', dir: false, size: 7, changed: false }]);
+    await d.call(0x3c, { dx: 'D:\\GAMES\\RACER\\NEW.DAT' });
+    assert.deepEqual((await d.drive.explore('')).map((e) => e.changed), [true, false]);
+    const games = await d.drive.explore('GAMES');
+    assert.deepEqual(games.filter((e) => e.hidden).map((e) => e.name).sort(), ['.git', 'A long name.txt']);
+    assert.deepEqual((await d.drive.explore('GAMES\\RACER')).map((e) => [e.name, e.size, e.changed]), [['NEW.DAT', 0, true], ['Track.dat', 5, false]]);
+    const f = await d.drive.peek('GAMES\\RACER\\TRACK.DAT', 3);
+    assert.deepEqual([text(f.data), f.size], ['123', 5]);
+    assert.equal(await d.drive.peek('GAMES\\NOTHING', 3), null);
+  });
+
   it('gives an error when the folder is not there or not allowed, and works again afterwards', async () => {
     const dir = folder({ 'a.txt': 'a' });
     dir.broken = true;
