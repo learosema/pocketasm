@@ -2809,12 +2809,33 @@ text db '${text}$'`;
       await page.waitForSelector('#trustbar:not([hidden])');
       await onHost(page, 'five');
       // closing the project would lose it: it asks
-      const asked = new Promise((resolve) => page.once('dialog', async (d) => { await d.dismiss(); resolve(d.message()); }));
+      const question = page.waitForEvent('dialog');
       await page.click('#menubar > button:has-text("File")');
-      await page.click('.menu-drop button:has-text("Close project")');
-      assert.match(await asked, /1 on D: dos/);
+      const click = page.click('.menu-drop button:has-text("Close project")');
+      const asked = await question;
+      await asked.dismiss(); await click;
+      assert.match(asked.message(), /1 on D: dos/);
       assert.ok(await app(page, (p) => !!p.project));
       assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
+
+    it('writes nothing any more once a disk isn\'t trusted, not even a change from just before', async () => {
+      const page = await openApp(browser, server.url, { init });
+      await addDisk(page);
+      await page.check('#set-drives .check input');
+      await page.waitForFunction(() => window.__pocketasm.project.meta.disks[0].trusted);
+      const applied = await page.evaluate(async () => {
+        const { machine, project } = window.__pocketasm, [disk] = project.meta.disks;
+        let n = 0;
+        machine.applyDisk = async () => { n++; return { written: 1, conflicts: [], errors: [], denied: false }; };
+        machine.onDiskChanges({ [disk.id]: 1 }); // a program changed something: it's written in a moment
+        document.querySelector('#set-drives .check input').click(); // off
+        await new Promise((r) => setTimeout(r, 800));
+        return n;
+      });
+      assert.equal(applied, 0);
+      assert.ok(await page.isVisible('#trustbar'), 'the bar asks instead');
       await page.context().close();
     });
 

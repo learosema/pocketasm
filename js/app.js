@@ -853,7 +853,11 @@ machine.onDiskChanges = (changed) => {
   for (const d of project?.meta.disks ?? []) {
     if (!changed[d.id]) { diskStuck.delete(d.id); continue; }
     if (!d.trusted || diskStuck.has(d.id) || diskTimers.has(d.id)) continue;
-    diskTimers.set(d.id, setTimeout(() => { diskTimers.delete(d.id); applyDisk(d, { ask: false }); }, 300));
+    diskTimers.set(d.id, setTimeout(() => {
+      diskTimers.delete(d.id);
+      const now = project?.meta.disks?.find((x) => x.id === d.id);
+      if (now?.trusted) applyDisk(now, { ask: false }); else updateTrustBar(); // (not trusted any more: the bar asks)
+    }, 300));
   }
   updateTrustBar();
 };
@@ -888,9 +892,10 @@ async function applyDisk(disk, { ask = true } = {}) {
 async function trustDisk(disk, on) {
   if (on && !(await askFor(disk, 'readwrite'))) { status(`The browser may not write to ${diskName(disk)}`, 'err'); return; }
   await changeDisks(project.meta.disks.map((d) => (d.id === disk.id ? { ...d, trusted: on } : d)));
-  if (!on) { updateTrustBar(); return; }
-  status(`Programs can now write to ${diskName(project.meta.disks.find((d) => d.id === disk.id))}`, 'ok');
-  if (diskChanges[disk.id]) await applyDisk(project.meta.disks.find((d) => d.id === disk.id));
+  const now = project?.meta.disks?.find((d) => d.id === disk.id);
+  if (!on || !now?.trusted) { updateTrustBar(); return; } // (or it was turned off again meanwhile)
+  status(`Programs can now write to ${diskName(now)}`, 'ok');
+  if (diskChanges[now.id]) await applyDisk(now);
 }
 /** Changes on disks that nobody applied: " 2 files on D: dos", or ''. */
 const unwritten = (disks) => disks.filter((d) => diskChanges[d.id]).map((d) => `${diskChanges[d.id]} on ${diskName(d)}`).join(', ');
