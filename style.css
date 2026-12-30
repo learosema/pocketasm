@@ -200,11 +200,24 @@ code { font-family: var(--mono); }
 
 /* lists */
 ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
-#sniplist li { background: var(--bg2); border-radius: var(--radius); padding: 8px 10px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
-#sniplist li:active { background: var(--bg3); }
-#sniplist .nm { flex: 1; min-width: 0; } #sniplist small { color: var(--dim); display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#sniplist .del { padding: 2px 9px; min-height: 28px; }
-#sniplist .user { color: var(--ok); font-size: 11px; }
+#sniplist li > button { display: block; width: 100%; text-align: left; background: var(--bg2); color: var(--fg); border: 1px solid transparent; border-radius: var(--radius); padding: 8px 10px; font-size: 14px; }
+#sniplist li > button:hover { background: var(--hl); } #sniplist li > button.open { border-color: var(--accent); }
+#sniplist li.none { padding: 8px 10px; color: var(--dim); }
+#sniplist small { color: var(--dim); display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a snippet's page: an editor tab on the desktop, instead of the list on phones */
+.snippage { display: none; }
+#panel-snippets.reading > :not(.snippage) { display: none; }
+#panel-snippets.reading > .snippage { display: block; }
+.snippage { line-height: 1.5; } .snippage h2 { font-size: 18px; margin: 0; } .snippage p { margin: 10px 0; max-width: 72ch; }
+.snip-top { display: flex; align-items: center; gap: 8px; }
+.snippage .tags { display: flex; flex-wrap: wrap; gap: 6px; } .snippage .tags button { font-size: 12px; min-height: 26px; padding: 1px 9px; }
+.snippage dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 10px 0; max-width: 72ch; } .snippage dt { color: var(--dim); } .snippage dd { margin: 0; }
+.snip-code { border: 1px solid var(--bg3); border-radius: var(--radius); overflow: hidden; background: var(--bg); }
+.snip-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 4px 10px; background: var(--bg3); font-size: 12px; color: var(--dim); }
+.snip-code i { font-style: normal; }
+.snip-code pre { margin: 0; padding: 10px; overflow-x: auto; color: var(--ed-fg); font: var(--ed-font)/var(--lh) var(--mono); }
+.snippage button.link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; min-height: 0; font: inherit; }
+.snip-desc { display: block; font-size: 13px; color: var(--dim); margin: 10px 0; } .snip-desc textarea { display: block; width: 100%; max-width: 72ch; margin-top: 4px; font: inherit; font-size: 14px; color: var(--fg); background: var(--bg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 6px 8px; }
 #exportout { flex: 1; min-height: 200px; background: var(--bg2); color: var(--fg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 8px; font: 12px/1.4 var(--mono); resize: none; white-space: pre; }
 
 /* wide screens: code on the left, everything else on the right */
@@ -244,6 +257,10 @@ ul#sniplist { list-style: none; padding: 0; margin: 0; display: flex; flex-direc
   #codemain[data-pane=export] > :not(#panel-export):not(.bar) { display: none !important; }
   #codemain[data-pane=export] > #panel-export { display: flex !important; position: static; flex: 1; padding: 8px; background: var(--bg2);
     border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+  #codemain[data-pane=snippet] > :not(.snippage):not(.bar) { display: none !important; }
+  #codemain[data-pane=snippet] > .snippage { display: block; flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; background: var(--bg2);
+    border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+  .snip-top > [data-snip=back] { display: none; }
   .statusbar { display: flex; align-items: center; gap: 14px; min-height: 24px; padding: 0 10px; background: var(--primary); color: var(--on-primary); font: 12px var(--mono); }
   .statusbar button { border: 0; background: none; color: inherit; min-height: 22px; padding: 0 4px; font: inherit; }
   .statusbar button:hover { text-decoration: underline; }

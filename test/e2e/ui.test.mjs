@@ -342,19 +342,19 @@ describe('UI (browser)', { skip: skipReason }, () => {
     });
 
     describe('snippets and templates', () => {
-      it('shows and inserts the snippets in FASM syntax in FASM mode (macro parameters named, comments kept)', async () => {
+      it('shows the snippets in FASM syntax in FASM mode (macro parameters named, comments kept)', async () => {
         page.once('dialog', (d) => d.dismiss()); // don't convert the current program
         await settings(page, () => page.check('#set-syntax input[value=fasm]'));
         await openView(page, 'snippets');
         await page.fill('#snipsearch', 'setdac');
-        await page.waitForFunction(() => /macro setdac index, r, g, b/.test(document.querySelector('#sniplist').textContent));
-        await setSource(page, '');
         await page.click('#sniplist li:has-text("setdac")');
-        const code = await app(page, (p) => p.editor.value);
+        const code = await page.textContent('#snippage code');
         assert.match(code, /macro setdac index, r, g, b \{\s*; index, r, g, b/);
         assert.doesNotMatch(code, /%macro|%1/);
+        assert.equal(await page.textContent('.snip-bar span'), 'FASM');
         await settings(page, () => page.check('#set-syntax input[value=nasm]')); // (no question when switching to NASM)
-        await page.evaluate(() => { const i = document.querySelector('#snipsearch'); i.value = ''; i.dispatchEvent(new Event('input')); });
+        assert.match(await page.textContent('#snippage code'), /%macro setdac 4/); // (the open page follows)
+        await page.fill('#snipsearch', '');
       });
 
       it('a source with an error is not converted to FASM: the syntax stays, and a message says where', async () => {
@@ -371,24 +371,45 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.equal(await app(page, (p) => p.editor.value), src);
       });
 
-      const insertSkeleton = async () => {
+      it('a click opens a page: the text, the code, Copy, related ones; the source stays as it is', async () => {
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        const src = 'org 100h\n        nop\n';
+        await setSource(page, src);
         await openView(page, 'snippets');
-        await page.locator('#sniplist li', { hasText: 'COM program skeleton' }).click();
-        return app(page, (p) => p.editor.value);
-      };
-
-      it('inserts the COM skeleton without a second org into existing code', async () => {
-        await setSource(page, 'org 100h\n        nop\n');
-        const text = await insertSkeleton();
-        assert.equal((text.match(/^\s*org\b/gm) || []).length, 1, text);
+        await page.click('#sniplist li:has-text("COM program skeleton")');
+        assert.ok(await page.locator('#snippage').isVisible() && await page.locator('#editor').isHidden());
+        assert.match(await page.textContent('#snippage'), /The start of a \.COM program\..*Changes.*nothing.*See also/s);
+        await page.click('#snippage [data-snip=copy]');
+        await page.waitForFunction(() => /^Copied “COM program skeleton”$/.test(document.getElementById('status').textContent));
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        assert.match(copied, /^org 100h\nbits 16\n[^]*\bret\b/);
+        assert.equal(copied.trimEnd(), await page.textContent('#snippage code'));
+        await page.click('#snippage [data-snip=see]:has-text("Exit to DOS")');
+        assert.match(await page.textContent('#snippage h2'), /Exit to DOS/);
+        assert.equal(await page.locator('.edtab:has-text("COM program skeleton")').count(), 0); // (one tab for the snippets)
+        await page.click('#snippage [data-tag=dos]');
+        assert.equal(await page.inputValue('#snipsearch'), 'dos');
+        await page.fill('#snipsearch', '');
+        await page.click('.edtab button[aria-label^="Close Exit to DOS"]');
+        assert.ok(await page.locator('#editor').isVisible() && await page.locator('#snippage').isHidden());
+        assert.equal(await app(page, (p) => p.editor.value), src);
       });
 
-      it('inserts the full COM skeleton, ending with ret, into an empty editor', async () => {
-        await setSource(page, '');
-        const text = await insertSkeleton();
-        assert.match(text, /org 100h/);
-        assert.match(text, /\bret\b/);
-        assert.doesNotMatch(text, /4C00h/i);
+      it('your own snippets have a description to edit, and are deleted on their page', async () => {
+        const src = 'org 100h\n        inc ax\n        ret\n';
+        await setSource(page, src);
+        page.once('dialog', (d) => d.accept('My <own> one'));
+        await openView(page, 'snippets');
+        await page.click('#btn-snip-save');
+        assert.equal(await page.textContent('#snippage h2'), 'My <own> one');
+        assert.equal(await page.textContent('#snippage code'), src.trimEnd());
+        await page.fill('#snippage textarea', 'Adds one. Twice is two.');
+        assert.match(await page.textContent('#sniplist li:first-child'), /My <own> oneyours · Adds one\.$/);
+        assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('pocketasm.snippets'))[0].description), 'Adds one. Twice is two.');
+        page.once('dialog', (d) => d.accept());
+        await page.click('#snippage [data-snip=delete]');
+        assert.equal(await page.locator('#sniplist li:has-text("My <own> one")').count(), 0);
+        assert.ok(await page.locator('#editor').isVisible());
       });
     });
 
@@ -1656,6 +1677,29 @@ idtr:   dw idt_end - idt - 1
     await put('odd.exe', demoExe(demo(part('PKLITE')), 70000));
     await page.click('#pairbar [data-pair=collect]');
     await says(/^odd_p: the main program and 1 program that odd\.exe started\. Still packed, unpacking failed: part01\.exe$/);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('snippets on a phone: the page takes the place of the list, the back arrow returns to it', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    const src = await app(page, (p) => p.editor.value);
+    await page.click('#tabs [data-tab=snippets]');
+    await page.click('#sniplist li:has-text("Wait for vertical retrace")');
+    assert.ok(await page.locator('#snippage').isVisible() && await page.locator('#sniplist').isHidden());
+    assert.match(await page.textContent('#snippage code'), /3DAh/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.click('#snippage [data-snip=back]');
+    assert.ok(await page.locator('#sniplist').isVisible() && await page.locator('#snippage').isHidden());
+    // turned to a wide layout while a page is open, and back
+    await page.click('#sniplist li:has-text("Wait for vertical retrace")');
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.waitForSelector('.edtab.active button:has-text("Wait for vertical retrace")');
+    assert.ok(await page.locator('#codemain > #snippage').isVisible());
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('#tabs [data-tab=snippets]');
+    assert.ok(await page.locator('#panel-snippets > #snippage').isVisible() && await page.locator('#sniplist').isHidden());
+    assert.equal(await app(page, (p) => p.editor.value), src);
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });

@@ -172,20 +172,6 @@ export class Editor {
     this.replace(start, end, text);
   }
 
-  /** Insert a multi-line snippet below the cursor line, or in place of the cursor line if that is empty. */
-  insertSnippet(code) {
-    const v = this.value, s = this.selection.start;
-    const ls = v.lastIndexOf('\n', s - 1) + 1;
-    const f = this.doc.foldAt(this.doc.lineAt(s)); // (below a folded part, not into it)
-    let le = v.indexOf('\n', f ? this.doc.starts[f.end] : s); if (le < 0) le = v.length;
-    const empty = /^\s*$/.test(v.slice(ls, le));
-    const text = code.replace(/\n+$/, '') + '\n';
-    let from, to, ins = text;
-    if (empty) { from = ls; to = Math.min(v.length, le + 1); }
-    else { from = to = Math.min(v.length, le + 1); if (le === v.length) ins = '\n' + text; }
-    this.replace(from, to, ins);
-  }
-
   setErrors(list) {
     this.errors = new Map(list.map((e) => [e.line, e.msg]));
     this.render();
