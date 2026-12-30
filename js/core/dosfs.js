@@ -175,6 +175,12 @@ export class DosFs {
   /** Resolves when nothing is being read for a drive. */
   async settled() { for (const d of Object.values(this.drives)) await d.settled?.(); }
 
+  /** Something waits for a disk (`e`: the NotReady it threw). */
+  waitFor(e) {
+    const letter = Object.keys(this.drives).find((l) => this.drives[l] === e.drive);
+    this.waiting = { path: `${letter}:\\${e.path}`, drive: e.drive, since: this.waiting?.since ?? performance.now() };
+  }
+
   changed(letter, path) { this.onChange?.(letter, path); }
 
   /* ------------------------------------------------------------ paths */
@@ -247,11 +253,7 @@ export class DosFs {
       this.waiting = null;
       return r;
     } catch (e) {
-      if (e instanceof NotReady) {
-        const letter = Object.keys(this.drives).find((l) => this.drives[l] === e.drive), path = `${letter}:\\${e.path}`;
-        this.waiting = { path, drive: e.drive, since: this.waiting?.since ?? performance.now() };
-        return WAIT;
-      }
+      if (e instanceof NotReady) { this.waitFor(e); return WAIT; }
       if (!(e instanceof DiskError)) throw e;
       this.waiting = null;
       m.cpu.r[0] = (m.cpu.r[0] & 0xffff0000) | e.code; m.setCarry(true);

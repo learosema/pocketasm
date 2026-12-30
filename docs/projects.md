@@ -161,8 +161,8 @@ this device…** (Chrome and Edge). It becomes
 drive `D:`, or the next free letter; the project stays `C:`.
 
 - The explorer shows it below the project, and **+ Add a disk…** adds another one. Folders are read when you open them. Click
-  a program (`.COM`, `.EXE`, `.IMG`) to see its disassembly, **Run** starts it, in its own folder. It doesn't become the
-  main file: **Restart** starts it again, **Run** at the top starts your main file. Other files show a preview;
+  a program (`.COM`, `.EXE`, `.IMG`) to see its disassembly, **Run** starts it (or a `.BAT`), in its own folder. It doesn't
+  become the main file: **Restart** starts it again, **Run** at the top starts your main file. Other files show a preview;
   **Download** saves a copy. **⋯** next to the drive opens its settings.
 - It can be any size: a folder is read when a program looks into it, a file when a program needs it. If that takes a moment,
   the status line says so.
@@ -176,7 +176,8 @@ drive `D:`, or the next free letter; the project stays `C:`.
 - The disk belongs to this project in this browser. It isn't in `pasm.json`, so it's not there on another device.
 - After a restart, the browser wants your permission again: a bar asks for it. Until then the project runs without the disk.
 - If `pasm.json` uses the same letter, the disk moves to the next free one.
-- [Batch files](#batch-files) and the programs in `autoexec` can't be on a disk yet, or use files there.
+- [Batch files](#batch-files) can use disks: start programs there (`d:\tools\make`, or with `path d:\tools`), copy files, or go
+  there with `d:`. The programs in `autoexec` have to be files of the project, but they can use files on a disk.
 - The browser doesn't open some folders, such as those of the system. Then pick a folder inside or somewhere else.
 
 ## Changes from other programs

@@ -2862,7 +2862,7 @@ text db '${text}$'`;
           if (!r.ok) throw new Error(JSON.stringify(r.errors));
           const disk = await window.showDirectoryPicker(), games = await disk.getDirectoryHandle('games');
           const put = async (d, name, data) => { const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(data); await w.close(); };
-          await put(games, 'Tool.com', r.bytes); await put(games, 'A long name.txt', 'x'); await put(disk, 'readme.txt', 'read me');
+          await put(games, 'Tool.com', r.bytes); await put(games, 'A long name.txt', 'x'); await put(games, 'play.bat', '@echo off\r\necho batch %0\r\ntool\r\necho end\r\npause\r\n'); await put(disk, 'readme.txt', 'read me');
         }, `org 100h
   mov ax, 3D00h
   mov dx, name
@@ -2899,7 +2899,7 @@ buf times 10 db '$'`);
         assert.match(await page.textContent('#ex-tree li.drive'), /C:.*project/);
         await row('games').click();
         await page.waitForFunction(() => /Tool\.com/.test(document.getElementById('ex-tree').textContent));
-        assert.deepEqual((await names()).slice(-5), ['games', 'A long name.txt', 'Tool.com', 'track.dat', 'readme.txt']);
+        assert.deepEqual((await names()).slice(-6), ['games', 'A long name.txt', 'play.bat', 'Tool.com', 'track.dat', 'readme.txt']);
         assert.ok(await row('A long name.txt').isDisabled(), 'DOS can\'t see it');
         await row('readme.txt').click();
         await page.waitForFunction(() => document.getElementById('ex-preview').textContent === 'read me');
@@ -2934,6 +2934,32 @@ buf times 10 db '$'`);
         await run(page);
         await output('mine');
         assert.equal(await app(page, (p) => p.result.main), 'main.asm');
+      });
+
+      it('runs a batch file there, also with the disk\'s programs; the main file stays', async () => {
+        await app(page, (p) => { p.machine.output = 'old'; });
+        const main = await app(page, (p) => p.project.config.main);
+        const tidy = (re) => page.waitForFunction((s) => new RegExp(s).test(window.__pocketasm.machine.output.replace(/\r/g, '')), re.source);
+        const key = () => app(page, (p) => { p.machine.key('Space', ' ', true); p.machine.key('Space', ' ', false); });
+        await row('play.bat').click();
+        await page.waitForFunction(() => /echo batch/.test(document.getElementById('ex-preview').textContent));
+        assert.ok(await page.isVisible('#ex-run') && await page.isHidden('#ex-main'));
+        await page.click('#ex-run');
+        await tidy(/^batch D:\\GAMES\\PLAY\.BAT\nthe track$/);
+        assert.deepEqual(await app(page, (p) => [p.result.main, p.result.batch, p.project.config.main]), ['D:/GAMES/PLAY.BAT', true, main]);
+        // Restart is the batch file again
+        await page.click('#btn-reset');
+        await output('');
+        await page.click('#btn-pause');
+        await tidy(/^batch D:\\GAMES\\PLAY\.BAT\nthe track$/);
+        await key();
+        await page.waitForSelector('#ex-tree button.changed:has-text("NEW.DAT")');
+        await key();
+        await tidy(/the track\n?end\nPress any key/);
+        await key();
+        await page.waitForFunction(() => window.__pocketasm.machine.exited);
+        await page.click('#trust-discard');
+        await page.waitForFunction(() => !/NEW\.DAT/.test(document.getElementById('ex-tree').textContent));
       });
 
       it('marks what programs changed', async () => {

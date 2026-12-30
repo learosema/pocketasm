@@ -27,6 +27,7 @@ const wasmModule = await WebAssembly.compile(wasmBytes);
 /** Identifies this build of the core (SHA-256 of the wasm): a saved state only fits the build that saved it. */
 export const coreId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasmBytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
+const LOAD_WAIT_MS = 15000; // how long loading waits for a disk that doesn't answer
 const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start'];
 const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
@@ -208,14 +209,33 @@ export class Machine {
    * memory: { xms, ems } in KB (0 = no XMS / EMS driver); default 12 MB XMS and 4 MB EMS, together at most 16 MB.
    * batch: run a batch file instead of a program ({ path, args, sources }, see batch.js; `bytes` and `org` don't matter).
    */
-  load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null } = {}) {
+  load(bytes, org, options) {
+    if (!this._load(bytes, org, options).next().done) throw new Error(`${this.dos.waiting.path} isn't read yet (loadFromDisks() waits for it)`);
+  }
+  /** load(), when a disk may have to be read for it: the start folder, a batch file, what autoexec programs use. */
+  async loadFromDisks(bytes, org, options = {}) {
+    for (const at of [options.batch?.path, options.cwd && options.cwd.replace(/\\?$/, '\\X')]) {
+      const m = /^([A-Z]):\\(.*)$/i.exec(at || ''), d = m && this.dos.drives[m[1].toUpperCase()];
+      if (d?.lazy) await d.ready(m[2].toUpperCase());
+    }
+    const steps = this._load(bytes, org, options);
+    while (!steps.next().done) {
+      const { path } = this.dos.waiting;
+      let timer;
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${path} can't be read`)), LOAD_WAIT_MS); });
+      try { await Promise.race([this.dos.settled(), late]); } finally { clearTimeout(timer); }
+    }
+  }
+  /** load(), step by step: it stops where a disk has to be read first. */
+  *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null } = {}) {
     this.output = '';
     this.batch = null;
     if (batch) {
       this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
       this.x.pa_reset();
       this.dos.reset(0);
-      this.autoexecInfo = autoexec.map((a) => this._runFirst(a));
+      this.autoexecInfo = [];
+      for (const a of autoexec) this.autoexecInfo.push(yield* this._runFirst(a));
       this.dos.chdir('C:\\');
       const b = new Batch(this, batch); // (resolves its path from C:\)
       if (cwd) this.dos.chdir(cwd);
@@ -231,7 +251,7 @@ export class Machine {
     if (dosProgram && autoexec.length) {
       this.x.pa_reset();
       this.dos.reset(0);
-      for (const a of autoexec) this.autoexecInfo.push(this._runFirst(a));
+      for (const a of autoexec) this.autoexecInfo.push(yield* this._runFirst(a));
       this.dos.chdir('C:\\');
       const e = this._exec(bytes, exe);
       if (e) throw new Error(e === 8 ? 'Program does not fit into the memory the autoexec programs left' : `Program: ${DOS_ERRORS[e] || 'error ' + e}`);
@@ -263,7 +283,7 @@ export class Machine {
   }
 
   /** Runs an autoexec program until it ends or stays resident ({ psp, resident }); throws if it doesn't. */
-  _runFirst({ bytes, cmdline = '', path = '', cwd = '' }) {
+  *_runFirst({ bytes, cmdline = '', path = '', cwd = '' }) {
     const name = path || 'autoexec program';
     const e = this._exec(bytes);
     if (e) throw new Error(`${name}: ${DOS_ERRORS[e] || 'error ' + e}`);
@@ -273,13 +293,15 @@ export class Machine {
     this.dos.dta = { seg: psp, off: 0x80 };
     this.dos.chdir(cwd || 'C:\\');
     let res = 'ok';
-    for (let done = 0; (res === 'ok' || res === 'breakpoint') && done < this.autoexecBudget; done += 1e6) res = this.run(1e6);
+    for (let done = 0; (res === 'ok' || res === 'breakpoint') && done < this.autoexecBudget; done += 1e6) {
+      res = this.run(1e6);
+      while (res === 'wait' && this.dos.waiting) { yield; res = this.run(1e6); } // (for a disk)
+    }
     if (res === 'exit') {
       this.x.pa_continue();
       return { psp, resident: this._resident(psp) };
     }
     if (res === 'error') throw new Error(`${name}: ${this.cpu.error}`);
-    if (res === 'wait' && this.dos.waiting) throw new Error(`${name} needs ${this.dos.waiting.path}, which isn't read yet`);
     if (res === 'wait') throw new Error(`${name} waits for a key (autoexec programs must end or stay resident by themselves)`);
     throw new Error(`${name} is still running after ${this.autoexecBudget / 1e6} million instructions (autoexec programs must end or stay resident)`);
   }
@@ -293,7 +315,8 @@ export class Machine {
   /** The batch file goes on to its next program: 'ok' (it started, or more lines wait), or 'exit' (the batch file ended). */
   _batchNext() {
     this.x.pa_continue();
-    return this.batch.next() === 'done' ? 'exit' : 'ok';
+    const r = this.batch.next();
+    return r === 'done' ? 'exit' : r === 'wait' ? 'wait' : 'ok';
   }
   /** Runs `f` (run, a step), with the batch file around it: when its program ends, the next one starts. */
   _withBatch(f) {
