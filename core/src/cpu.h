@@ -12,6 +12,11 @@ constexpr uint32_t FAR_BASE = 0xfef0;  // F000:FEF0 + n is far-call stub n (RETF
 constexpr uint32_t MEM_SIZE = 0x100000 + 16;  // what real mode addresses (and JS views)
 constexpr uint32_t MEM_TOTAL = 16 * 1024 * 1024;  // all of physical memory (16 MB: the first MB, the HMA, XMS and EMS)
 
+// The VESA modes' video memory: behind RAM in mem[], seen by programs at LFB_BASE (the linear frame buffer) and, 64 KB at
+// a time, through the window at A000:0000
+constexpr uint32_t SVGA_SIZE = 4u << 20;
+constexpr uint32_t LFB_BASE = 0xe0000000u;
+
 class Machine;
 class Vga;
 
@@ -88,6 +93,7 @@ public:
   uint32_t ipMask = 0xffff, spMask = 0xffff, addrMask = 0xfffff;
   uint8_t realFast = 1; // plain real mode (no cached segments, offsets wrap at 64 KB, addresses at 1 MB): the fast formulas
   uint32_t csLin = 0;   // the code segment's base for this instruction's fetches
+  uint32_t lfbBank = ~0u; // the 64 KB of video memory whose current bytes are in the window at A000:0000 (~0: none)
   bool pe() const { return cr[0] & 1; }
   uint32_t segBase(int seg) const { return (cached >> seg) & 1 ? base[seg] : uint32_t(s[seg]) << 4; }
   void loadSeg(int seg, uint32_t sel);
@@ -109,6 +115,15 @@ public:
     } else if (sz == 2) r[n] = (r[n] & 0xffff0000u) | (v & 0xffff);
     else r[n] = v;
   }
+  static bool inLfb(uint32_t a) { return a - LFB_BASE < SVGA_SIZE; }
+  /** Where the linear frame buffer's byte at address `a` is in mem[]. */
+  uint32_t lfbAddr(uint32_t a) const {
+    uint32_t o = a - LFB_BASE;
+    if (!a20 && !pe()) o &= ~0x100000u; // (A20 off)
+    return (o >> 16) == lfbBank ? 0xa0000 + (o & 0xffff) : MEM_TOTAL + o;
+  }
+  /** A 32-bit address (after paging) as an index into mem[]. Plain real mode doesn't need it: it only reaches the first MB. */
+  uint32_t phys(uint32_t a) const { return __builtin_expect(inLfb(a), 0) ? lfbAddr(a) : a & addrMask; }
   /** Protected mode: may `n` bytes at `off` of segment `seg` be read (written)? Raises #GP(0) / #SS(0) if not. */
   __attribute__((noinline)) bool limitOk(int seg, uint32_t off, uint32_t n, bool write) const;
   uint8_t rb(int seg, uint32_t off) const {
@@ -116,7 +131,7 @@ public:
     if (__builtin_expect(realFast, 1)) a = ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff;
     else {
       if (pmCheck && !limitOk(seg, off, 1, false)) return 0;
-      a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+      a = phys(segBase(seg) + (off & offMask[seg]));
       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), false, cpl == 3); if (exc) return 0; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) return vgaRead(a);
@@ -128,7 +143,7 @@ public:
     else {
       if (pmCheck && !limitOk(seg, off, 1, true)) return;
       spoil(); // (only plain real mode reports its writes)
-      a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+      a = phys(segBase(seg) + (off & offMask[seg]));
       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), true, cpl == 3); if (exc) return; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }

@@ -26,8 +26,12 @@ export function textPalette(pal, attrDac = ATTR_DAC) {
 const TEXT_DEFAULT = { cols: 80, cell: 9, blink: true, mono: false, base: 0xb8000, start: 0, underline: 31, attrDac: ATTR_DAC };
 
 const highColours = {}; // bits -> the RGBA colours of all 65,536 pixel values
-/** High-colour pixels (Uint16Array; bits 15: 5:5:5, 16: 5:6:5, red on top) as RGBA into `d` (Uint32Array). */
+/** Pixels without a palette (bits 15: 5:5:5, 16: 5:6:5 in a Uint16Array, 32: x:8:8:8 in a Uint32Array; red on top) as RGBA into `d` (Uint32Array). */
 export function drawHighColour(d, pixels, bits) {
+  if (bits === 32) {
+    for (let i = 0, n = Math.min(pixels.length, d.length); i < n; i++) { const v = pixels[i]; d[i] = 0xff000000 | ((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 0xff); }
+    return;
+  }
   const t = highColours[bits] ??= Uint32Array.from({ length: 0x10000 }, (_, v) => {
     const b = v & 31, g = bits === 15 ? (v >> 5) & 31 : (v >> 5) & 63, r = (bits === 15 ? v >> 10 : v >> 11) & 31;
     const e5 = (c) => (c << 3) | (c >> 2);
