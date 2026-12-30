@@ -8,7 +8,12 @@ globalThis.postMessage = (msg) => posted.push({ t: performance.now(), msg });
 globalThis.onmessage = null; // (the module sets it)
 await import('../js/core/worker.js');
 const send = (msg) => globalThis.onmessage({ data: msg });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// (Windows' timers are up to 15 ms late, too coarse for these tests: short waits look at the clock)
+const sleep = (ms) => new Promise((resolve) => {
+  if (ms > 50) { setTimeout(resolve, ms); return; }
+  const end = performance.now() + ms, look = () => (performance.now() >= end ? resolve() : setImmediate(look));
+  look();
+});
 const snaps = (from = 0) => posted.slice(from).filter((p) => p.msg.type === 'snap');
 
 // mode 13h, a frame counter in the first pixel at every vertical retrace

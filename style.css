@@ -134,7 +134,7 @@ code { font-family: var(--mono); }
 #screen { width: 100%; max-width: 720px; aspect-ratio: 4 / 3; image-rendering: pixelated; background: #000; touch-action: none; outline-offset: 2px; }
 #screen.smooth { image-rendering: auto; }
 #screen:not(.fallback2d) { image-rendering: auto; }
-#pad { display: none; gap: 4px; flex-wrap: wrap; justify-content: center; }
+#pad { display: none; flex: none; gap: 4px; flex-wrap: wrap; justify-content: center; } /* (never lower than its keys: what is below would cover them) */
 #pad button { min-width: 44px; min-height: 40px; touch-action: none; user-select: none; }
 @media (pointer: coarse) { #pad { display: flex; } }
 #pad .p2, #pad.fkeys .p1 { display: none; }

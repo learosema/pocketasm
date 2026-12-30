@@ -82,7 +82,7 @@ describe('disassembler vs ndisasm', { skip: skipUnless('ndisasm', ['-v']) }, () 
     writeFileSync(f, Uint8Array.from(blob));
     const out = execFileSync('ndisasm', ['-b', String(bits), '-o', '0x100', f], { maxBuffer: 64 * 1024 * 1024 }).toString();
     const ref = new Map();
-    for (const row of out.split('\n')) {
+    for (const row of out.split(/\r?\n/)) {
       const m = /^([0-9A-F]{8})\s+([0-9A-F]+)\s+(.*)$/.exec(row);
       if (m) ref.set(parseInt(m[1], 16) - 0x100, { text: m[3].trim(), len: m[2].length / 2 });
     }

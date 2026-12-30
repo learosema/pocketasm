@@ -299,8 +299,8 @@ describe('UI (browser)', { skip: skipReason }, () => {
         const before = (await page.evaluate(() => window.__pocketasm.machine.audioStats())).underruns;
         await page.waitForTimeout(3000);
         const after = (await page.evaluate(() => window.__pocketasm.machine.audioStats())).underruns;
+        await page.click('#btn-pause'); // (first: a melody that goes on would take the next tests' keys)
         assert.ok(after - before <= 1, `${after - before} audio underruns in 3 s`);
-        await page.click('#btn-pause');
       });
     });
 
@@ -381,7 +381,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.match(await page.textContent('#snippage'), /The start of a \.COM program\..*Changes.*nothing.*See also/s);
         await page.click('#snippage [data-snip=copy]');
         await page.waitForFunction(() => /^Copied “COM program skeleton”$/.test(document.getElementById('status').textContent));
-        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        const copied = (await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n'); // (Windows' clipboard has its own line ends)
         assert.match(copied, /^org 100h\nbits 16\n[^]*\bret\b/);
         assert.equal(copied.trimEnd(), await page.textContent('#snippage code'));
         await page.click('#snippage [data-snip=see]:has-text("Exit to DOS")');
@@ -770,7 +770,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await pad.getByText('F10', { exact: true }).tap();
     await pad.getByText('Tab', { exact: true }).tap();
     assert.deepEqual(await keys(2), ['4400', '0f09']);
-    assert.ok(Math.abs((await box('#pad')).height - height) < 2, 'what is below stays there');
+    // what is below stays there; if the F-keys need another row than the others, it moves instead of covering them
+    const now = (await box('#pad')).height, rows = await pad.locator('.p2').evaluateAll((k) => new Set(k.map((b) => b.offsetTop)).size);
+    assert.ok(Math.abs(now - Math.max(height, rows * 44 - 4)) < 2, `${rows} rows, ${height} px before, ${now} px now`);
     await pad.getByText('Back').tap();
     // a tap on Ctrl holds it for the next key, a second tap releases it
     const ctrl = pad.locator('.p1[data-code=ControlLeft]');
