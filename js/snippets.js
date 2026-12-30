@@ -226,7 +226,7 @@ vec_done:
 handler9:
         push    ax
         in      al, 60h
-        mov     [last_scan], al
+        mov     [cs:last_scan], al ; (DS can be anything in an interrupt)
         pop     ax
         jmp     far [cs:old9]     ; let the BIOS see the key too
 last_scan db 0
@@ -473,17 +473,3 @@ export function saveUserSnippets(list) {
 }
 
 export function newSnippetId() { return 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
-
-// Program header directives: only wanted when a snippet starts a new program.
-const HEADER = /^\s*(org|bits|use16|use32|format|cpu)\b/i;
-
-/**
- * The text to insert for a snippet. Into an empty editor, the whole snippet (a starter template) goes in.
- * Otherwise, header directives like `org 100h` / `bits 16` are removed, because the program already has its own.
- */
-export function snippetText(code, editorText) {
-  if (!editorText.trim()) return code;
-  const lines = code.split('\n').filter((l) => !HEADER.test(l));
-  while (lines.length && !lines[0].trim()) lines.shift();
-  return lines.join('\n');
-}

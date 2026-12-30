@@ -20,7 +20,8 @@ import { openUrl, pickMain } from './openurl.js';
 import { FILLER, Typist, typedText } from './typing.js';
 import { sections, sectionAt } from './sections.js';
 import { GamepadInput, resolveMap, BUTTONS, BUTTON_LABELS, DEFAULT_MAP, KEY_CHOICES } from './gamepad.js';
-import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId, snippetText } from './snippets.js';
+import { BUILTIN_SNIPPETS, loadUserSnippets, saveUserSnippets, newSnippetId } from './snippets.js';
+import { SNIPPET_DOCS, firstSentence } from './snippet-docs.js';
 import { nasmToFasm } from './nasm.js';
 import { download } from './files.js';
 import { Midi, midiSupported } from './midi.js';
@@ -144,9 +145,10 @@ matchMedia('(min-width: 900px)').addEventListener('change', () => {
   stopTyping(); // (the device's keyboard is the phone layout's)
   // (a tablet that is turned changes the layout: the screen stays in view, or a program that runs would be out of sight)
   const onScreen = screenOpen && (running || $('codemain').dataset.pane === 'screen');
-  placeLayout(); updateRunButton();
+  placeLayout(); updateRunButton(); renderSnippetPage();
   const tab = document.querySelector('#tabs .active')?.dataset.tab || 'code';
   showTab(onScreen ? 'run' : tab === 'run' && !wide() ? 'code' : tab);
+  if (snipOpen && wide() && tab === 'snippets' && !onScreen) showSnippet(snipOpen); else renderTabs();
 });
 matchMedia('(pointer: coarse)').addEventListener('change', () => {
   const onScreen = $('codemain').dataset.pane === 'screen';
@@ -165,7 +167,7 @@ function moveTo(el, target) {
 }
 const moveHome = (el) => anchors.get(el)?.after(el);
 function placeLayout() {
-  const places = [['explorer', 'side'], ['sections', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'],
+  const places = [['explorer', 'side'], ['sections', 'side'], ['panel-snippets', 'side'], ['debugview', 'side'], ['panel-export', 'codemain'], ['snippage', 'codemain'],
     ['runbar', 'runslot']];
   for (const [id, target] of places) {
     if (wide()) moveTo($(id), $(target)); else moveHome($(id));
@@ -278,6 +280,19 @@ function showExportPane() {
   exportOpen = true;
   $('codemain').dataset.pane = 'export';
   renderTabs(); updateActivity(); refreshExport();
+}
+// A snippet's page: an editor tab on the desktop (one, for the snippet clicked last), in place of the list on phones.
+let snipOpen = null; // the snippet's id
+function showSnippet(id) {
+  snipOpen = id;
+  if (wide()) { $('codemain').dataset.pane = 'snippet'; updateActivity(); }
+  renderTabs(); renderSnippetPage();
+  $('snippage').scrollTop = 0;
+}
+function closeSnippet() {
+  snipOpen = null;
+  if ($('codemain').dataset.pane === 'snippet') $('codemain').dataset.pane = 'editor';
+  renderTabs(); updateActivity(); renderSnippetPage();
 }
 // Disassembly tabs: one per executable (.COM/.EXE/.IMG) opened, named after the file, plus RUN_TAB for an assembled
 // program that stopped outside its source (named after its output file).
@@ -472,7 +487,7 @@ function setSyntax(next) {
   }
   syntax = next; store.set('syntax', syntax);
   project?.setConfig({ syntax });
-  renderSnippets();
+  renderSnippets(); renderSnippetPage();
   stopRun(); loaded = false; editor.setCurrent(0);
   doAssemble(false);
 }
@@ -592,6 +607,19 @@ function renderTabs() {
     x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
     x.setAttribute('aria-label', 'Close Export');
     x.addEventListener('click', () => { exportOpen = false; $('codemain').dataset.pane = 'editor'; renderTabs(); updateActivity(); });
+    tab.append(b, x);
+    box.append(tab);
+  }
+  if (snipOpen && wide()) {
+    const s = snippetById(snipOpen), tab = document.createElement('div');
+    tab.className = 'edtab' + ($('codemain').dataset.pane === 'snippet' ? ' active' : '');
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.title = 'Snippet'; b.append(iconEl('snippets', 12), ` ${s.name}`);
+    b.addEventListener('click', () => showSnippet(snipOpen));
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'x'; x.title = 'Close'; x.append(iconEl('close', 12));
+    x.setAttribute('aria-label', `Close ${s.name}`);
+    x.addEventListener('click', closeSnippet);
     tab.append(b, x);
     box.append(tab);
   }
@@ -2952,35 +2980,78 @@ $('seclist').addEventListener('click', (e) => {
 
 let userSnippets = loadUserSnippets();
 
+const snippetById = (id) => { const u = userSnippets.find((s) => s.id === id); return u ? { ...u, user: true } : BUILTIN_SNIPPETS.find((s) => s.id === id); };
+const snippetAbout = (s) => (s.user ? s.description || '' : SNIPPET_DOCS[s.id].text);
+/** The list: a click opens the snippet's page. */
 function renderSnippets() {
   const q = $('snipsearch').value.trim().toLowerCase();
   const ul = $('sniplist');
   ul.textContent = '';
-  const all = [...userSnippets.map((s) => ({ ...s, user: true })), ...BUILTIN_SNIPPETS];
-  for (const s of all) {
-    const code = snippetCode(s);
-    if (q && !(s.name + ' ' + (s.tags || '')).toLowerCase().includes(q) && !code.toLowerCase().includes(q)) continue;
-    const li = document.createElement('li');
-    const nm = document.createElement('div');
-    nm.className = 'nm';
-    nm.innerHTML = '<span></span><small></small>';
-    nm.firstChild.textContent = s.name;
-    nm.lastChild.textContent = (s.user ? 'yours · ' : '') + code.split('\n').find((l) => l.trim())?.trim().slice(0, 60);
-    li.append(nm);
-    li.addEventListener('click', () => { editor.insertSnippet(snippetText(code, editor.value)); showTab('code'); status(`Inserted “${s.name}”`); });
-    if (s.user) {
-      const d = document.createElement('button');
-      d.className = 'del'; iconLabel(d, 'close', `Delete snippet “${s.name}”`, false, 14); d.title = 'Delete snippet';
-      d.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (confirm(`Delete snippet “${s.name}”?`)) { userSnippets = userSnippets.filter((u) => u.id !== s.id); saveUserSnippets(userSnippets); renderSnippets(); }
-      });
-      li.append(d);
-    }
+  for (const s of [...userSnippets.map((u) => ({ ...u, user: true })), ...BUILTIN_SNIPPETS]) {
+    const code = snippetCode(s), about = snippetAbout(s);
+    if (q && ![s.name, s.tags || '', about, code].some((t) => t.toLowerCase().includes(q))) continue;
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.type = 'button';
+    b.className = s.id === snipOpen ? 'open' : '';
+    b.innerHTML = '<span></span><small></small>';
+    b.firstChild.textContent = s.name;
+    b.lastChild.textContent = (s.user ? 'yours · ' : '') + (about ? firstSentence(about) : code.split('\n').find((l) => l.trim())?.trim().slice(0, 60) ?? '');
+    b.addEventListener('click', () => { showSnippet(s.id); renderSnippets(); });
+    li.append(b);
     ul.append(li);
   }
-  if (!ul.children.length) ul.innerHTML = '<li>No snippets found.</li>';
+  if (!ul.children.length) ul.innerHTML = '<li class="none">No snippets found.</li>';
 }
+/** The page of the open snippet: what it does, its code and Copy. It never changes the open file. */
+function renderSnippetPage() {
+  const page = $('snippage'), s = snipOpen && snippetById(snipOpen);
+  $('panel-snippets').classList.toggle('reading', !!s && !wide());
+  page.textContent = '';
+  if (!s) return;
+  const code = snippetCode(s), d = s.user ? null : SNIPPET_DOCS[s.id];
+  const fact = (name, text) => (text ? `<dt>${name}</dt><dd>${esc(text)}</dd>` : '');
+  const lang = s.user && s.syntax === 'fasm' ? 'fasm' : s.user && !s.syntax ? '' : syntax; // (as snippetCode() shows it)
+  page.innerHTML = `<div class="snip-top"><button type="button" class="icon" data-snip="back" title="Back to the list">${icon('arrowLeft', 20)}<span class="visually-hidden">Back to the list</span></button><h2>${esc(s.name)}</h2></div>`
+    + (s.tags ? `<p class="tags">${s.tags.split(/\s+/).filter(Boolean).map((t) => `<button type="button" data-snip="tag" data-tag="${esc(t).replace(/"/g, '&quot;')}">${esc(t)}</button>`).join('')}</p>` : '')
+    + (d ? `<p>${esc(d.text)}</p><dl>${fact('Expects', d.expects)}${fact('Gives', d.gives)}${fact('Changes', d.changes)}</dl>`
+      : '<label class="snip-desc">What it does<textarea rows="3" placeholder="A description, for you"></textarea></label>')
+    + `<div class="snip-code"><div class="snip-bar"><span>${lang.toUpperCase()}</span><button type="button" data-snip="copy">Copy</button></div><pre tabindex="0" aria-label="Code"><code>${code.replace(/\n+$/, '').split('\n').map(highlightLine).join('\n')}</code></pre></div>`
+    + (d?.see.length ? `<p class="see">See also: ${d.see.map((id) => `<button type="button" class="link" data-snip="see" data-id="${id}">${esc(snippetById(id).name)}</button>`).join(', ')}</p>` : '')
+    + (s.user ? '<p><button type="button" data-snip="delete">Delete this snippet</button></p>' : '');
+  const ta = page.querySelector('.snip-desc textarea');
+  if (ta) {
+    ta.value = s.description || '';
+    ta.addEventListener('input', () => { const u = userSnippets.find((x) => x.id === s.id); if (u) { u.description = ta.value; saveUserSnippets(userSnippets); renderSnippets(); } });
+  }
+}
+$('snippage').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-snip]'), s = snipOpen && snippetById(snipOpen);
+  if (!b || !s) return;
+  switch (b.dataset.snip) {
+    case 'back': closeSnippet(); renderSnippets(); break;
+    case 'see': showSnippet(b.dataset.id); renderSnippets(); break;
+    case 'tag':
+      $('snipsearch').value = b.dataset.tag;
+      if (wide()) setView('snippets'); else closeSnippet();
+      renderSnippets();
+      break;
+    case 'copy':
+      try { await navigator.clipboard.writeText(snippetCode(s)); } catch {
+        getSelection().selectAllChildren($('snippage').querySelector('code')); // (not allowed: the old way, from a selection)
+        if (!document.execCommand?.('copy')) { status('Couldn’t copy: the code is selected, copy it with Ctrl+C', 'err'); return; }
+      }
+      status(`Copied “${s.name}”`, 'ok');
+      b.textContent = 'Copied';
+      setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+      break;
+    case 'delete':
+      if (!confirm(`Delete snippet “${s.name}”?`)) return;
+      userSnippets = userSnippets.filter((u) => u.id !== s.id);
+      saveUserSnippets(userSnippets);
+      closeSnippet(); renderSnippets();
+      break;
+  }
+});
 $('snipsearch').addEventListener('input', renderSnippets);
 /**
  * A snippet's code in the selected syntax. Built-in snippets are NASM and converted for FASM mode; your own snippets
@@ -2996,8 +3067,10 @@ $('btn-snip-save').addEventListener('click', () => {
   if (!code.trim()) return;
   const name = prompt(sel.trim() ? 'Name for the selected code:' : 'No selection — save the whole program as a snippet. Name:');
   if (!name) return;
-  userSnippets.unshift({ id: newSnippetId(), name: name.trim(), tags: '', code: code.replace(/\n+$/, '') + '\n', syntax });
+  const id = newSnippetId();
+  userSnippets.unshift({ id, name: name.trim(), tags: '', code: code.replace(/\n+$/, '') + '\n', syntax });
   saveUserSnippets(userSnippets);
+  showSnippet(id); // (its page: to describe it)
   renderSnippets();
 });
 $('btn-snip-export').addEventListener('click', () => download('pocketasm-snippets.json', JSON.stringify(userSnippets, null, 2), 'application/json'));
@@ -3009,7 +3082,7 @@ $('snipfile').addEventListener('change', async (e) => {
     const list = JSON.parse(await f.text());
     if (!Array.isArray(list)) throw new Error('not a list');
     let n = 0;
-    for (const s of list) if (s && typeof s.name === 'string' && typeof s.code === 'string') { userSnippets.push({ id: newSnippetId(), name: s.name, tags: s.tags || '', code: s.code, ...(s.syntax === 'nasm' || s.syntax === 'fasm' ? { syntax: s.syntax } : {}) }); n++; }
+    for (const s of list) if (s && typeof s.name === 'string' && typeof s.code === 'string') { userSnippets.push({ id: newSnippetId(), name: s.name, tags: typeof s.tags === 'string' ? s.tags : '', code: s.code, ...(typeof s.description === 'string' ? { description: s.description } : {}), ...(s.syntax === 'nasm' || s.syntax === 'fasm' ? { syntax: s.syntax } : {}) }); n++; }
     saveUserSnippets(userSnippets); renderSnippets(); status(`Imported ${n} snippet${n === 1 ? '' : 's'}`, 'ok');
   } catch (err) { status('Import failed: ' + err.message, 'err'); }
 });
@@ -3460,7 +3533,7 @@ menuBar($('menubar'), [
     { label: 'Fold all', action: () => editor.foldAll(true), disabled: !activePath },
     { label: 'Unfold all', action: () => editor.foldAll(false), disabled: !editor.folded },
     '-',
-    { label: 'Insert a snippet…', action: () => setView('snippets') },
+    { label: 'Snippets', action: () => setView('snippets') },
     { label: 'Toggle breakpoint', kbd: 'F2', action: toggleBreakpointAtCursor, disabled: !activePath },
   ] },
   { label: 'View', items: () => [

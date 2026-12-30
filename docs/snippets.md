@@ -22,12 +22,16 @@
 
 ## Snippets
 
-The Snippets tab inserts pieces of code at the cursor: templates (a COM program skeleton, a QBasic routine), DOS
-calls, keyboard, VGA and palette code, the retrace, interrupt vectors and handlers, the timer and the PC speaker, Sound
-Blaster, AdLib and MPU-401 routines, math helpers and more. Search by name, tag or code.
+The Snippets view lists small pieces of code to look up and copy: templates (a COM program skeleton, a QBasic routine),
+DOS calls, keyboard, VGA and palette code, the retrace, interrupt vectors and handlers, the timer and the PC speaker,
+Sound Blaster, AdLib and MPU-401 routines, math helpers and more. Search by name, tag, description or code.
 
-- Into an empty editor, a template goes in completely; into existing code, header lines like `org 100h` are left out.
-- Built-in snippets are shown and inserted in the selected syntax (NASM or FASM).
-- **+ Save** saves the selected text (or the whole program) as your own snippet. Your snippets remember the syntax they
-  were saved in; NASM snippets are converted when you insert them in FASM mode.
+A click opens the snippet's page (desktop: a tab next to your files; phone: in place of the list, the arrow goes back).
+It says what the code does, what it expects, what it gives and which registers it changes. Your file stays as it is.
+
+- **Copy** puts the code on the clipboard, exactly as the page shows it. Templates come with their `org 100h`: leave it
+  out if your program has one already.
+- Built-in snippets are shown in the selected syntax (NASM or FASM).
+- **+ Save** saves the selected text (or the whole program) as your own snippet and opens its page, where you can
+  describe it or delete it. Your snippets remember the syntax they were saved in; NASM snippets are converted in FASM mode.
 - **Export JSON** / **Import JSON** move your snippets between devices.
