@@ -344,7 +344,8 @@ export function region(mem, cs0, entry, max = 50, maxFar = 50, loop = null) {
     x.cs = cs;
     ins.set(a, x);
     if (x.op === 'exit') continue;
-    if (!NO_FALL.has(x.op)) work.push(nextOf(x));
+    // (a helper's loop is looked at whole: STI and POPF end a compiled region, the loop goes on behind them)
+    if (!NO_FALL.has(x.op) || (loop?.contain && (x.op === 'sti' || x.op === 'popf'))) work.push(nextOf(x));
     if (x.target !== undefined) work.push(targetOf(x));
     if (x.op === 'far' && x.s !== BIOS) { far.push(key(x.s, x.off & 0xffff)); if (x.call) far.push(nextOf(x)); }
   }

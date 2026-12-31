@@ -228,7 +228,14 @@ before writing it had the value that running in order gives (**read tracking**: 
 written and read-first, in the interpreter and in compiled code), the registers and flags still read later
 (liveness.js) and the FPU are what it started from, and it ends before the next timer or sound event. A helper stops
 before INT, ports, HLT, x87 saves, system, MMX and SSE instructions, and on an exception; the real machine takes those.
-`test/loop_pool.test.mjs` compares with one machine; `tools/loops/bench.mjs` measures. Not in the app yet.
+`LoopRunner` (runner.js) is used in place of `machine.run()` and finds the loops itself: the backward branches in the
+code the JIT compiles, of which it tries those the program is seen in again and again. It gives a loop up for good when
+a check fails, an iteration is too long, too little is left, nothing counts (a wait loop: idle skipping does that for
+free) or its visits are short. `tools/loops/real.mjs` runs real programs both ways and compares (the clock stands still,
+and each run has its own process: compiled wasm is cached).
+
+`test/loop_pool.test.mjs` and `test/loop_runner.test.mjs` compare with one machine; `tools/loops/bench.mjs` measures.
+Not in the app yet.
 
 ## Testing
 

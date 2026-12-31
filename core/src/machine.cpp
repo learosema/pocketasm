@@ -987,7 +987,8 @@ int Machine::run(double budget) {
     }
     if (__builtin_expect(loopHead != NO_LOOP, 0) && loopStops()) return R_LOOP;
     bool ran = false;
-    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF) && loopHead == NO_LOOP) {
+    // (not while counting a loop's iterations or in a helper; waiting for a head is no reason to stop skipping)
+    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF) && !loopLeft && !loopContain) {
       c.waiting = 0; // (from the last round of this loop)
       skipIdle(limit);
       if (!(c.exc | c.breakHit | c.waiting | exited)) continue;
@@ -1108,6 +1109,7 @@ void Machine::skipIdle(double limit) {
   restart();
   while (c.icount < room) {
     c.step();
+    if (__builtin_expect(loopHead != NO_LOOP, 0) && loopStops()) break; // (a loop's head or exit: run() stops there)
     if (c.watch != 1 || c.halted | c.waiting | c.breakHit | c.exc | exited || (c.fl & TF)) break; // (the trap flag: run() steps)
     if (c.irqWindow) {
       if (c.irqWindow != 1 || irqNow()) break;

@@ -104,7 +104,7 @@ export class Machine {
     // the JIT (js/core/jit/): made when the core first asks for compiled code
     const hostJit = (cs, ip) => {
       const j = (this.jit ??= new Jit(x));
-      j.loop = this._loop;
+      j.loop = this._loop; j.onRegion = this.onRegion;
       j.track = this.tracked && { read: this.tracked.read.byteOffset, written: this.tracked.written.byteOffset };
       return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip);
     };
@@ -172,14 +172,27 @@ export class Machine {
    * Machine::forbidden) and on an exception.
    */
   setLoop(loop) {
+    // (the same loop again: the compiled code stays)
+    const id = loop ? `${loop.cs}:${loop.head}:${loop.exit}:${!!loop.contain}` : '';
+    if (id === (this._loopId ?? '')) return;
+    this._loopId = id;
     const key = (ip) => ((loop.cs << 16) | ip) >>> 0;
     this.x.pa_loop(loop ? key(loop.head) : 0xffffffff, loop ? key(loop.exit) : 0xffffffff, loop?.contain ? 1 : 0);
     this._loopLeft = new Uint32Array(this.x.memory.buffer, this.x.pa_loop_left(), 1);
+    const old = this._loop;
     this._loop = loop ? { head: loop.cs * 0x10000 + loop.head, exit: loop.cs * 0x10000 + loop.exit, left: this._loopLeft.byteOffset, contain: !!loop.contain } : null;
-    this.jit?.reset();
-    this.x.pa_jit_flush();
-    this.jitEnabled = this._jitOn;
+    // only compiled code with a head or an exit in it is different with and without the loop: that goes
+    for (const l of [old, this._loop]) {
+      for (const at of l ? [l.head, l.exit] : []) {
+        if (at < 0) continue;
+        const cs = Math.floor(at / 0x10000), ip = at % 0x10000;
+        this.jit?.invalidate(((cs << 4) + ip) & 0xfffff, 1);
+        this.x.pa_jit_forget(((cs << 16) | ip) >>> 0);
+      }
+    }
   }
+  /** Standing at the loop's exit: the next run() goes on from there. */
+  passLoopExit() { this.x.pa_loop_pass(); }
   /** How many more iterations may start (see setLoop). */
   get loopLeft() { return this._loopLeft[0]; }
   set loopLeft(n) { this._loopLeft[0] = n; }
@@ -224,7 +237,8 @@ export class Machine {
     if (s.coreId !== coreId || s.mem.length !== this.x.memory.buffer.byteLength) throw new Error('This state was saved by another version of PocketASM');
     const ipf = this.ipf, bps = [...this.breakpoints];
     new Uint8Array(this.x.memory.buffer).set(s.mem);
-    this.setLoop(null); // (nor is a loop's range: this also drops the compiled code, which isn't part of a state)
+    this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; // (compiled code isn't part of a state)
+    this._loopId = undefined; this.setLoop(null); // (nor is a loop's range)
     this.ipf = ipf;
     this.breakpoints.clear(); for (const a of bps) this.breakpoints.add(a);
     if (this._audioRate) this.audioRate = this._audioRate;

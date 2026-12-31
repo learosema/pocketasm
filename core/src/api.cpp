@@ -146,6 +146,8 @@ EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
 // a range of a loop's iterations (see Machine::loopHead): head and exit as cs << 16 | ip, or 0xffffffff for none
 EXPORT(pa_loop) void pa_loop(uint32_t head, uint32_t exit, int contain) { M.loopHead = head; M.loopExit = exit; M.loopLeft = 0; M.loopContain = contain != 0; }
 EXPORT(pa_loop_room) double pa_loop_room() { return M.loopRoom(); }
+EXPORT(pa_loop_pass) void pa_loop_pass() { M.loopPass = 1; }
+EXPORT(pa_jit_forget) void pa_jit_forget(uint32_t key) { M.jitForget(key); }
 EXPORT(pa_loop_left) uint32_t *pa_loop_left() { return &M.loopLeft; }
 // read tracking (see CPU::tracking): on/off; the two bitmaps
 EXPORT(pa_track) void pa_track(int on) { M.cpu.tracking = on != 0; }
