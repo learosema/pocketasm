@@ -273,7 +273,7 @@ export function decode(rd, ip) {
 }
 
 /** Flags an instruction always writes (all of them), and the ones it reads. */
-function writes(x) {
+export function writes(x) {
   switch (x.op) {
     case 'alu': case 'alui': case 'test': case 'neg': case 'xadd': case 'cmpxchg': return ARITH;
     case 'incdec': return ARITH & ~CF;
@@ -290,7 +290,7 @@ function writes(x) {
   }
   return 0;
 }
-function reads(x) {
+export function reads(x) {
   switch (x.op) {
     case 'jcc': case 'setcc': case 'cmov': case 'pushf': case 'int': return ARITH;
     case 'alu': case 'alui': return x.aop === 2 || x.aop === 3 ? CF : 0;
@@ -339,7 +339,8 @@ export function region(mem, cs0, entry, max = 50, maxFar = 50, loop = null) {
     if (ins.has(a)) continue;
     const cs = Math.floor(a / 0x10000), base = cs << 4;
     // (loop: compiled code hands back to the run loop at its exit, and counts iterations where its head's block starts)
-    const x = loop && a === loop.exit ? unsupported(a % 0x10000, "the loop's exit") : decode((o) => mem((base + o) & 0xfffff), a % 0x10000);
+    let x = loop && a === loop.exit ? unsupported(a % 0x10000, "the loop's exit") : decode((o) => mem((base + o) & 0xfffff), a % 0x10000);
+    if (loop?.contain && (x.op === 'int' || x.op === 'iret' || x.op === 'in' || x.op === 'out')) x = unsupported(x.addr, 'not in a helper');
     x.cs = cs;
     ins.set(a, x);
     if (x.op === 'exit') continue;

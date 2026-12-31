@@ -127,6 +127,23 @@ public:
   uint32_t phys(uint32_t a) const { return __builtin_expect(inLfb(a), 0) ? lfbAddr(a) : a & addrMask; }
   /** Protected mode: may `n` bytes at `off` of segment `seg` be read (written)? Raises #GP(0) / #SS(0) if not. */
   __attribute__((noinline)) bool limitOk(int seg, uint32_t off, uint32_t n, bool write) const;
+  /*
+   * Read tracking (the worker experiment, #227; plain real mode): for a slice of a loop, which bytes it wrote, and which
+   * it read before writing them itself. A bit per byte of the first MB; compiled code (codegen.js) does the same.
+   */
+  uint8_t tracking = 0;
+  alignas(4) mutable uint8_t trackR[0x20004] = {};
+  alignas(4) mutable uint8_t trackW[0x20004] = {};
+  void trackRead(uint32_t a, uint32_t n) const {
+    a &= 0xfffff;
+    const uint32_t i = a >> 3, m = ((1u << n) - 1) << (a & 7), w = trackW[i] | (trackW[i + 1] << 8), v = m & ~w;
+    trackR[i] |= uint8_t(v); trackR[i + 1] |= uint8_t(v >> 8);
+  }
+  void trackWrite(uint32_t a, uint32_t n) const {
+    a &= 0xfffff;
+    const uint32_t i = a >> 3, m = ((1u << n) - 1) << (a & 7);
+    trackW[i] |= uint8_t(m); trackW[i + 1] |= uint8_t(m >> 8);
+  }
   uint8_t rb(int seg, uint32_t off) const {
     uint32_t a;
     if (__builtin_expect(realFast, 1)) a = ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff;
@@ -136,6 +153,7 @@ public:
       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), false, cpl == 3); if (exc) return 0; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) return vgaRead(a);
+    if (__builtin_expect(tracking, 0)) trackRead(a, 1);
     return mem[a];
   }
   void wb(int seg, uint32_t off, uint32_t v) {
@@ -148,6 +166,7 @@ public:
       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), true, cpl == 3); if (exc) return; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }
+    if (__builtin_expect(tracking, 0)) trackWrite(a, 1);
     mem[a] = uint8_t(v);
     if (__builtin_expect(realFast, 1) && __builtin_expect(codeAt(a, 1), 0)) smc(a, 1); // compiled code there (the JIT)
   }

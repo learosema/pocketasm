@@ -1,0 +1,236 @@
+// A loop on several machines (#227). The real machine stands at the loop's head; helpers (helper.js) run chunks of its
+// iterations side by side, and their results are applied in order, each only if it is what the real machine would
+// have done itself:
+//
+// - memory: every byte a chunk read before writing it had, at its start, the value it has after the chunks before;
+// - CPU: the registers and flags that are read again (liveness.js) and the FPU are what the chunk started with;
+// - nothing else happened: a helper stops before an INT, a port and the like, and the real machine takes that
+//   iteration; a batch ends before the next timer or sound event.
+//
+// So the machine only ever moves from one correct state to the next; a loop that fails a check goes on as usual.
+
+import { region } from '../jit/x86.js';
+import { MEM } from './helper.js';
+import { getState, setState, fits } from './state.js';
+import { liveAtHead, sameLive } from './liveness.js';
+
+const CHUNK = 1_000_000; // instructions a chunk should take: long against the copying, short against uneven work
+const PER_HELPER = 4;    // chunks of a batch for each helper (whoever is done takes the next)
+const MEASURE = 3;       // iterations on the real machine that find the counters
+const BUDGET = 1e9;
+
+/** A helper in a worker: `spawn()` gives { post(data), onmessage(fn), terminate() }. */
+function channel(worker) {
+  const waiting = new Map();
+  let next = 0;
+  worker.onmessage(({ id, result, error }) => {
+    const { resolve, reject } = waiting.get(id);
+    waiting.delete(id);
+    if (error) reject(new Error(error)); else resolve(result);
+  });
+  return {
+    ask: (message) => new Promise((resolve, reject) => { const id = next++; waiting.set(id, { resolve, reject }); worker.post({ id, message }); }),
+    terminate: () => worker.terminate(),
+  };
+}
+
+export class LoopPool {
+  /** `spawn` makes a worker that runs helper.js; `count` of them. chunk: instructions a chunk should take. */
+  constructor(spawn, count, { chunk = CHUNK } = {}) {
+    this.helpers = Array.from({ length: count }, () => channel(spawn()));
+    this.chunk = chunk;
+  }
+
+  close() { return Promise.all(this.helpers.map((h) => h.terminate())); }
+
+  /**
+   * Runs the loop { cs, head, exit } that `m` is about to reach (or stands in) for as long as that works. Returns
+   * { status, reason, iterations (on helpers), serial (run here for a chunk that stopped), batches }; status: 'done' (the loop has ended), 'rejected' (it goes on
+   * as usual, from a correct state) or 'stopped' (run() returned something else: `result`). The machine can simply run
+   * on afterwards, whatever the status.
+   */
+  async run(m, loop) {
+    const stats = { status: 'done', reason: '', iterations: 0, serial: 0, batches: 0 };
+    const end = (status, reason = '') => { m.setLoop(null); return Object.assign(stats, { status, reason }); };
+    if (!fits(m)) return end('rejected', 'not plain real mode, or a planar screen');
+    const { cs } = loop, key = (ip) => cs * 0x10000 + ip, exit = loop.exit;
+    const mem = m.mem, reg = region((a) => mem[a], cs, loop.head, 400, 100, { head: key(loop.head), exit: key(exit), contain: true });
+    const live = liveAtHead(reg, { head: key(loop.head) });
+    const code = reg.code.map(([s, a, len]) => [((s << 4) + a) & 0xfffff, len]);
+    const isCode = new Uint8Array(MEM);
+    for (const [a, len] of code) isCode.fill(1, a, a + len);
+
+    m.setLoop(loop);
+    /** the real machine, `n` iterations on: 'head', 'exit', or what run() said */
+    const step = (n) => {
+      m.loopLeft = n;
+      const res = m.run(BUDGET);
+      return res === 'loop' ? (m.cpu.ip === exit && m.cpu.s[1] === cs ? 'exit' : 'head') : res;
+    };
+    const ahead = (at) => (at === 'exit' ? end('done') : Object.assign(end('stopped'), { result: at }));
+    let at = step(0);
+    if (at !== 'head') return ahead(at);
+
+    // the counters: registers and memory words that change by the same step from one head to the next
+    const heads = [getState(m)], snaps = [m.physMem.slice(0, MEM)];
+    const counts = [m.cpu.icount];
+    for (let i = 0; i < MEASURE; i++) {
+      at = step(1);
+      if (at !== 'head') return ahead(at);
+      heads.push(getState(m));
+      snaps.push(m.physMem.slice(0, MEM));
+      counts.push(m.cpu.icount);
+    }
+    let per = Math.max(1, Math.round((counts[MEASURE] - counts[0]) / MEASURE));
+    const counters = findCounters(heads, snaps, isCode);
+
+    // (a program that draws frames comes back to the same loop: the helpers keep their compiled code)
+    const id = JSON.stringify([loop, code]);
+    if (id !== this.loop) { this.loop = id; await Promise.all(this.helpers.map((h) => h.ask({ do: 'loop', loop, code }))); }
+    for (let stops = 0; ;) {
+      if (!fits(m)) return end('rejected', 'the machine left plain real mode');
+      // the iterations that surely fit before the next timer or sound event; near one, the chunks get smaller
+      const room = Math.floor(m.x.pa_loop_room() / (per * 1.25));
+      const size = Math.max(1, Math.min(Math.round(this.chunk / per), Math.floor(room / this.helpers.length)));
+      if (room < 2 * size || size * per < this.chunk / 16) {
+        at = step(Math.max(1, room + 1));
+        if (at !== 'head') return ahead(at);
+        continue;
+      }
+      const base = getState(m), memory = m.physMem.slice(0, MEM);
+      const chunks = Math.min(this.helpers.length * PER_HELPER, Math.floor(room / size));
+      /** the state the chunk `offset` iterations on starts with: the batch's, the counters advanced */
+      const from = (offset) => ({
+        r: Uint32Array.from(base.r, (v, n) => counters.r[n].at(v, offset)),
+        top: (((base.sw >> 11) & 7) + counters.top * offset) & 7,
+        ...turned(base, counters.top * offset),
+        mem: counters.mem.map((c) => [c.a, c.size, (read(memory, c.a, c.size) + c.step * offset) % 256 ** c.size]),
+      });
+      await Promise.all(this.helpers.map((h) => h.ask({ do: 'batch', mem: memory.buffer, state: base })));
+      // whoever is free takes the next chunk
+      const results = new Array(chunks);
+      let next = 0, cut = chunks;
+      await Promise.all(this.helpers.map(async (h) => {
+        while (next < cut) {
+          const i = next++;
+          results[i] = await h.ask({ do: 'chunk', from: from(i * size), count: size, budget: size * per * 30 + 1_000_000 });
+          if (results[i].end === 'exit' || results[i].end === 'bad') cut = Math.min(cut, i + 1); // (nothing after this one counts)
+        }
+      }));
+      stats.batches++;
+
+      // the results in order; a chunk that stopped is finished here, and the next one checked against what that gave
+      let failed = '', finished = false;
+      for (let i = 0; i < cut && !failed && !finished; i++) {
+        const r = results[i];
+        if (r.end === 'bad') { failed = 'a chunk did not come to an end'; break; }
+        if (r.done) {
+          // (never past the next timer or sound event: its interrupt comes at the same instruction as ever)
+          if (r.instructions >= m.x.pa_loop_room()) { per = Math.ceil(r.instructions / r.done); break; }
+          failed = check(m, r, from(i * size), base, getState(m), i ? live : null, memory, isCode);
+          if (failed) break;
+          apply(m, r);
+          stats.iterations += r.done;
+          per = Math.max(1, Math.round(r.instructions / r.done));
+        }
+        finished = r.end === 'exit';
+        if (r.end !== 'stop') continue;
+        stops++;
+        stats.serial += size - r.done;
+        at = step(size - r.done); // (with the iteration the helper must not run)
+        if (at === 'exit') finished = true; else if (at !== 'head') return ahead(at);
+        // (more here than on the helpers: not worth the copying)
+        if (stops >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
+      }
+      if (failed) return end('rejected', failed);
+      if (finished) return end('done');
+    }
+  }
+}
+
+const read = (mem, a, size) => { let v = 0; for (let i = size - 1; i >= 0; i--) v = v * 256 + mem[a + i]; return v; };
+
+/**
+ * From some heads in a row: { r: per register { step, mask, at(value, iterations) }, mem: [{ a, size, step }], top (the
+ * FPU's TOP step) }. What doesn't step evenly has step 0; the checks decide whether that matters.
+ */
+function findCounters(heads, snaps, isCode) {
+  const r = Array.from({ length: 8 }, (_, n) => {
+    const v = heads.map((h) => h.r[n]), mask = v.every((x) => x >>> 16 === v[0] >>> 16) ? 0xffff : 0xffffffff;
+    const step = ((v[1] - v[0]) & mask) >>> 0;
+    const even = v.every((x, i) => !i || (((x - v[i - 1]) & mask) >>> 0) === step);
+    return { step: even ? step : 0, at: (value, k) => (even ? ((value & ~mask) | ((value + Math.imul(step, k)) & mask)) >>> 0 : value) };
+  });
+  const changed = new Set();
+  for (let i = 1; i < snaps.length; i++) {
+    const a = new Uint32Array(snaps[i - 1].buffer), b = new Uint32Array(snaps[i].buffer);
+    for (let w = 0; w < a.length; w++) if (a[w] !== b[w]) for (let k = 4 * w; k < 4 * w + 4; k++) if (snaps[i - 1][k] !== snaps[i][k]) changed.add(k);
+  }
+  const mem = [], covered = new Set();
+  for (const a of [...changed].sort((p, q) => p - q)) {
+    if (covered.has(a) || isCode[a]) continue;
+    for (const size of [4, 2, 1]) {
+      const v = snaps.map((s) => read(s, a, size)), mod = 256 ** size, step = (v[1] - v[0] + mod) % mod;
+      if (!step || v.some((x, i) => i && (x - v[i - 1] + mod) % mod !== step)) continue;
+      mem.push({ a, size, step });
+      for (let i = 0; i < size; i++) covered.add(a + i);
+      break;
+    }
+  }
+  const tops = heads.map((h) => (h.sw >> 11) & 7), top = (tops[1] - tops[0]) & 7;
+  return { r, mem, top: tops.every((t, i) => !i || ((t - tops[i - 1]) & 7) === top) ? top : 0 };
+}
+
+/** The FPU's registers and tags with TOP moved by `n`: the logical stack stays. */
+function turned(state, n) {
+  if (!(n & 7)) return {};
+  const st = new BigUint64Array(8);
+  let tw = 0;
+  for (let i = 0; i < 8; i++) {
+    const to = (i + n) & 7;
+    st[to] = state.st[i];
+    tw |= ((state.tw >> (2 * i)) & 3) << (2 * to);
+  }
+  return { st, tw };
+}
+
+/** Is the chunk's result what the machine would do from `now`? '' if so, else why not. */
+function check(m, r, start, base, now, live, memory, isCode) {
+  // what it read: the same as now (`start` had the counters set in `memory`)
+  const counted = new Map();
+  for (const [a, size, value] of start.mem) for (let i = 0; i < size; i++) counted.set(a + i, (value >>> (8 * i)) & 255);
+  for (let i = 0; i < r.exposed.length; i += 2) {
+    for (let bits = r.exposed[i + 1], k = 0; bits; bits >>>= 1, k++) {
+      if (!(bits & 1)) continue;
+      const a = 32 * r.exposed[i] + k;
+      if ((counted.get(a) ?? memory[a]) !== m.physMem[a]) return `an iteration reads what an earlier one writes (${a.toString(16).padStart(5, '0')}h)`;
+    }
+  }
+  for (const w of r.writes) if (isCode[w >>> 8]) return 'it writes into its own code';
+  if (!live) return ''; // (the first chunk starts with the machine's own state)
+  // what it started with: the batch's state with the counters advanced
+  const { mask, readsStatus } = live;
+  if (!sameLive(mask, now, { r: start.r, fl: base.fl })) return 'a register or flag carries a value on to the next iteration';
+  const st = start.st ?? base.st, tw = start.tw ?? base.tw;
+  if (((now.sw >> 11) & 7) !== start.top) return "the FPU's stack top moves unevenly";
+  if (tw !== now.tw || base.cw !== now.cw || st.some((v, i) => ((tw >> (2 * i)) & 3) !== 3 && v !== now.st[i])) return 'the FPU carries a value on';
+  if (readsStatus && ((base.sw ^ now.sw) & 0x4700)) return 'the FPU status carries a value on';
+  return '';
+}
+
+/** A chunk's writes and end state. */
+function apply(m, r) {
+  let first = -1, last = -2;
+  const flush = () => { if (first >= 0) m.x.pa_jit_written(first, last - first + 1); };
+  for (const w of r.writes) {
+    const a = w >>> 8;
+    m.physMem[a] = w & 255;
+    if (a !== last + 1) { flush(); first = a; }
+    last = a;
+  }
+  flush();
+  // (exception flags are sticky: they add up)
+  const sticky = getState(m).sw & 0x7f;
+  setState(m, { ...r.state, sw: r.state.sw | sticky });
+  m.cpu.icount += r.instructions;
+}

@@ -144,8 +144,13 @@ EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
   return jitLayout;
 }
 // a range of a loop's iterations (see Machine::loopHead): head and exit as cs << 16 | ip, or 0xffffffff for none
-EXPORT(pa_loop) void pa_loop(uint32_t head, uint32_t exit) { M.loopHead = head; M.loopExit = exit; M.loopLeft = 0; }
+EXPORT(pa_loop) void pa_loop(uint32_t head, uint32_t exit, int contain) { M.loopHead = head; M.loopExit = exit; M.loopLeft = 0; M.loopContain = contain != 0; }
+EXPORT(pa_loop_room) double pa_loop_room() { return M.loopRoom(); }
 EXPORT(pa_loop_left) uint32_t *pa_loop_left() { return &M.loopLeft; }
+// read tracking (see CPU::tracking): on/off; the two bitmaps
+EXPORT(pa_track) void pa_track(int on) { M.cpu.tracking = on != 0; }
+EXPORT(pa_track_read) uint8_t *pa_track_read() { return M.cpu.trackR; }
+EXPORT(pa_track_written) uint8_t *pa_track_written() { return M.cpu.trackW; }
 // in/out from compiled code (imported by every compiled module)
 EXPORT(pa_jit_in) uint32_t pa_jit_in(uint32_t port, int sz, uint32_t done) { return M.jitIn(port, sz, done); }
 EXPORT(pa_jit_out) void pa_jit_out(uint32_t port, int sz, uint32_t v, uint32_t done) { M.jitOut(port, sz, v, done); }
