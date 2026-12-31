@@ -49,9 +49,9 @@ export class LoopPool {
    * as usual, from a correct state) or 'stopped' (run() returned something else: `result`). The machine can simply run
    * on afterwards, whatever the status.
    */
-  async run(m, loop, { keep = false, longest = Infinity, atLeast = 0, shape = null } = {}) {
+  async run(m, loop, { keep = false, longest = Infinity, atLeast = 0, shape = null, pause = null } = {}) {
     const stats = { status: 'done', reason: '', iterations: 0, serial: 0, batches: 0 };
-    const end = (status, reason = '') => { if (!keep || status !== 'done') m.setLoop(null); return Object.assign(stats, { status, reason }); };
+    const end = (status, reason = '') => { if (!keep || (status !== 'done' && status !== 'paused')) m.setLoop(null); return Object.assign(stats, { status, reason }); };
     if (!fits(m)) return end('rejected', 'not plain real mode, or a planar screen');
     const { cs } = loop, key = (ip) => cs * 0x10000 + ip, exit = loop.exit;
     const mem = m.mem, reg = region((a) => mem[a], cs, loop.head, 400, 100, { head: key(loop.head), exit: key(exit), contain: true });
@@ -103,6 +103,8 @@ export class LoopPool {
     const seen = [];
     for (let stops = 0; ;) {
       if (!fits(m)) return end('rejected', 'the machine left plain real mode');
+      // (between batches the machine is at the head: the caller may want it back, to go on with the loop later)
+      if (stats.batches && pause?.()) return end('paused');
       const size = Math.max(1, Math.round(this.chunk / per));
       const base = getState(m), memory = m.physMem.slice(0, MEM);
       const plan = cut_(done, size, shape, this.helpers.length);

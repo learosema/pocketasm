@@ -77,10 +77,14 @@ export class LoopRunner {
     this.disarm();
   }
 
-  /** Like machine.run(budget); resolves to what run() returns. */
-  async run(budget) {
+  /**
+   * Like machine.run(budget); resolves to what run() returns. A loop on the helpers is left for later at the end of a
+   * batch once the budget is used up, or when `wanted()` says the machine is needed.
+   */
+  async run(budget, wanted = null) {
     const m = this.m, end = m.cpu.icount + budget;
-    while (m.cpu.icount < end) {
+    this.pause = () => m.cpu.icount >= end || !!wanted?.();
+    while (m.cpu.icount < end && !(wanted?.())) {
       this.choose();
       const res = m.run(Math.min(this.slice, end - m.cpu.icount));
       if (res === 'loop') {
@@ -103,11 +107,12 @@ export class LoopRunner {
     this.stats.tried++;
     // (one that has paid before isn't asked again how much is left: a frame's loop comes round all the time)
     const before = this.m.cpu.icount;
-    const r = await this.pool.run(this.m, { cs: l.cs, head: l.head, exit: l.exit }, { keep: true, longest: this.longest, atLeast: l.paid ? 0 : this.atLeast, shape: l.shape });
+    const r = await this.pool.run(this.m, { cs: l.cs, head: l.head, exit: l.exit }, { keep: true, longest: this.longest, atLeast: l.paid ? 0 : this.atLeast, shape: l.shape, pause: this.pause });
     // (how long it was and where it stopped, for the next visit; a shape that doesn't fit only costs time)
     l.shape = r.shape ?? l.shape;
     l.paid ||= r.iterations > 0;
     // copying the memory to the helpers costs a few million instructions' time: a loop that does less a visit doesn't pay
+    if (r.status === 'paused') { this.stats.iterations += r.iterations; this.stats.serial += r.serial; return; } // (still armed)
     if (r.status === 'done' && this.m.cpu.icount - before < 2 * this.atLeast) l.short = (l.short ?? 0) + 1;
     else l.short = 0;
     if (l.short >= STRIKES) { this.stats.iterations += r.iterations; this.stats.serial += r.serial; this.giveUp('its visits are too short to pay'); return; }

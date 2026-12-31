@@ -16,6 +16,7 @@ import { Drive, ATTR } from './dosfs.js';
 import { DiskDrive } from './diskdrive.js';
 import { MEM_SIZE } from '../x86.js';
 import { collectPrograms } from '../collect.js';
+import { createLoops } from './loops/app.js';
 
 const m = new Machine();
 m.jitEnabled = true; // (compiled hot code: on by default, Settings can turn it off)
@@ -108,6 +109,14 @@ const MAX_SLICE_MS = 25; // stop a time slice after this long, so messages (paus
 
 let fontSent = -1; // font RAM version the UI has
 
+/** How many workers are helping right now (0: none lately). */
+function loopsBusy() {
+  if (!loops) return 0;
+  const n = loops.runner.stats.iterations;
+  if (n !== loopsSeen) { loopsSeen = n; loopsAt = performance.now(); }
+  return performance.now() - loopsAt < LOOPS_SHOWN_MS ? loops.count : 0;
+}
+
 function snapshot() {
   sendFsChanges();
   const buf = free.pop() || new ArrayBuffer(MEM_SIZE);
@@ -133,6 +142,7 @@ function snapshot() {
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
       batch: m.batch?.info ?? null,
+      loops: loopsBusy(),
       reading: m.dos.waiting && performance.now() - m.dos.waiting.since > DISK_SHOWN_MS ? m.dos.waiting.path : null,
       mouse: m.mouse, fpu: m.fpu, sse: m.sse, pm: m.pm,
       memWin: memWin ? { addr: memWin.addr, ...m.peekLinear(memWin.addr, memWin.len) } : null,
@@ -155,6 +165,44 @@ function pace(busy, span, dropped, idle, ran) {
   paceBusy = paceSpan = paceRan = 0; paceDropped = false;
 }
 
+// Loops on several cores (experimental, a setting on the DEV channel; Max speed only, where faster is what's asked):
+// the finder stands in for m.run(). A slice with it waits for helpers, so it holds the command queue: a command that
+// comes meanwhile asks for the machine (`wanted`) and gets it at the end of the running batch.
+let loops = null, loopsStarting = null, wanted = false, debt = 0, loopsSeen = 0, loopsAt = -1e9;
+const LOOPS_SHOWN_MS = 2000;
+function setLoops(on) {
+  if (!on) {
+    loopsStarting = null;
+    loops?.close();
+    loops = null;
+    return;
+  }
+  const mine = createLoops(m, (text) => console.log(`loops: ${text}`)).then((made) => {
+    if (loopsStarting !== mine) { made?.close(); return; } // (turned off meanwhile)
+    loops = made;
+    if (!made) console.log('loops: not on this device');
+  }).catch((err) => console.error(err));
+  loopsStarting = mine; // (the program goes on while the workers start)
+}
+/** The debugger takes over: nothing may stay armed. */
+function disarmLoops() { loops?.runner.disarm(); }
+const useLoops = () => loops && autoSpeed && frameDiv === 1 && !m.breakpoints.size && !m.batch;
+
+async function sliceWithHelpers(now, dt) {
+  const ic0 = m.cpu.icount - m.idled, before = m.cpu.icount, budget = dt * (m.ipf * 70 / 1000) - debt;
+  let res = 'ok';
+  try {
+    if (budget > 0) res = await loops.runner.run(Math.ceil(budget), () => wanted);
+  } catch (err) { // (a helper failed: the machine is in a correct state, and goes on alone)
+    console.error(err);
+    setLoops(false);
+  }
+  checkPrograms();
+  // a loop's visit can be much more than the slice: the next ones make up for it, up to a fifth of a second
+  debt = Math.min(Math.max(0, m.cpu.icount - before - budget), m.ipf * 14);
+  finishSlice(res, now, dt, false, ic0);
+}
+
 const JIT_DRAIN_MS = 4;
 function tick() {
   timer = 0;
@@ -163,6 +211,11 @@ function tick() {
   let dropped = false;
   const dt = Math.min(now - last, 100);
   last = now;
+  if (useLoops()) {
+    timer = -1; // (no other tick while this one is in the queue)
+    queue = queue.then(() => { wanted = false; return sliceWithHelpers(now, dt); }).catch((err) => console.error(err));
+    return;
+  }
   let budget = dt * (m.ipf * 70 / frameDiv / 1000);
   const ic0 = m.cpu.icount - m.idled; // (instructions executed, not time skipped in hlt)
   let res = 'ok';
@@ -177,10 +230,17 @@ function tick() {
     if (res !== 'ok' && res !== 'wait') break;
     if (performance.now() - now > MAX_SLICE_MS) { dropped = budget > 0; break; } // too slow for real time: drop the rest
   }
+  finishSlice(res, now, dt, dropped, ic0);
+}
+
+/** What follows a time slice: sound, the picture, the pace and the next slice. */
+function finishSlice(res, now, dt, dropped, ic0) {
+  timer = 0;
   sendAudio();
   sendMidi();
   if (res !== 'ok' && res !== 'wait') {
     running = false;
+    disarmLoops();
     snapshot();
     postMessage({ type: 'stop', result: res });
     return;
@@ -189,7 +249,7 @@ function tick() {
   const t = performance.now();
   if (snapWanted ? t - lastSnap >= FRAME_MIN_MS : t - lastPull > PULL_TIMEOUT_MS && t - lastSnap > 15) snapshot();
   pace(performance.now() - now - jitMs, dt, dropped, res === 'wait' || !!m.cpu.halted, m.cpu.icount - m.idled - ic0); // (compiling isn't the program's speed)
-  timer = setTimeout(tick, 1);
+  if (running) timer = setTimeout(tick, 1);
 }
 
 /** Passes the speaker samples of the last time slice to the AudioWorklet (not in slow motion, not when muted). */
@@ -277,6 +337,8 @@ const COMMANDS = {
   async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, collect = false }) {
     running = false;
     COMMANDS.collectStop();
+    loops?.runner.reset();
+    debt = 0;
     await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch, segment });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
@@ -306,6 +368,7 @@ const COMMANDS = {
     const lazy = (l) => (m.dos.drives[l]?.lazy ? m.dos.drives[l] : null);
     for (const [l, dir] of Object.entries(state.dos.cwd)) await lazy(l)?.ready(dir ? dir + '\\X' : 'X');
     for (const { letter, path } of state.files || []) await lazy(letter)?.ready(path);
+    loops?.runner.reset();
     m.loadState(state);
     written.clear();
     for (const c of state.files || []) {
@@ -368,7 +431,7 @@ const COMMANDS = {
     if (!(auto && autoSpeed)) m.ipf = auto ? AUTO_START : ipf; // (Max keeps the speed it found)
     autoSpeed = auto; frameDiv = fd; paceBusy = paceSpan = paceRan = 0; paceDropped = false; paceHistory.length = 0;
   },
-  breakpoints({ list, sources = {} }) { bpList = list; bpSources = sources; setBreakpoints(); },
+  breakpoints({ list, sources = {} }) { bpList = list; bpSources = sources; disarmLoops(); setBreakpoints(); },
   key({ scancode, ascii, down }) { m.keyRaw(scancode, ascii, down); },
   mouse({ to, by, buttons }) {
     if (to) m.mouseTo(to[0], to[1]);
@@ -376,9 +439,10 @@ const COMMANDS = {
     if (buttons !== undefined) m.mouseButtons(buttons);
   },
   go() { startRunning(); },
-  pause() { running = false; m.until = null; },
+  pause() { running = false; m.until = null; disarmLoops(); },
   async step() {
     running = false;
+    disarmLoops();
     let r = m.stepOne();
     // a DOS call that reads a disk is one step (if the disk doesn't answer for a while, the next step goes on waiting)
     for (const end = performance.now() + STEP_WAIT_MS; r === 'wait' && m.dos.waiting && performance.now() < end; r = m.stepOne()) {
@@ -388,6 +452,7 @@ const COMMANDS = {
   },
   stepOver({ nextAddr }) {
     running = false;
+    disarmLoops();
     const r = m.stepOver(nextAddr);
     checkPrograms();
     if (r === 'running') startRunning();
@@ -397,6 +462,8 @@ const COMMANDS = {
   mute({ on }) { muted = !!on; },
   midiMode({ mode }) { m.midiMode = mode; },
   jit({ on }) { m.jitEnabled = on; },
+  multicore({ on }) { setLoops(on); },
+  loopStats() { return loops ? { count: loops.count, ...loops.runner.stats } : null; },
   jitStats() { return { on: m.jitEnabled, ...m.jitStats() }; },
   midiIn({ bytes }) { for (const b of bytes) m.midiIn(b); },
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
@@ -412,7 +479,7 @@ const COMMANDS = {
 };
 let memWin = null;
 
-const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
+const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'multicore', 'loopStats', 'frame']); // no snapshot needed afterwards
 
 const EDITS = new Set(['edit', 'save', 'make', 'rename', 'remove', 'count', 'refresh']);
 const ASIDE = new Set(['applyDisk', 'listDisk', 'readDisk', 'editDisk']);
@@ -424,6 +491,7 @@ onmessage = (e) => {
     (async () => COMMANDS[msg.cmd](msg))().then((result) => postMessage({ type: 'reply', id: msg.id, result, error: null }), (err) => postMessage({ type: 'reply', id: msg.id, error: err.message }));
     return;
   }
+  if (msg.cmd !== 'frame' && msg.cmd !== 'buffer') wanted = true;
   queue = queue.then(async () => {
     const fn = COMMANDS[msg.cmd];
     let result, error = null;
