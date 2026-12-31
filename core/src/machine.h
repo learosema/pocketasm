@@ -353,6 +353,7 @@ private:
   uint16_t keyBuf[16]; uint32_t keyLen = 0;
   uint8_t scanQ[256]; uint32_t scanHead = 0, scanLen = 0;
   uint32_t lastScan = 0, keyShift = 0;
+  uint8_t scanFull = 0; // the byte at port 60h hasn't been read (port 64h, bit 0)
   uint8_t untilOn = 0;
   uint32_t untilCs = 0, untilIp = 0, untilSp = 0;
   double audioRate = 0, audioStep = 0, audioPos = 0;

@@ -104,7 +104,7 @@ graphics modes.
 | `40h`–`43h` | 8254 PIT | counters 0–2, control word at `43h` (modes 0–5, latch, read-back) |
 | `60h` | keyboard | the last scan code (bit 7 set = key released) |
 | `61h` | system control | bit 0 = timer 2 gate, bit 1 = speaker on, bit 4 = refresh toggle (~15 µs), bit 5 = timer 2 output |
-| `64h` | keyboard controller | bit 0 = a byte is waiting |
+| `64h` | keyboard controller | bit 0 = a byte is waiting to be read at `60h` |
 | `220h`–`22Fh` | Sound Blaster 2.0 DSP | `226h` reset, `22Ah` read, `22Ch` write / status, `22Eh` read status + IRQ acknowledge; `228h`/`229h` OPL2 |
 | `330h`, `331h` | MPU-401 MIDI (UART mode) | `330h` data, `331h` status (bit 6 = 0: ready, bit 7 = 0: data to read) / command (`FFh` reset, `3Fh` UART) |
 | `388h`, `389h` | OPL2 (AdLib) | `388h` register index / status, `389h` data |
@@ -113,6 +113,9 @@ graphics modes.
 | `3DAh` | VGA status | bit 3 = vertical retrace |
 
 Other ports read `FFh`; writes to them are ignored.
+
+Each key byte raises IRQ 1. While interrupts are off (`cli`), the PIC holds the request and delivers it after `sti`;
+a program that polls the ports with them off instead gets the next byte once it has read this one.
 
 ## Protected mode
 

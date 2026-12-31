@@ -154,6 +154,7 @@ void Machine::reset() {
   keyLen = 0;
   scanHead = 0; scanLen = 0;
   lastScan = 0;
+  scanFull = 0;
   keyShift = 0;
   outLen = 0;
   clearText();
@@ -277,15 +278,20 @@ bool Machine::events() {
   if (now >= irq0Next) { pic.raise(0); irq0Next = pit.ch[0].nextRise(now); }
   const double sbNext = sb.nextEvent();
   if (now >= sbNext) sb.advance(now);
-  if (scanLen && !(pic.irr & 2) && !pic.inService(1)) {
-    if (pic.masked(1) || !(cpu.fl & IF)) lastScan = scanPop(); // no IRQ: the byte just appears at port 60h
-    else pic.raise(1);
+  if (scanLen && !pic.inService(1)) {
+    // The byte appears at port 60h and raises IRQ 1, which the PIC holds while interrupts are off (CLI). A program that
+    // polls the port with them off gets the next byte once it has read this one.
+    const bool masked = pic.masked(1), pending = pic.irr & 2;
+    if (masked || !pending || (!(cpu.fl & IF) && !scanFull)) {
+      lastScan = scanPop();
+      scanFull = 1;
+      if (!masked) pic.raise(1);
+    }
   }
   bool delivered = false;
   if ((cpu.fl & IF) && !noIrq && !cpu.shadow) {
     const int irq = pic.pending();
     if (irq >= 0) {
-      if (irq == 1 && scanLen) lastScan = scanPop();
       const int vec = pic.acknowledge(irq);
       cpu.halted = 0;
       cpu.ipStart = cpu.ip; cpu.spStart = cpu.r[4]; cpu.spIc = cpu.icount; // (between instructions: a fault while delivering goes back here)
@@ -335,13 +341,13 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
     case 0xa0: return 0;
     case 0xa1: return slaveImr;
     case 0x40: case 0x41: case 0x42: case 0x43: return pit.read(p, pitNow());
-    case 0x60: return lastScan;
+    case 0x60: scanFull = 0; return lastScan;
     case 0x61: {
       // bit 4 toggles with every DRAM refresh (~15 µs; programs use it for short delays), bit 5 = timer 2 output
       const double now = pitNow();
       return (port61 & 0x0f) | ((uint64_t(now / 18) & 1) ? 0x10 : 0) | (pit.ch[2].out(now) ? 0x20 : 0);
     }
-    case 0x64: return 0x1c | (scanLen ? 1 : 0);
+    case 0x64: return 0x1c | (scanLen || scanFull ? 1 : 0);
     case 0x92: return cpu.a20 ? 2 : 0; // system control port A: bit 1 = A20
     case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08:
       sb.advance(pitNow()); return dma.read(p);
