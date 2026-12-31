@@ -103,7 +103,9 @@ export class LoopRunner {
     this.stats.tried++;
     // (one that has paid before isn't asked again how much is left: a frame's loop comes round all the time)
     const before = this.m.cpu.icount;
-    const r = await this.pool.run(this.m, { cs: l.cs, head: l.head, exit: l.exit }, { keep: true, longest: this.longest, atLeast: l.paid ? 0 : this.atLeast });
+    const r = await this.pool.run(this.m, { cs: l.cs, head: l.head, exit: l.exit }, { keep: true, longest: this.longest, atLeast: l.paid ? 0 : this.atLeast, shape: l.shape });
+    // (how long it was and where it stopped, for the next visit; a shape that doesn't fit only costs time)
+    l.shape = r.shape ?? l.shape;
     l.paid ||= r.iterations > 0;
     // copying the memory to the helpers costs a few million instructions' time: a loop that does less a visit doesn't pay
     if (r.status === 'done' && this.m.cpu.icount - before < 2 * this.atLeast) l.short = (l.short ?? 0) + 1;

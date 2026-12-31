@@ -49,7 +49,7 @@ export class LoopPool {
    * as usual, from a correct state) or 'stopped' (run() returned something else: `result`). The machine can simply run
    * on afterwards, whatever the status.
    */
-  async run(m, loop, { keep = false, longest = Infinity, atLeast = 0 } = {}) {
+  async run(m, loop, { keep = false, longest = Infinity, atLeast = 0, shape = null } = {}) {
     const stats = { status: 'done', reason: '', iterations: 0, serial: 0, batches: 0 };
     const end = (status, reason = '') => { if (!keep || status !== 'done') m.setLoop(null); return Object.assign(stats, { status, reason }); };
     if (!fits(m)) return end('rejected', 'not plain real mode, or a planar screen');
@@ -88,7 +88,9 @@ export class LoopPool {
     if (!counters.mem.length && counters.r.every((c) => !c.step)) return end('rejected', 'it only waits');
     // is there enough left to be worth it? The first part of it runs here, and finds out
     if (atLeast) {
-      at = step(Math.ceil(atLeast / per));
+      // (with a limit: a head that's also an inner loop's counts differently from what was measured)
+      at = step(Math.ceil(atLeast / per), atLeast * 8);
+      if (at === 'ok') return end('rejected', 'it goes on and on without coming round');
       if (at === 'exit') return end('rejected', 'too little to do');
       if (at !== 'head') return ahead(at);
     }
@@ -96,11 +98,14 @@ export class LoopPool {
     // (a program that draws frames comes back to the same loop: the helpers keep their compiled code)
     const id = JSON.stringify([loop, code]);
     if (id !== this.loop) { this.loop = id; await Promise.all(this.helpers.map((h) => h.ask({ do: 'loop', loop, code }))); }
+    // where this visit is, in iterations since the batches began; and what's seen of its shape for the next one
+    let done = 0;
+    const seen = [];
     for (let stops = 0; ;) {
       if (!fits(m)) return end('rejected', 'the machine left plain real mode');
       const size = Math.max(1, Math.round(this.chunk / per));
       const base = getState(m), memory = m.physMem.slice(0, MEM);
-      const chunks = this.helpers.length * PER_HELPER;
+      const plan = cut_(done, size, shape, this.helpers.length);
       /** the state the chunk `offset` iterations on starts with: the batch's, the counters advanced */
       const from = (offset) => ({
         r: Uint32Array.from(base.r, (v, n) => counters.r[n].at(v, offset)),
@@ -111,17 +116,18 @@ export class LoopPool {
       await Promise.all(this.helpers.map((h) => h.ask({ do: 'batch', mem: memory.buffer, state: base })));
       // the results in order, each as soon as it and those before it are there: the helpers work on copies, so the real
       // machine can move on meanwhile. A chunk that stopped is finished here, and the next checked against what that gave.
-      const results = new Array(chunks);
-      let next = 0, cut = chunks, applied = 0, failed = '', finished = false, left = false, ticked = false, stale = false;
+      const results = new Array(plan.length);
+      let length = 0;
+      let next = 0, cut = plan.length, applied = 0, failed = '', finished = false, left = false, ticked = false, stale = false;
       const drain = () => {
-        for (; applied < cut && results[applied] && !failed && !finished && !left && !stale; applied++) {
-          const r = results[applied];
+        for (; applied < cut && (results[applied] || plan[applied].here) && !failed && !finished && !left && !stale; applied++) {
+          const { offset, count, here: ours } = plan[applied], r = ours ? { end: 'stop', done: 0 } : results[applied];
           if (r.end === 'bad') { failed = 'a chunk did not come to an end'; break; }
           // a chunk that would run past the next timer or sound event is run here instead: the interrupt then comes at
           // the same instruction as ever
           const late = r.done && r.instructions >= m.x.pa_loop_room();
           if (r.done && !late) {
-            const why = check(m, r, from(applied * size), base, getState(m), applied ? live : null, memory, isCode);
+            const why = check(m, r, from(offset - done), base, getState(m), applied ? live : null, memory, isCode);
             // (after an interrupt, the copies the helpers work on may be out of date: a new batch then)
             if (why) { if (ticked) stale = true; else failed = why; break; }
             apply(m, r);
@@ -129,32 +135,60 @@ export class LoopPool {
             per = Math.max(1, Math.round(r.instructions / r.done));
           }
           finished = r.end === 'exit' && !late;
+          if (finished) length = offset + r.done;
           if (!late && r.end !== 'stop') continue;
-          if (late) ticked = true; else stops++;
-          const here = late ? size : size - r.done; // (with the iteration a helper must not run)
+          if (late) ticked = true; else if (!ours) { stops++; seen.push(offset + r.done); }
+          else seen.push(offset);
+          const here = late ? count : count - r.done; // (with the iteration a helper must not run)
           stats.serial += here;
-          at = step(here);
-          if (at === 'exit') finished = true; else if (at !== 'head') left = true;
+          at = step(here, here * per * 30 + 1_000_000);
+          if (at === 'exit') { finished = true; length = offset + count; } else if (at !== 'head') left = true;
           // (more here than on the helpers: not worth the copying)
-          if (stops + (ticked ? 1 : 0) >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
+          if (stops >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
         }
       };
       // whoever is free takes the next chunk. Each helper has a second one waiting, so that it doesn't stand idle while
       // the real machine checks and applies, or runs a chunk itself
       await Promise.all([...this.helpers, ...this.helpers].map(async (h) => {
         while (next < cut && !failed && !finished && !left && !stale) {
-          const i = next++;
-          results[i] = await h.ask({ do: 'chunk', from: from(i * size), count: size, budget: size * per * 30 + 1_000_000 });
+          const i = next++, { offset, count, here } = plan[i];
+          if (here) { drain(); continue; }
+          results[i] = await h.ask({ do: 'chunk', from: from(offset - done), count, budget: count * per * 30 + 1_000_000 });
           if (results[i].end === 'exit' || results[i].end === 'bad') cut = Math.min(cut, i + 1); // (nothing after this one counts)
           drain();
         }
       }));
       stats.batches++;
+      drain(); // (an iteration that's ours may be the last of the plan)
+      // on to where the next batch begins
+      const last = plan[applied - 1];
+      if (last) done = last.offset + last.count;
       if (left) return ahead(at);
       if (failed) return end('rejected', failed);
-      if (finished) return end('done');
+      if (finished) { stats.shape = { length, stops: [...new Set(seen)].slice(0, 16) }; return end('done'); }
     }
   }
+}
+
+/**
+ * The chunks of a batch that begins `from` iterations into the visit: [{ offset, count, here }]. With the shape of the
+ * visit before ({ length, stops }), nothing is computed past its end, the chunks are cut where one had to stop, and
+ * the iteration that did it is run on the real machine (`here`). A shape that no longer holds costs time, no more: every
+ * chunk is checked as before.
+ */
+function cut_(from, size, shape, helpers) {
+  const plan = [], end = shape && shape.length > from ? shape.length : Infinity;
+  const stops = new Set(end < Infinity ? shape.stops : []);
+  // (of a loop whose length is known, several chunks each, so that they finish about together)
+  const step = end < Infinity ? Math.max(1, Math.min(size, Math.ceil((end - from) / (helpers * 6)))) : size;
+  for (let offset = from; offset < end && plan.length < helpers * PER_HELPER;) {
+    if (stops.has(offset)) { plan.push({ offset, count: 1, here: true }); offset++; continue; }
+    let count = Math.min(step, end - offset);
+    for (const s of stops) if (s > offset && s < offset + count) count = s - offset;
+    plan.push({ offset, count, here: false });
+    offset += count;
+  }
+  return plan;
 }
 
 const read = (mem, a, size) => { let v = 0; for (let i = size - 1; i >= 0; i--) v = v * 256 + mem[a + i]; return v; };
