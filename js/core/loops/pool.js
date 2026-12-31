@@ -130,8 +130,9 @@ export class LoopPool {
           if (stops + (ticked ? 1 : 0) >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
         }
       };
-      // whoever is free takes the next chunk
-      await Promise.all(this.helpers.map(async (h) => {
+      // whoever is free takes the next chunk. Each helper has a second one waiting, so that it doesn't stand idle while
+      // the real machine checks and applies, or runs a chunk itself
+      await Promise.all([...this.helpers, ...this.helpers].map(async (h) => {
         while (next < cut && !failed && !finished && !left && !stale) {
           const i = next++;
           results[i] = await h.ask({ do: 'chunk', from: from(i * size), count: size, budget: size * per * 30 + 1_000_000 });
