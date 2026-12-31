@@ -31,8 +31,8 @@ const K = { ADD: 1, SUB: 2, LOG: 3, INC: 4, DEC: 5, ADC1: 6, SBB1: 7 };
 const SC = { 1: 1, 2: 2, 4: 3 };
 const MASK = { 1: 0xff, 2: 0xffff, 4: -1 };
 // functions: the imports first
-const F_IN = 0, F_OUT = 1, F_VGA_RD = 2, F_VGA_WR = 3, F_RUN = 4, F_MAT = 5, F_LD16 = 6, F_ST16 = 7, F_LD32 = 8, F_ST32 = 9,
-  F_SHIFT = 10, F_SHD = 11, F_VLD8 = 12, F_VST8 = 13;
+const F_IN = 0, F_OUT = 1, F_VGA_RD = 2, F_VGA_WR = 3, F_ATAN2 = 4, F_COS = 5, F_RUN = 6, F_MAT = 7, F_LD16 = 8, F_ST16 = 9,
+  F_LD32 = 10, F_ST32 = 11, F_SHIFT = 12, F_SHD = 13, F_VLD8 = 14, F_VST8 = 15;
 // globals: the flags a helper computed; the VGA window while the VGA is planar (else a start beyond memory, length 0)
 const G_FL = 0, G_VLO = 1, G_VL = 2;
 const NO_VGA = 0x40000000;
@@ -443,6 +443,18 @@ export function generate(reg, lay, { chain = false } = {}) {
         f.get(st(0)); if (x.f === 'sqrt') f.e(OP.f64_sqrt); else round();
         f.set(L.xr); nan(L.xr); rare();
         commit(); put(0, L.xr);
+        return;
+      case 'patan': { // ST(1) = atan2(ST(1), ST(0)), then pop (only NaN operands give a NaN)
+        const a = st(0), b = st(1);
+        f.get(b).get(a).call(F_ATAN2).set(L.xr);
+        nan(L.xr); rare();
+        commit(); pop(1); put(0, L.xr);
+        return;
+      }
+      case 'cos':
+        f.get(st(0)).e(OP.f64_abs).f64(2 ** 63).e(OP.f64_lt, OP.i32_eqz); rare(); // (C2 set then; infinity, NaN)
+        f.get(st(0)).call(F_COS).set(L.xr);
+        commit(); f.get(L.sw).k(~0x400).e(OP.i32_and).set(L.sw); put(0, L.xr);
         return;
       case 'cmov': {
         cond(x.cc); f.set(L.t);
@@ -1013,8 +1025,8 @@ export function generate(reg, lay, { chain = false } = {}) {
   const i32 = T.i32;
   return module({
     types: [[[i32, i32, i32], [i32]], [[i32, i32, i32, i32, i32], [i32]], [[i32, i32], [i32]], [[i32, i32, i32], [i32]], [[i32, i32, i32, i32], []],
-      [[i32, i32, i32, i32, i32, i32], [i32]], [[i32], [i32]], [[i32, i32], []]],
-    funcImports: [['env', 'io_in', 3], ['env', 'io_out', 4], ['env', 'vga_rd', 6], ['env', 'vga_wr', 7]],
+      [[i32, i32, i32, i32, i32, i32], [i32]], [[i32], [i32]], [[i32, i32], []], [[T.f64, T.f64], [T.f64]], [[T.f64], [T.f64]]],
+    funcImports: [['env', 'io_in', 3], ['env', 'io_out', 4], ['env', 'vga_rd', 6], ['env', 'vga_wr', 7], ['env', 'atan2', 8], ['env', 'cos', 9]],
     table: chain,
     globals: [[i32, 0], [i32, NO_VGA], [i32, 0]],
     funcs: [

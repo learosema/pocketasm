@@ -1,4 +1,5 @@
 // api.cpp - the C interface that js/core/machine.js uses. One Machine per wasm instance.
+#include <cmath>
 #include "machine.h"
 
 using namespace pa;
@@ -147,6 +148,10 @@ EXPORT(pa_jit_in) uint32_t pa_jit_in(uint32_t port, int sz, uint32_t done) { ret
 EXPORT(pa_jit_out) void pa_jit_out(uint32_t port, int sz, uint32_t v, uint32_t done) { M.jitOut(port, sz, v, done); }
 EXPORT(pa_jit_vga_read) uint32_t pa_jit_vga_read(uint32_t a) { return M.jitVgaRead(a); }
 EXPORT(pa_jit_vga_write) void pa_jit_vga_write(uint32_t a, uint32_t v) { M.jitVgaWrite(a, v); }
+// fpatan and fcos from compiled code: the interpreter's own functions (fpu.cpp), so the results are the same bit for bit
+// (the host's Math.atan2 and Math.cos need not be)
+EXPORT(pa_jit_atan2) double pa_jit_atan2(double y, double x) { return std::atan2(y, x); }
+EXPORT(pa_jit_cos) double pa_jit_cos(double x) { return std::cos(x); }
 static double jitStats[2];
 EXPORT(pa_jit_stats) double *pa_jit_stats() { jitStats[0] = M.jitRuns; jitStats[1] = M.jitInstr; return jitStats; }
 EXPORT(pa_step_one) int pa_step_one() { return M.stepOne(); }

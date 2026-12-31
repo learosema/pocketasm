@@ -25,7 +25,7 @@ export class Jit {
     this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
     this.table = x.__indirect_function_table;
     this.chain = TAIL_CALLS; // (chained regions: see codegen.js chainExit)
-    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out, vga_rd: x.pa_jit_vga_read, vga_wr: x.pa_jit_vga_write, tbl: x.__indirect_function_table } };
+    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out, vga_rd: x.pa_jit_vga_read, vga_wr: x.pa_jit_vga_write, atan2: x.pa_jit_atan2, cos: x.pa_jit_cos, tbl: x.__indirect_function_table } };
     this.free = [];            // table slots to reuse
     this.regions = new Set();  // { cs, ip, slot, lins }
     this.byChunk = new Map();  // 256-byte chunk of linear memory -> the regions with code in it

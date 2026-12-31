@@ -174,10 +174,13 @@ Identical to the interpreter over 630 to 980 million instructions of each progra
 ## The FPU (#218)
 
 Compiled: loads and stores of 32- and 64-bit reals and 16-, 32- and 64-bit integers, the constants, `fadd`/`fsub`/`fmul`/
-`fdiv` in all forms, all compares, `fxch`, `fchs`, `fabs`, `fsqrt`, `frndint`, `fcmovcc`, `ffree`, `fincstp`/`fdecstp`,
-`fnclex`, `fldcw`, `fnstcw`, `fnstsw`, `fwait`. Everything else ends the region (sine, `fpatan` and the like, 80-bit and
-BCD operands, `fxam`, `fprem`, `fscale`, `fxtract`, `fninit`, the environment).
+`fdiv` in all forms, all compares, `fxch`, `fchs`, `fabs`, `fsqrt`, `frndint`, `fpatan`, `fcos`, `fcmovcc`, `ffree`,
+`fincstp`/`fdecstp`, `fnclex`, `fldcw`, `fnstcw`, `fnstsw`, `fwait`. Everything else ends the region (`fsin`, `fptan` and
+the like, 80-bit and BCD operands, `fxam`, `fprem`, `fscale`, `fxtract`, `fninit`, the environment).
 
+- **`fpatan` and `fcos`** call `atan2` and `cos` in the core (`pa_jit_atan2`/`pa_jit_cos`): the functions the
+  interpreter uses, so the results are the same bit for bit, which the host's `Math` doesn't promise. An operand of
+  `fcos` of 2^63 or more (it sets C2) is a rare case.
 - **Rare cases end the region before the instruction**, so the interpreter does them exactly: an empty or full register
   stack, a NaN operand or result (wasm doesn't define a NaN's bits), a zero divisor, an integer store out of range, a
   32-bit store that gives infinity, 8 bytes that wrap or touch a planar VGA window, `CR0.TS`/`EM`, and the first FPU
