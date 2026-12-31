@@ -220,6 +220,16 @@ Setting or removing a loop drops all compiled code, so set it once per loop, not
 on a loop of 200 instructions; nothing without a loop. `test/loop_range.test.mjs`: any cut into ranges gives the state
 of one run.
 
+## A loop on several machines (#227, `js/core/loops/`)
+
+`LoopPool` (pool.js) runs a loop's iterations in chunks on helper machines in workers (helper.js), from copies of the
+memory, and applies the chunks in order, each only if the real machine would have done the same: every byte it read
+before writing it had the value that running in order gives (**read tracking**: `machine.tracking`, a bit per byte
+written and read-first, in the interpreter and in compiled code), the registers and flags still read later
+(liveness.js) and the FPU are what it started from, and it ends before the next timer or sound event. A helper stops
+before INT, ports, HLT, x87 saves, system, MMX and SSE instructions, and on an exception; the real machine takes those.
+`test/loop_pool.test.mjs` compares with one machine; `tools/loops/bench.mjs` measures. Not in the app yet.
+
 ## Testing
 
 `test/jit.test.mjs` runs every program twice, JIT off and on, for the same number of instructions, and compares

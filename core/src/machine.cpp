@@ -1010,6 +1010,7 @@ int Machine::run(double budget) {
         while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.step();
       }
     }
+    if (__builtin_expect(c.exc, 0) && loopContain) return R_LOOP; // (a helper gives up: the handler is the program's)
     if (__builtin_expect(c.exc, 0)) c.deliverException(); // an exception: back to the instruction's start, into its handler
     if (exited) return R_EXIT;
     if (c.breakHit) {

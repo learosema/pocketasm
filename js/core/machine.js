@@ -105,6 +105,7 @@ export class Machine {
     const hostJit = (cs, ip) => {
       const j = (this.jit ??= new Jit(x));
       j.loop = this._loop;
+      j.track = this.tracked && { read: this.tracked.read.byteOffset, written: this.tracked.written.byteOffset };
       return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip);
     };
     const hostJitSmc = (lin, len) => this.jit?.invalidate(lin, len);
@@ -167,12 +168,14 @@ export class Machine {
    * goes when it's done), or null. With it set, run() returns 'loop' on arriving at the exit, and on arriving at the head
    * when `loopLeft` iterations have run. Compiled code is made anew for it. The head must be an ordinary instruction,
    * not a rep string instruction or an int. Plain real mode.
+   * contain: for a helper machine: run() also returns 'loop' before anything only the real machine may do (see
+   * Machine::forbidden) and on an exception.
    */
   setLoop(loop) {
     const key = (ip) => ((loop.cs << 16) | ip) >>> 0;
-    this.x.pa_loop(loop ? key(loop.head) : 0xffffffff, loop ? key(loop.exit) : 0xffffffff);
+    this.x.pa_loop(loop ? key(loop.head) : 0xffffffff, loop ? key(loop.exit) : 0xffffffff, loop?.contain ? 1 : 0);
     this._loopLeft = new Uint32Array(this.x.memory.buffer, this.x.pa_loop_left(), 1);
-    this._loop = loop ? { head: loop.cs * 0x10000 + loop.head, exit: loop.cs * 0x10000 + loop.exit, left: this._loopLeft.byteOffset } : null;
+    this._loop = loop ? { head: loop.cs * 0x10000 + loop.head, exit: loop.cs * 0x10000 + loop.exit, left: this._loopLeft.byteOffset, contain: !!loop.contain } : null;
     this.jit?.reset();
     this.x.pa_jit_flush();
     this.jitEnabled = this._jitOn;
@@ -180,6 +183,18 @@ export class Machine {
   /** How many more iterations may start (see setLoop). */
   get loopLeft() { return this._loopLeft[0]; }
   set loopLeft(n) { this._loopLeft[0] = n; }
+  /**
+   * Read tracking (the worker experiment, #227): on, the machine records in `tracked` which bytes of the first MB it
+   * writes, and which it reads before writing them ({ read, written }: a bit per byte). Compiled code is made anew.
+   */
+  set tracking(on) {
+    this.x.pa_track(on ? 1 : 0);
+    const buf = this.x.memory.buffer;
+    this.tracked = on ? { read: new Uint8Array(buf, this.x.pa_track_read(), 0x20000), written: new Uint8Array(buf, this.x.pa_track_written(), 0x20000) } : null;
+    this.flushJit();
+  }
+  /** Drops all compiled code (it's compiled again when it gets hot). */
+  flushJit() { this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; }
   /** Skips the rounds of loops that only wait (for the retrace, the timer, a key): the same result with less work. On by default. */
   set idleSkip(on) { this.x.pa_idle_skip(on ? 1 : 0); }
   /**

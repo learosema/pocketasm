@@ -247,7 +247,36 @@ public:
   uint32_t loopHead = NO_LOOP, loopExit = NO_LOOP; // cs << 16 | ip
   uint32_t loopLeft = 0;                           // iterations that may still start
   uint32_t here() const { return (uint32_t(cpu.s[CS]) << 16) | cpu.ip; }
-  bool loopStops() const { const uint32_t at = here(); return at == loopExit || (at == loopHead && !loopLeft); }
+  uint8_t loopContain = 0; // a helper machine: it stops before anything only the real machine may do
+  bool loopStops() const {
+    const uint32_t at = here();
+    return at == loopExit || (at == loopHead && !loopLeft) || (loopContain && forbidden());
+  }
+  /**
+   * Is the next instruction one a helper mustn't run: INT, IN/OUT, HLT, an x87 save (it stores empty registers, which
+   * a helper has other leftovers in), or anything behind 0Fh but the plain integer ones (system, MSR, MMX, SSE, timers)?
+   */
+  bool forbidden() const {
+    uint32_t a = cpu.linIP();
+    for (int i = 0; i < 15; i++, a = (a + 1) & 0xfffff) {
+      const uint8_t b = mem[a];
+      if (b == 0x26 || b == 0x2e || b == 0x36 || b == 0x3e || (b >= 0x64 && b <= 0x67) || b == 0xf0 || b == 0xf2 || b == 0xf3) continue;
+      if ((b >= 0xcc && b <= 0xce) || (b >= 0xe4 && b <= 0xe7) || (b >= 0xec && b <= 0xef) || (b >= 0x6c && b <= 0x6f) || b == 0xf4 || b == 0xf1) return true;
+      const uint8_t m = mem[(a + 1) & 0xfffff];
+      if ((b == 0xd9 || b == 0xdd) && m < 0xc0 && ((m >> 3) & 7) == 6) return true; // fnstenv, fnsave
+      if (b != 0x0f) return false;
+      return !((m >= 0x40 && m <= 0x4f) || (m >= 0x80 && m <= 0xa1) || (m >= 0xa3 && m <= 0xa5) || (m >= 0xa8 && m <= 0xa9)
+        || (m >= 0xab && m <= 0xad) || (m >= 0xaf && m <= 0xbf) || (m >= 0xc8 && m <= 0xcf));
+    }
+    return true;
+  }
+  /** Instructions until the next timer or sound event: what may be done in one go. */
+  double loopRoom() const {
+    double at = nextTick;
+    const double sbAt = sb.nextEvent();
+    if (sbAt < 1e299) { const double i = icountAt(sbAt); if (i < at) at = i; }
+    return at - cpu.icount;
+  }
   /** one instruction, counted if it's the head's */
   void loopStep() {
     const bool head = here() == loopHead;
