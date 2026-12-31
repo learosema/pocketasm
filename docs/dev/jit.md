@@ -114,6 +114,10 @@ really draws 70 frames a second): 96% compiled, ~63 MIPS vs ~22 interpreted (~2.
 preset takes ~0.33 s instead of ~0.97 s; identical to the interpreter over 1,200 million instructions. The interpreter
 itself is as fast as on main (mandel +0.2% over 14 alternating runs).
 
+**Flags** are written out at every exit from a region, and before `clc`, `stc` and the like. Where the code generator
+knows the pending operation (add, sub, logic, inc, dec), that's inline code; else the helper `matBody`, which has no
+branches but for the kind. Together +12% on the FPU pixel loop.
+
 ## Chaining (J5)
 
 Second Reality spends most of its time waiting for the next frame in a loop of tiny pieces (far call, `int 0FCh`,
@@ -157,6 +161,8 @@ model); in Second Reality's wait loop `int`, `iret`, `sti` and indirect calls as
   one's time grows much faster than the function's size. With 400 + 400 instructions one program ran several times
   slower. Chaining connects the pieces.
 - `int`, `iret`, `sti` and indirect calls still end a region.
+- **Regions with FPU code** get 100 instructions in the entry's segment: a loop that computes every pixel was 10% faster
+  (200 gave no more). Integer code stays at 50.
 
 Results (Node, median of three alternating runs, two for the last row; CPU time includes the engine's background compiling):
 

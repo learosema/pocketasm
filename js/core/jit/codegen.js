@@ -29,6 +29,7 @@ const TF = 256;
 // lazy flag kinds: fk = kind << 2 | size code (1: 8-bit, 2: 16-bit, 3: 32-bit); 0: $fl holds the flags
 const K = { ADD: 1, SUB: 2, LOG: 3, INC: 4, DEC: 5, ADC1: 6, SBB1: 7 };
 const SC = { 1: 1, 2: 2, 4: 3 };
+const INLINE = new Set([K.ADD, K.SUB, K.LOG, K.INC, K.DEC]); // (adc and sbb are rare: the helper)
 const MASK = { 1: 0xff, 2: 0xffff, 4: -1 };
 // functions: the imports first
 const F_IN = 0, F_OUT = 1, F_VGA_RD = 2, F_VGA_WR = 3, F_ATAN2 = 4, F_COS = 5, F_RUN = 6, F_MAT = 7, F_LD16 = 8, F_ST16 = 9,
@@ -107,7 +108,44 @@ export function generate(reg, lay, { chain = false } = {}) {
   const exitBefore = (x) => { giveBack(x.rem + 1); exitTo(x.addr); };
   // the pending lazy operation as far as the code generator knows it (straight-line code in one block): { kind, sz }
   let known = null;
-  const mat = () => { f.get(L.fk).get(L.fr).get(L.fa).get(L.fb).get(L.fl).call(F_MAT).set(L.fl).k(0).set(L.fk); known = null; };
+  /** the pending operation's flags into fl: inline where the code generator knows the operation, else by the helper */
+  const mat = () => {
+    const call = () => f.get(L.fk).get(L.fr).get(L.fa).get(L.fb).get(L.fl).call(F_MAT).set(L.fl);
+    if (known && INLINE.has(known.kind)) {
+      // (checked at run time too: a shift by 0 or a branch may have left something else pending)
+      f.get(L.fk).k((known.kind << 2) | SC[known.sz]).e(OP.i32_eq);
+      f.If(() => matInline(known.kind, known.sz), call);
+    } else call();
+    f.k(0).set(L.fk); known = null;
+  };
+  /** matBody() for one kind and size */
+  const matInline = (kind, sz) => {
+    const mask = MASK[sz], sign = sz === 1 ? 0x80 : sz === 2 ? 0x8000 : 0x80000000;
+    const v = (l) => { f.get(l); and(mask); };
+    /** ORs the 0 or 1 on the stack into the flags below it, at bit n */
+    const orBit = (n) => { if (n) f.k(n).e(OP.i32_shl); f.e(OP.i32_or); };
+    const signSet = () => { f.k(sign).e(OP.i32_and).k(0).e(OP.i32_ne); };
+    f.get(L.fl).k(~ARITH).e(OP.i32_and);
+    v(L.fr); f.e(OP.i32_eqz); orBit(6); // ZF
+    f.get(L.fr); signSet(); orBit(7); // SF
+    f.get(L.fr).k(0xff).e(OP.i32_and, OP.i32_popcnt).k(1).e(OP.i32_and, OP.i32_eqz); orBit(2); // PF
+    if (kind !== K.LOG) { // AF: bit 4 of a ^ b ^ r
+      f.get(L.fa);
+      if (kind === K.INC || kind === K.DEC) f.k(1); else f.get(L.fb);
+      f.e(OP.i32_xor).get(L.fr).e(OP.i32_xor).k(AF).e(OP.i32_and, OP.i32_or);
+    }
+    if (kind === K.ADD) {
+      v(L.fr); v(L.fa); f.e(OP.i32_lt_u); orBit(0);
+      f.get(L.fa).get(L.fr).e(OP.i32_xor).get(L.fb).get(L.fr).e(OP.i32_xor, OP.i32_and); signSet(); orBit(11);
+    } else if (kind === K.SUB) {
+      f.get(L.fa).get(L.fb).e(OP.i32_lt_u); orBit(0);
+      f.get(L.fa).get(L.fb).e(OP.i32_xor).get(L.fa).get(L.fr).e(OP.i32_xor, OP.i32_and); signSet(); orBit(11);
+    } else if (kind === K.INC || kind === K.DEC) { // (CF stays)
+      f.get(L.fl).k(CF).e(OP.i32_and, OP.i32_or);
+      v(kind === K.INC ? L.fr : L.fa); f.k(sign).e(OP.i32_eq); orBit(11);
+    }
+    f.set(L.fl);
+  };
   const and = (v) => { if (v !== -1) f.k(v).e(OP.i32_and); };
   const sx = (sz) => { if (sz === 1) f.k(24).e(OP.i32_shl).k(24).e(OP.i32_shr_s); else if (sz === 2) f.k(16).e(OP.i32_shl).k(16).e(OP.i32_shr_s); };
   // registers
@@ -996,7 +1034,7 @@ export function generate(reg, lay, { chain = false } = {}) {
   const wrote = (n) => f.used[L.r(n)] & 2;
   for (let n = 0; n < 8; n++) if (wrote(n)) f.k(R + 4 * n).get(L.r(n)).mem(OP.i32_store, 2, 0);
   f.k(lay.IP).get(L.ipx).mem(OP.i32_store, 2, 0);
-  mat(); f.k(lay.FL).get(L.fl).mem(OP.i32_store, 2, 0);
+  known = null; mat(); f.k(lay.FL).get(L.fl).mem(OP.i32_store, 2, 0);
   if (fpuUsed) {
     f.k(lay.FSW).get(L.sw).k(~0x3800).e(OP.i32_and).get(L.ft).k(11).e(OP.i32_shl, OP.i32_or).mem(OP.i32_store16, 1, 0);
     f.k(lay.FTW).get(L.tw).get(L.ft).k(1).e(OP.i32_shl, OP.i32_rotl).mem(OP.i32_store16, 1, 0);
@@ -1125,27 +1163,34 @@ function st32Body() {
 
 /** mat(fk, r, a, b, fl) -> the flags (see K). */
 function matBody() {
-  // params 0 fk 1 r 2 a 3 b 4 fl; locals 5 f 6 mask 7 sign
+  // params 0 fk 1 r 2 a 3 b 4 fl; locals 5 f 6 mask 7 sign. Without branches but for the kind: it runs at most region exits.
   const g = new Fn();
   g.get(0).e(OP.i32_eqz); g.If(() => g.get(4).e(OP.return));
   g.get(0).k(3).e(OP.i32_and).set(6); sizes(g, 6, 6, 7);
   g.get(1).get(6).e(OP.i32_and).set(1);
-  g.get(4).k(~ARITH).e(OP.i32_and).set(5);
   g.get(0).k(2).e(OP.i32_shr_u).set(0); // the kind
-  const orIf = (flag) => g.If(() => g.get(5).k(flag).e(OP.i32_or).set(5));
+  /** ORs the i32 on the stack (0 or 1) into f at bit n */
+  const orBit = (n) => { if (n) g.k(n).e(OP.i32_shl); g.get(5).e(OP.i32_or).set(5); };
+  g.get(4).k(~ARITH).e(OP.i32_and).set(5);
+  g.get(1).e(OP.i32_eqz); orBit(6); // ZF
+  g.get(1).get(7).e(OP.i32_and).k(0).e(OP.i32_ne); orBit(7); // SF
+  g.get(1).k(0xff).e(OP.i32_and, OP.i32_popcnt).k(1).e(OP.i32_and, OP.i32_eqz); orBit(2); // PF
+  // AF: bit 4 of a ^ b ^ r (b is 1 for inc and dec)
+  g.get(0).k(K.LOG).e(OP.i32_ne);
+  g.If(() => {
+    g.get(2).k(1).get(3).get(0).k(K.INC).e(OP.i32_eq).get(0).k(K.DEC).e(OP.i32_eq, OP.i32_or, OP.select).e(OP.i32_xor).get(1).e(OP.i32_xor).k(0x10).e(OP.i32_and);
+    g.get(5).e(OP.i32_or).set(5);
+  });
   const is = (v) => g.get(0).k(v).e(OP.i32_eq);
+  const addOf = () => { g.get(2).get(1).e(OP.i32_xor).get(3).get(1).e(OP.i32_xor, OP.i32_and).get(7).e(OP.i32_and).k(0).e(OP.i32_ne); orBit(11); };
+  const subOf = () => { g.get(2).get(3).e(OP.i32_xor).get(2).get(1).e(OP.i32_xor, OP.i32_and).get(7).e(OP.i32_and).k(0).e(OP.i32_ne); orBit(11); };
+  is(K.ADD); g.If(() => { g.get(1).get(2).get(6).e(OP.i32_and, OP.i32_lt_u); orBit(0); addOf(); });
+  is(K.ADC1); g.If(() => { g.get(1).get(2).get(6).e(OP.i32_and, OP.i32_le_u); orBit(0); addOf(); });
+  is(K.SUB); g.If(() => { g.get(2).get(3).e(OP.i32_lt_u); orBit(0); subOf(); });
+  is(K.SBB1); g.If(() => { g.get(2).get(3).e(OP.i32_le_u); orBit(0); subOf(); });
   // INC/DEC keep CF
-  g.get(0).k(K.INC).e(OP.i32_eq).get(0).k(K.DEC).e(OP.i32_eq, OP.i32_or); g.If(() => g.get(5).get(4).k(CF).e(OP.i32_and, OP.i32_or).set(5));
-  szp(g, 1, 7, 5);
-  const af = () => { g.get(2).get(3).e(OP.i32_xor).get(1).e(OP.i32_xor).k(0x10).e(OP.i32_and); orIf(AF); };
-  const addOf = () => { g.get(2).get(1).e(OP.i32_xor).get(3).get(1).e(OP.i32_xor, OP.i32_and).get(7).e(OP.i32_and); orIf(OF); };
-  const subOf = () => { g.get(2).get(3).e(OP.i32_xor).get(2).get(1).e(OP.i32_xor, OP.i32_and).get(7).e(OP.i32_and); orIf(OF); };
-  is(K.ADD); g.If(() => { g.get(1).get(2).get(6).e(OP.i32_and, OP.i32_lt_u); orIf(CF); addOf(); af(); });
-  is(K.ADC1); g.If(() => { g.get(1).get(2).get(6).e(OP.i32_and, OP.i32_le_u); orIf(CF); addOf(); af(); });
-  is(K.SUB); g.If(() => { g.get(2).get(3).e(OP.i32_lt_u); orIf(CF); subOf(); af(); });
-  is(K.SBB1); g.If(() => { g.get(2).get(3).e(OP.i32_le_u); orIf(CF); subOf(); af(); });
-  is(K.INC); g.If(() => { g.get(1).get(7).e(OP.i32_eq); orIf(OF); g.get(2).k(1).e(OP.i32_xor).get(1).e(OP.i32_xor).k(0x10).e(OP.i32_and); orIf(AF); });
-  is(K.DEC); g.If(() => { g.get(2).get(7).e(OP.i32_eq); orIf(OF); g.get(2).k(1).e(OP.i32_xor).get(1).e(OP.i32_xor).k(0x10).e(OP.i32_and); orIf(AF); });
+  is(K.INC); g.If(() => { g.get(4).k(CF).e(OP.i32_and); orBit(0); g.get(1).get(7).e(OP.i32_eq); orBit(11); });
+  is(K.DEC); g.If(() => { g.get(4).k(CF).e(OP.i32_and); orBit(0); g.get(2).get(7).e(OP.i32_eq); orBit(11); });
   g.get(5);
   return g.c;
 }
