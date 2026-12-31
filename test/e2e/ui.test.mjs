@@ -1062,6 +1062,31 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('a click shorter than a video frame (tap to click) still reaches a program that looks at the button once per frame', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    // waits for the retrace, reads the buttons; counts at 1000h how often the left one has gone down
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\nframe:\n  mov dx, 3dah\n.a:\n  in al, dx\n  test al, 8\n  jnz .a\n.b:\n  in al, dx\n  test al, 8\n  jz .b\n'
+      + '  mov ax, 3\n  int 33h\n  and bl, 1\n  cmp bl, [1002h]\n  je frame\n  mov [1002h], bl\n  add [1000h], bl\n  jmp frame\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse?.installed);
+    const seen = () => app(page, '(p) => p.machine.mem[(p.machine.loadSeg << 4) + 0x1000]');
+    const frames = async (n) => { const t = await app(page, (p) => p.machine.ticks); await page.waitForFunction((v) => window.__pocketasm.machine.ticks > v, t + n); };
+    const box = await page.locator('#screen').boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); // captures
+    await frames(5);
+    for (let i = 0; i < 10; i++) {
+      // press and release in the same task, as close together as they can be
+      await page.evaluate(() => {
+        const c = document.querySelector('#screen');
+        for (const [type, buttons] of [['pointerdown', 1], ['pointerup', 0]]) c.dispatchEvent(new PointerEvent(type, { pointerType: 'mouse', pointerId: 1, button: 0, buttons, bubbles: true }));
+      });
+      await frames(5);
+    }
+    assert.equal(await seen(), 10);
+    await page.context().close();
+  });
+
   it('tablet: the screen is a tab with the on-screen keys, not a window; it stays when the tablet is turned; closing it pauses (#163)', async () => {
     const page = await openApp(browser, server.url, { width: 1180, height: 740, touch: true });
     let windows = 0;
