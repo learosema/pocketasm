@@ -4,6 +4,13 @@ An experiment: can loops run as WebGPU shaders with the interpreter's exact resu
 `f64.wgsl` does them in 32-bit integers. `node tools/gpu-spike/test.mjs` checks it on this computer's GPU (Chrome;
 `CHROMIUM=/path/to/chrome`) against JavaScript and the core.
 
+## Which loops qualify (`loops.js`, phase 1)
+
+`node tools/gpu-spike/analyze.mjs program.com ...` runs each program, takes its hot loops and runs some of their
+iterations out of order, with the counters (whatever changes by the same step each time) set by hand. It approves a
+loop whose sampled iterations still write the same. That's a test, not a proof; and it rejects loops whose counters
+aren't that simple (a float stepped by a float, a column that wraps into a row).
+
 ## Third-party code
 
 | File | What | Upstream | Licence |
