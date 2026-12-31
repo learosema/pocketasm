@@ -105,7 +105,8 @@ export class LoopPool {
       if (!fits(m)) return end('rejected', 'the machine left plain real mode');
       // (between batches the machine is at the head: the caller may want it back, to go on with the loop later)
       if (stats.batches && pause?.()) return end('paused');
-      const size = Math.max(1, Math.round(this.chunk / per));
+      // (a frame's instructions at the most: the timer ticks every four frames or so)
+      const size = Math.max(1, Math.round(Math.min(this.chunk, m.ipf) / per));
       const base = getState(m), memory = m.physMem.slice(0, MEM);
       const plan = cut_(done, size, shape, this.helpers.length);
       /** the state the chunk `offset` iterations on starts with: the batch's, the counters advanced */
