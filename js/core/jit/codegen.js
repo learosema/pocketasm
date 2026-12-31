@@ -34,6 +34,13 @@ const MASK = { 1: 0xff, 2: 0xffff, 4: -1 };
 // functions: the imports first
 const F_IN = 0, F_OUT = 1, F_VGA_RD = 2, F_VGA_WR = 3, F_ATAN2 = 4, F_COS = 5, F_RUN = 6, F_MAT = 7, F_LD16 = 8, F_ST16 = 9,
   F_LD32 = 10, F_ST32 = 11, F_SHIFT = 12, F_SHD = 13, F_VLD8 = 14, F_VST8 = 15;
+// with read tracking, five more: a read of 1, 2, 4 and 8 bytes, and the stores
+const F_TRACK_READ = { 1: 16, 2: 17, 4: 18, 8: 19 };
+const LOADS = new Map([[OP.i32_load8_u, 1], [OP.i32_load8_s, 1], [OP.i32_load16_u, 2], [OP.i32_load16_s, 2], [OP.i32_load, 4], [OP.i64_load, 8], [OP.f64_load, 8]]);
+/** op -> [bytes, function] */
+const STORE_OPS = [[OP.i32_store8, 1], [OP.i32_store16, 2], [OP.i32_store, 4], [OP.f64_store, 8], [OP.i64_store, 8]];
+const STORES = new Map(STORE_OPS.map(([op], i) => [op, 20 + i]));
+
 // globals: the flags a helper computed; the VGA window while the VGA is planar (else a start beyond memory, length 0)
 const G_FL = 0, G_VLO = 1, G_VL = 2;
 const NO_VGA = 0x40000000;
@@ -61,7 +68,21 @@ class Fn {
     return this;
   }
   /** memory access with an absolute offset */
-  mem(op, align, off) { this.byte(op); this.u(align); return this.u(off >>> 0); }
+  mem(op, align, off) {
+    const t = this.track, past = t ? off - t.mem : -1;
+    // read tracking: every access to the program's memory goes through a function that records it
+    if (past >= 0 && past < 16) {
+      if (LOADS.has(op)) {
+        if (past) this.k(past).e(OP.i32_add);
+        this.call(F_TRACK_READ[LOADS.get(op)]);
+        off = t.mem;
+      } else {
+        if (past) throw new Error('a tracked store with an offset');
+        return this.call(STORES.get(op));
+      }
+    }
+    this.byte(op); this.u(align); return this.u(off >>> 0);
+  }
   call(fn) { this.byte(OP.call); return this.u(fn); }
   br(d) { this.byte(OP.br); return this.u(d); }
   If(body, elseBody, type = T.void) {
@@ -82,7 +103,13 @@ class Fn {
  * lay: the core's addresses { R, S, IP, FL, M (memory base), CM (code map), SMC (smc address + 1), SMCLEN, CSLIN,
  * STOP (set by in/out when the run loop must take over) }. Returns the module's bytes.
  */
-export function generate(reg, lay, { chain = false } = {}) {
+export function generate(reg, lay, { track = null, ...options } = {}) {
+  // (the tracked memory's offset: Fn.mem() looks at it)
+  Fn.prototype.track = track && { mem: lay.M, ...track };
+  try { return generateModule(reg, lay, options); } finally { Fn.prototype.track = null; }
+}
+
+function generateModule(reg, lay, { chain = false } = {}) {
   const { R, S, M, CM } = lay;
   const N = reg.blocks.length;
   // params: 0 budget, 1 pc (the block to start at), 2 acc (instructions the regions before it in a chain ran);
@@ -1063,7 +1090,8 @@ export function generate(reg, lay, { chain = false } = {}) {
   const i32 = T.i32;
   return module({
     types: [[[i32, i32, i32], [i32]], [[i32, i32, i32, i32, i32], [i32]], [[i32, i32], [i32]], [[i32, i32, i32], [i32]], [[i32, i32, i32, i32], []],
-      [[i32, i32, i32, i32, i32, i32], [i32]], [[i32], [i32]], [[i32, i32], []], [[T.f64, T.f64], [T.f64]], [[T.f64], [T.f64]]],
+      [[i32, i32, i32, i32, i32, i32], [i32]], [[i32], [i32]], [[i32, i32], []], [[T.f64, T.f64], [T.f64]], [[T.f64], [T.f64]],
+      [[i32, T.f64], []], [[i32, T.i64], []]],
     funcImports: [['env', 'io_in', 3], ['env', 'io_out', 4], ['env', 'vga_rd', 6], ['env', 'vga_wr', 7], ['env', 'atan2', 8], ['env', 'cos', 9]],
     table: chain,
     globals: [[i32, 0], [i32, NO_VGA], [i32, 0]],
@@ -1078,12 +1106,35 @@ export function generate(reg, lay, { chain = false } = {}) {
       { type: 5, locals: [[6, i32], [1, T.i64]], body: shdBody() },
       { type: 6, locals: [], body: vld8Body(M) },
       { type: 2, locals: [], body: vst8Body(M, CM) },
+      ...(Fn.prototype.track ? trackers(Fn.prototype.track) : []),
     ],
     exports: [['run', F_RUN]],
   });
 }
 
 /* ---------------------------------------------------------------- helpers (one copy in each module) */
+
+/** The functions of read tracking: F_TRACK_READ (address -> the same) and STORES (address, value): see CPU::tracking. */
+function trackers({ mem, read, written }) {
+  // locals: the bitmaps' byte, the bits of the access (in the 16 bits from that byte)
+  const fn = (params, n, mark, then) => {
+    const g = new Fn(), i = params, m = params + 1;
+    g.track = null; // (their own accesses aren't the program's)
+    g.get(0).k(0xfffff).e(OP.i32_and).k(3).e(OP.i32_shr_u).set(i);
+    g.k((1 << n) - 1).get(0).k(7).e(OP.i32_and, OP.i32_shl).set(m);
+    mark(g, i, m);
+    then(g);
+    return g.c;
+  };
+  const reads = [1, 2, 4, 8].map((n) => ({ type: 6, locals: [[2, T.i32]], body: fn(1, n, (g, i, m) => {
+    // read |= bits & ~written
+    g.get(i).get(i).mem(OP.i32_load16_u, 0, read).get(m).get(i).mem(OP.i32_load16_u, 0, written).k(-1).e(OP.i32_xor, OP.i32_and, OP.i32_or).mem(OP.i32_store16, 0, read);
+  }, (g) => g.get(0)) }));
+  const stores = STORE_OPS.map(([op, n]) => ({ type: op === OP.f64_store ? 10 : op === OP.i64_store ? 11 : 7, locals: [[2, T.i32]], body: fn(2, n, (g, i, m) => {
+    g.get(i).get(i).mem(OP.i32_load16_u, 0, written).get(m).e(OP.i32_or).mem(OP.i32_store16, 0, written);
+  }, (g) => g.get(0).get(1).mem(op, 0, mem)) }));
+  return [...reads, ...stores];
+}
 
 /** SZP of `r` (masked) into flags `f`: emits f | ZF | SF | PF (local indices given) */
 function szp(g, r, sign, fl) {

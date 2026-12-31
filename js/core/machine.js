@@ -105,6 +105,7 @@ export class Machine {
     const hostJit = (cs, ip) => {
       const j = (this.jit ??= new Jit(x));
       j.stop = this.gpuStop; j.onRegion = this.onRegion;
+      j.track = this.tracked && { read: this.tracked.read.byteOffset, written: this.tracked.written.byteOffset };
       return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip);
     };
     const hostJitSmc = (lin, len) => this.jit?.invalidate(lin, len);
@@ -162,6 +163,16 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /**
+   * Read tracking (the worker experiment, #227): on, the machine records in `tracked` which bytes of the first MB it
+   * writes, and which it reads before writing them ({ read, written }: a bit per byte). Compiled code is made anew.
+   */
+  set tracking(on) {
+    this.x.pa_track(on ? 1 : 0);
+    const buf = this.x.memory.buffer;
+    this.tracked = on ? { read: new Uint8Array(buf, this.x.pa_track_read(), 0x20000), written: new Uint8Array(buf, this.x.pa_track_written(), 0x20000) } : null;
+    this.flushJit();
+  }
   /** Drops all compiled code (it's compiled again when it gets hot). */
   flushJit() { this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; }
   /** Skips the rounds of loops that only wait (for the retrace, the timer, a key): the same result with less work. On by default. */

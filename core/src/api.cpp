@@ -143,6 +143,10 @@ EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
   for (int i = 0; i < 30; i++) jitLayout[i] = l[i];
   return jitLayout;
 }
+// read tracking (see CPU::tracking): on/off; the two bitmaps
+EXPORT(pa_track) void pa_track(int on) { M.cpu.tracking = on != 0; }
+EXPORT(pa_track_read) uint8_t *pa_track_read() { return M.cpu.trackR; }
+EXPORT(pa_track_written) uint8_t *pa_track_written() { return M.cpu.trackW; }
 // loops on the GPU (see Machine::gpuKey): the head, "go on" at it, and how far the next event is
 EXPORT(pa_gpu_head) void pa_gpu_head(uint32_t key) { M.gpuKey = key; M.gpuSkip = 0; }
 EXPORT(pa_gpu_skip) void pa_gpu_skip() { M.gpuSkip = 1; }

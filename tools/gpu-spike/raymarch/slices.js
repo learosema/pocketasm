@@ -5,8 +5,13 @@
 import { assemble } from '../../../js/asm.js';
 import { Machine } from '../../../js/core/machine.js';
 
-export async function load() {
-  const source = await (await fetch(new URL('raymarch.asm', import.meta.url))).text();
+export async function load(variant = '') {
+  let source = await (await fetch(new URL('raymarch.asm', import.meta.url))).text();
+  // 'dependent': every pixel also adds to a running total, so the pixels are no longer independent (to test the check)
+  if (variant === 'dependent') {
+    source = source.replace('mov     [es:bx], ax', 'mov     [es:bx], ax\n        add     [total], ax');
+    source += '\ntotal dw 0\n';
+  }
   const r = assemble(source);
   if (r.errors.length) throw new Error(`raymarch.asm: ${r.errors[0].msg}`);
   const m = new Machine();
@@ -25,6 +30,8 @@ export async function load() {
   };
   return {
     m, limit,
+    /** the sabotaged variant's running total, if there is one */
+    total: () => (r.symbols.has('total') ? view.getUint16(at('total'), true) : null),
     /** Runs the pixels [from, to) of the frame: from anywhere the registers are the loop's. */
     pixels(from, to) {
       view.setUint32(limit, to, true);

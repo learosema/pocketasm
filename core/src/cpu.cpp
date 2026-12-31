@@ -141,6 +141,7 @@ uint32_t CPU::rw(int seg, uint32_t off) const {
     const uint32_t o = off & 0xffff;
     if (o < 0xffff) {
       const uint32_t a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
+      if (__builtin_expect(tracking, 0)) { trackRead(a, 1); trackRead(a + 1, 1); }
       return a < 0xfffff ? mem[a] | (mem[a + 1] << 8) : mem[a] | (mem[0] << 8);
     }
   }
@@ -158,6 +159,7 @@ void CPU::ww(int seg, uint32_t off, uint32_t v) {
   if (__builtin_expect(realFast && !vgaPlanar, 1)) {
     const uint32_t o = off & 0xffff, a = ((uint32_t(s[seg]) << 4) + o) & 0xfffff;
     if (o < 0xffff && a < 0xfffff) {
+      if (__builtin_expect(tracking, 0)) trackWrite(a, 2);
       mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8);
       if (__builtin_expect(codeAt(a, 2), 0)) smc(a, 2);
       return;
@@ -458,6 +460,7 @@ void CPU::intr(int n) {
   push(ip, 2);
   fl &= ~(IF | TF);
   const uint32_t a = (idtBase + uint32_t(n) * 4) & addrMask; // real mode: IDTR's base too (0 unless moved with lidt)
+  if (__builtin_expect(tracking, 0)) for (int k = 0; k < 4; k++) trackRead(a + k, 1);
   ip = mem[a] | (mem[a + 1] << 8);
   loadSeg(CS, mem[a + 2] | (mem[a + 3] << 8));
 }
@@ -943,7 +946,7 @@ void CPU::stringOp(int op, int sz, int rep) {
   // fast path: rep stos / rep movs with 16-bit addressing, outside the planar VGA window (fills, copies, mode 13h)
   // (and outside the linear frame buffer)
   auto nearLfb = [&](int seg) { return segBase(seg) + 0xffff - LFB_BASE < SVGA_SIZE + 0xffff; };
-  if (rep && !w32 && !vgaPlanar && (kind == STOS || kind == MOVS) && !nearLfb(ES) && !nearLfb(srcSeg)) {
+  if (rep && !w32 && !vgaPlanar && !tracking && (kind == STOS || kind == MOVS) && !nearLfb(ES) && !nearLfb(srcSeg)) {
     const uint32_t cx = r[1] & 0xffff;
     if (!cx) return;
     spoil();

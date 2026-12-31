@@ -70,7 +70,7 @@ export class Jit {
     if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
     let fn;
     try {
-      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay, { chain: this.chain })), this.imports).exports.run;
+      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay, { chain: this.chain, track: this.track })), this.imports).exports.run;
     } catch (err) {
       this.stats.failed++;
       if (typeof console !== 'undefined') console.warn(`JIT: ${cs.toString(16)}:${ip.toString(16)}: ${err.message}`);
