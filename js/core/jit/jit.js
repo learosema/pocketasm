@@ -13,6 +13,8 @@ const TAIL_CALLS = (() => {
   } catch { return false; }
 })();
 
+const FPU_MAX = 100; // instructions of a region with FPU code, in its entry's segment (region(): 50)
+
 export class Jit {
   /** x: the core's exports. */
   constructor(x) {
@@ -59,7 +61,10 @@ export class Jit {
   /** Compiles the code at cs:ip; returns its function table index, or 0 if there's nothing to compile there. */
   compile(cs, ip) {
     const t0 = performance.now();
-    const mem = this.mem, reg = region((lin) => mem[lin], cs, ip);
+    const mem = this.mem, read = (lin) => mem[lin];
+    let reg = region(read, cs, ip);
+    // FPU code (a loop that computes every pixel) gains from larger regions; integer code compiles as before
+    if (reg.blocks.some((bb) => bb.list.some((x) => x.op === 'fpu'))) reg = region(read, cs, ip, FPU_MAX);
     if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
     let fn;
     try {
