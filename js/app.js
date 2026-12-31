@@ -1934,7 +1934,7 @@ const batchLine = () => (machine.batch?.line && !machine.batch.done ? ` · ${mac
 const collectLine = () => (collecting && !collecting.ended ? ` · ${count(collecting.found, 'program')} collected` : '');
 const count = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
 const progressLine = () => batchLine() + collectLine();
-const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '');
+const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '') + (machine.helpers ? ` · on ${machine.helpers} more cores` : '');
 const runningText = () => withHint(`Running${diskRun && result?.main ? ` ${dosKey(result.main)}` : '…'}${progressLine()}${readingLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
@@ -2085,6 +2085,11 @@ $('midiin').addEventListener('change', () => { store.set('midiin', $('midiin').v
 $('set-jit').checked = store.get('jit', 'on') !== 'off';
 machine.jit = $('set-jit').checked;
 $('set-jit').addEventListener('change', () => { store.set('jit', $('set-jit').checked ? 'on' : 'off'); machine.jit = $('set-jit').checked; });
+// an experiment (#227): only on the DEV site and in local copies, off unless turned on
+$('set-multicore-row').hidden = VERSION.channel === 'release';
+$('set-multicore').checked = VERSION.channel !== 'release' && store.get('multicore', 'off') === 'on';
+machine.multicore = $('set-multicore').checked;
+$('set-multicore').addEventListener('change', () => { store.set('multicore', $('set-multicore').checked ? 'on' : 'off'); machine.multicore = $('set-multicore').checked; });
 
 $('run-sound').addEventListener('click', () => $('btn-sound').click());
 $('btn-sound').addEventListener('click', () => {

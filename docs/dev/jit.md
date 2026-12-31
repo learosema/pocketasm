@@ -235,7 +235,12 @@ free) or its visits are short. `tools/loops/real.mjs` runs real programs both wa
 and each run has its own process: compiled wasm is cached).
 
 `test/loop_pool.test.mjs` and `test/loop_runner.test.mjs` compare with one machine; `tools/loops/bench.mjs` measures.
-Not in the app yet.
+**In the app** (experimental, DEV and local builds, off by default): *Run hot loops on several cores*. The emulator's
+worker starts the helpers as workers of its own (loops/app.js: cores minus two, at most 8, 4 on a phone) and uses the
+runner at speed Max only, without breakpoints or a batch file. A slice with it waits in the command queue; a command
+gets the machine at the end of the running batch, and instructions beyond the slice are taken off the next ones.
+`test/e2e/multicore.test.mjs`. Headless Chrome, 16 logical cores, 8 helpers: a 256-byte intro 14.5 -> 26.5 frames a
+second, the raymarcher 2.3 -> 7.
 
 ## Testing
 

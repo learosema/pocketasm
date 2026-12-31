@@ -181,6 +181,7 @@ export class Machine {
     this._loopLeft = new Uint32Array(this.x.memory.buffer, this.x.pa_loop_left(), 1);
     const old = this._loop;
     this._loop = loop ? { head: loop.cs * 0x10000 + loop.head, exit: loop.cs * 0x10000 + loop.exit, left: this._loopLeft.byteOffset, contain: !!loop.contain } : null;
+    if (this.jit) this.jit.loop = this._loop; // (code queued to be compiled is compiled for the loop as it is then)
     // only compiled code with a head or an exit in it is different with and without the loop: that goes
     for (const l of [old, this._loop]) {
       for (const at of l ? [l.head, l.exit] : []) {
