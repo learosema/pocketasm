@@ -82,7 +82,7 @@ class Fn {
  * lay: the core's addresses { R, S, IP, FL, M (memory base), CM (code map), SMC (smc address + 1), SMCLEN, CSLIN,
  * STOP (set by in/out when the run loop must take over) }. Returns the module's bytes.
  */
-export function generate(reg, lay, { chain = false } = {}) {
+export function generate(reg, lay, { chain = false, loop = null } = {}) {
   const { R, S, M, CM } = lay;
   const N = reg.blocks.length;
   // params: 0 budget, 1 pc (the block to start at), 2 acc (instructions the regions before it in a chain ran);
@@ -105,7 +105,16 @@ export function generate(reg, lay, { chain = false } = {}) {
   };
   const giveBack = (n) => { if (n) f.get(L.budget).k(n).e(OP.i32_add).set(L.budget); };
   /** end the region before x (the interpreter runs it) */
-  const exitBefore = (x) => { giveBack(x.rem + 1); exitTo(x.addr); };
+  /** is block b the head of the loop whose iterations are counted? */
+  const isHead = (b) => !!loop && key(b.cs, b.addr) === loop.head;
+  /** adds d to the iterations that may still start */
+  const countLoop = (d) => { f.k(loop.left).k(loop.left).mem(OP.i32_load, 2, 0).k(d).e(OP.i32_add).mem(OP.i32_store, 2, 0); };
+  const exitBefore = (x) => {
+    // (the interpreter runs the head's first instruction then, and counts the iteration)
+    const b = reg.blocks[blockNo];
+    if (isHead(b) && x === b.list[0]) countLoop(1);
+    giveBack(x.rem + 1); exitTo(x.addr);
+  };
   // the pending lazy operation as far as the code generator knows it (straight-line code in one block): { kind, sz }
   let known = null;
   /** the pending operation's flags into fl: inline where the code generator knows the operation, else by the helper */
@@ -1027,6 +1036,11 @@ export function generate(reg, lay, { chain = false } = {}) {
     known = null; fpReset(); // (a block can be reached from anywhere)
     // budget: leave before the block if it doesn't fit
     if (bb.count) { f.get(L.budget).k(bb.count).e(OP.i32_lt_s); f.If(() => exitTo(bb.addr)); f.get(L.budget).k(bb.count).e(OP.i32_sub).set(L.budget); }
+    if (isHead(bb)) { // one more iteration, if one is left
+      f.k(loop.left).mem(OP.i32_load, 2, 0).e(OP.i32_eqz);
+      f.If(() => { giveBack(bb.count); exitTo(bb.addr); });
+      countLoop(-1);
+    }
     for (const x of bb.list) gen(x);
   }
   f.e(OP.end, OP.end); // loop, exit block

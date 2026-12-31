@@ -62,13 +62,14 @@ export class Jit {
   compile(cs, ip) {
     const t0 = performance.now();
     const mem = this.mem, read = (lin) => mem[lin];
-    let reg = region(read, cs, ip);
+    const loop = this.loop ?? null;
+    let reg = region(read, cs, ip, 50, 50, loop);
     // FPU code (a loop that computes every pixel) gains from larger regions; integer code compiles as before
-    if (reg.blocks.some((bb) => bb.list.some((x) => x.op === 'fpu'))) reg = region(read, cs, ip, FPU_MAX);
+    if (reg.blocks.some((bb) => bb.list.some((x) => x.op === 'fpu'))) reg = region(read, cs, ip, FPU_MAX, 50, loop);
     if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
     let fn;
     try {
-      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay, { chain: this.chain })), this.imports).exports.run;
+      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay, { chain: this.chain, loop })), this.imports).exports.run;
     } catch (err) {
       this.stats.failed++;
       if (typeof console !== 'undefined') console.warn(`JIT: ${cs.toString(16)}:${ip.toString(16)}: ${err.message}`);

@@ -985,8 +985,9 @@ int Machine::run(double budget) {
       if (skipBreakpointOnce && a == skipBpAt) skipBreakpointOnce = 0;
       else if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
+    if (__builtin_expect(loopHead != NO_LOOP, 0) && loopStops()) return R_LOOP;
     bool ran = false;
-    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF)) {
+    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF) && loopHead == NO_LOOP) {
       c.waiting = 0; // (from the last round of this loop)
       skipIdle(limit);
       if (!(c.exc | c.breakHit | c.waiting | exited)) continue;
@@ -999,6 +1000,8 @@ int Machine::run(double budget) {
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
     } else if (jitOn && c.realFast && !c.csD && !c.ssB && !untilOn && !bpCount) {
       jitLoop(limit);
+    } else if (__builtin_expect(loopHead != NO_LOOP, 0)) {
+      loopStep(); // (one at a time: interpreted, without the JIT)
     } else {
       c.step();
       if (!untilOn && !bpCount) {
@@ -1197,6 +1200,7 @@ void Machine::jitLoop(double limit) {
   CPU &c = cpu;
   bool probe = true;
   for (;;) {
+    if (__builtin_expect(loopHead != NO_LOOP, 0) && loopStops()) return;
     if (probe && !startPsp && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
       const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
       JitEntry &e = jitSlot(key);
@@ -1222,7 +1226,7 @@ void Machine::jitLoop(double limit) {
         }
       } else if (e.fn <= 0 || e.pc > 0) e = JitEntry{key, 0, 1, 0}; // (regions' entries stay until their code is written or flushed)
     }
-    c.step();
+    if (__builtin_expect(loopHead != NO_LOOP, 0)) loopStep(); else c.step();
     probe = c.ip - c.ipStart > 15u;
     if (!(c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited))) return;
   }
