@@ -28,7 +28,7 @@ const wasmModule = await WebAssembly.compile(wasmBytes);
 export const coreId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasmBytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 const LOAD_WAIT_MS = 15000; // how long loading waits for a disk that doesn't answer
-const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start'];
+const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start', 'gpu'];
 const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
@@ -102,7 +102,11 @@ export class Machine {
       return r;
     };
     // the JIT (js/core/jit/): made when the core first asks for compiled code
-    const hostJit = (cs, ip) => { const j = (this.jit ??= new Jit(x)); return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip); };
+    const hostJit = (cs, ip) => {
+      const j = (this.jit ??= new Jit(x));
+      j.stop = this.gpuStop; j.onRegion = this.onRegion;
+      return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip);
+    };
     const hostJitSmc = (lin, len) => this.jit?.invalidate(lin, len);
     x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime, host_dos: hostDos, host_jit: hostJit, host_jit_smc: hostJitSmc } }).exports;
     x._initialize?.();
@@ -158,6 +162,8 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /** Drops all compiled code (it's compiled again when it gets hot). */
+  flushJit() { this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; }
   /** Skips the rounds of loops that only wait (for the retrace, the timer, a key): the same result with less work. On by default. */
   set idleSkip(on) { this.x.pa_idle_skip(on ? 1 : 0); }
   /**

@@ -16,6 +16,7 @@ import { Drive, ATTR } from './dosfs.js';
 import { DiskDrive } from './diskdrive.js';
 import { MEM_SIZE } from '../x86.js';
 import { collectPrograms } from '../collect.js';
+import { GpuLoops } from './gpu/engine.js';
 
 const m = new Machine();
 m.jitEnabled = true; // (compiled hot code: on by default, Settings can turn it off)
@@ -131,6 +132,7 @@ function snapshot() {
       mode: m.mode, cursorX: m.cursorX, cursorY: m.cursorY, paletteVersion: m.paletteVersion, pelMask: m.pelMask,
       pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
+      gpu: gpuText,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
       batch: m.batch?.info ?? null,
       reading: m.dos.waiting && performance.now() - m.dos.waiting.since > DISK_SHOWN_MS ? m.dos.waiting.path : null,
@@ -155,6 +157,26 @@ function pace(busy, span, dropped, idle, ran) {
   paceBusy = paceSpan = paceRan = 0; paceDropped = false;
 }
 
+// hot loops on the GPU (experimental, a setting on the DEV channel): the engine, once it's asked for
+let gpu = null, gpuText = '';
+const gpuLog = (text) => { gpuText = text; console.log(`GPU: ${text}`); };
+async function setGpu(on) {
+  if (!on) { gpu?.reset(); m.onRegion = null; gpuText = ''; return; }
+  try { gpu ??= await GpuLoops.create(m, gpuLog); } catch (err) { console.error(err); }
+  if (!gpu) { gpuText = 'no WebGPU here'; return; }
+  m.onRegion = (reg) => gpu.consider(reg);
+  m.flushJit(); // (so the loops that already run are seen)
+  gpuText = 'waiting for a hot loop';
+}
+/** A batch is on the GPU: it holds the command queue (no command changes the machine meanwhile), then time goes on. */
+function awaitGpu(batch) {
+  timer = -1; // (no other tick meanwhile)
+  queue = queue.then(() => batch).catch((err) => { console.error(err); gpu.reset(); gpuLog(err.message); }).then(() => {
+    timer = 0;
+    if (running) timer = setTimeout(tick, 0);
+  });
+}
+
 const JIT_DRAIN_MS = 4;
 function tick() {
   timer = 0;
@@ -168,10 +190,18 @@ function tick() {
   let res = 'ok';
   const chunk = Math.max(1000, m.ipf / 4);
   while (budget > 0) {
-    const n = Math.min(budget, chunk);
+    const n = Math.min(budget, chunk), before = m.cpu.icount;
     res = m.run(Math.ceil(n));
-    checkPrograms();
-    budget -= n;
+    if (res === 'gpu') { // a loop's head: the GPU may take some iterations
+      const batch = gpu.handle();
+      if (batch) { checkPrograms(); awaitGpu(batch); return; }
+      res = 'ok';
+      checkPrograms();
+      budget -= m.cpu.icount - before;
+    } else {
+      checkPrograms();
+      budget -= n;
+    }
     // 'wait' (a BIOS service waiting for a key or a delay) lets virtual time pass like 'ok': keep going, or the
     // machine falls behind real time (and the sound runs dry)
     if (res !== 'ok' && res !== 'wait') break;
@@ -186,6 +216,7 @@ function tick() {
     return;
   }
   const jitMs = m.jitDrain(JIT_DRAIN_MS);
+  if (m.onRegion) gpu.next();
   const t = performance.now();
   if (snapWanted ? t - lastSnap >= FRAME_MIN_MS : t - lastPull > PULL_TIMEOUT_MS && t - lastSnap > 15) snapshot();
   pace(performance.now() - now - jitMs, dt, dropped, res === 'wait' || !!m.cpu.halted, m.cpu.icount - m.idled - ic0); // (compiling isn't the program's speed)
@@ -277,6 +308,7 @@ const COMMANDS = {
   async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, collect = false }) {
     running = false;
     COMMANDS.collectStop();
+    gpu?.reset();
     await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch, segment });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
@@ -306,6 +338,7 @@ const COMMANDS = {
     const lazy = (l) => (m.dos.drives[l]?.lazy ? m.dos.drives[l] : null);
     for (const [l, dir] of Object.entries(state.dos.cwd)) await lazy(l)?.ready(dir ? dir + '\\X' : 'X');
     for (const { letter, path } of state.files || []) await lazy(letter)?.ready(path);
+    gpu?.reset();
     m.loadState(state);
     written.clear();
     for (const c of state.files || []) {
@@ -397,6 +430,7 @@ const COMMANDS = {
   mute({ on }) { muted = !!on; },
   midiMode({ mode }) { m.midiMode = mode; },
   jit({ on }) { m.jitEnabled = on; },
+  gpu({ on }) { return setGpu(on); },
   jitStats() { return { on: m.jitEnabled, ...m.jitStats() }; },
   midiIn({ bytes }) { for (const b of bytes) m.midiIn(b); },
   buffer({ buf }) { if (buf && buf.byteLength === MEM_SIZE) free.push(buf); },
@@ -412,7 +446,7 @@ const COMMANDS = {
 };
 let memWin = null;
 
-const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'frame']); // no snapshot needed afterwards
+const QUIET = new Set(['saveState', 'collectStop', 'key', 'mouse', 'buffer', 'speed', 'breakpoints', 'audio', 'mute', 'midiMode', 'midiIn', 'fsApply', 'jit', 'jitStats', 'gpu', 'frame']); // no snapshot needed afterwards
 
 const EDITS = new Set(['edit', 'save', 'make', 'rename', 'remove', 'count', 'refresh']);
 const ASIDE = new Set(['applyDisk', 'listDisk', 'readDisk', 'editDisk']);

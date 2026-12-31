@@ -351,6 +351,8 @@
       </div>
       <label class="check" id="set-jit-row"><input type="checkbox" id="set-jit"> Compile hot code (JIT)
         <small>Programs run several times faster. Off: the interpreter runs every instruction, to check whether a problem comes from the JIT. The debugger always steps with the interpreter.</small></label>
+      <label class="check" id="set-gpu-row" hidden><input type="checkbox" id="set-gpu"> Run hot loops on the GPU (experimental)
+        <small>A loop that computes every pixel on its own runs as a WebGPU shader, with the same results. Needs the JIT. The first compile of a loop takes a while; the program goes on meanwhile.</small></label>
     </section>
     <!-- (also in Help → About, but phones have no menu bar) -->
     <button id="set-about" class="set-about" aria-haspopup="dialog"><span>About PocketASM</span> <small id="set-version"></small></button>

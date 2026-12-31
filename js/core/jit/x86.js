@@ -323,7 +323,7 @@ const BIOS = 0xf000; // (its services run in the core)
  * block; a rep string instruction ends its block too (it runs a variable number of iterations). Instructions whose
  * flags are all overwritten before anything reads them (or the region could end) get `dead` (no flag work).
  */
-export function region(mem, cs0, entry, max = 50, maxFar = 50) {
+export function region(mem, cs0, entry, max = 50, maxFar = 50, stop = -1) {
   const ins = new Map(), start = key(cs0, entry), work = [start], far = [];
   const endsBlock = (x) => BRANCH.has(x.op) || (x.op === 'str' && x.rep);
   const nextOf = (x) => key(x.cs, (x.addr + x.len) & 0xffff), targetOf = (x) => key(x.cs, x.target);
@@ -337,7 +337,9 @@ export function region(mem, cs0, entry, max = 50, maxFar = 50) {
     if (ins.size >= limit) break;
     const a = work.pop();
     if (ins.has(a)) continue;
-    const cs = Math.floor(a / 0x10000), base = cs << 4, x = decode((o) => mem((base + o) & 0xfffff), a % 0x10000);
+    const cs = Math.floor(a / 0x10000), base = cs << 4;
+    // stop: a key (see key()) where compiled code must hand back to the run loop: the head of a loop the GPU takes over
+    const x = a === stop ? unsupported(a % 0x10000, 'the GPU loop') : decode((o) => mem((base + o) & 0xfffff), a % 0x10000);
     x.cs = cs;
     ins.set(a, x);
     if (x.op === 'exit') continue;

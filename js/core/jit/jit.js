@@ -62,9 +62,11 @@ export class Jit {
   compile(cs, ip) {
     const t0 = performance.now();
     const mem = this.mem, read = (lin) => mem[lin];
-    let reg = region(read, cs, ip);
+    const stop = this.stop ?? -1;
+    let reg = region(read, cs, ip, 50, 50, stop);
     // FPU code (a loop that computes every pixel) gains from larger regions; integer code compiles as before
-    if (reg.blocks.some((bb) => bb.list.some((x) => x.op === 'fpu'))) reg = region(read, cs, ip, FPU_MAX);
+    if (reg.blocks.some((bb) => bb.list.some((x) => x.op === 'fpu'))) reg = region(read, cs, ip, FPU_MAX, 50, stop);
+    this.onRegion?.(reg);
     if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
     let fn;
     try {

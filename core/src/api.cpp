@@ -143,6 +143,10 @@ EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
   for (int i = 0; i < 30; i++) jitLayout[i] = l[i];
   return jitLayout;
 }
+// loops on the GPU (see Machine::gpuKey): the head, "go on" at it, and how far the next event is
+EXPORT(pa_gpu_head) void pa_gpu_head(uint32_t key) { M.gpuKey = key; M.gpuSkip = 0; }
+EXPORT(pa_gpu_skip) void pa_gpu_skip() { M.gpuSkip = 1; }
+EXPORT(pa_gpu_room) double pa_gpu_room() { return M.gpuRoom(); }
 // in/out from compiled code (imported by every compiled module)
 EXPORT(pa_jit_in) uint32_t pa_jit_in(uint32_t port, int sz, uint32_t done) { return M.jitIn(port, sz, done); }
 EXPORT(pa_jit_out) void pa_jit_out(uint32_t port, int sz, uint32_t v, uint32_t done) { M.jitOut(port, sz, v, done); }

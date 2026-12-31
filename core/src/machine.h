@@ -13,7 +13,7 @@
 
 namespace pa {
 
-enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING, R_START };
+enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING, R_START, R_GPU };
 
 class Machine {
 public:
@@ -236,6 +236,19 @@ public:
   /** compiled code in a planar VGA mode: a byte in the VGA's window [vgaLo, vgaLo + vgaLen) */
   uint32_t jitVgaRead(uint32_t a) { return vga.read(a - cpu.vgaLo); }
   void jitVgaWrite(uint32_t a, uint32_t v) { vga.write(a - cpu.vgaLo, uint8_t(v)); }
+  /*
+   * A loop the host runs on the GPU (js/core/gpu/): run() returns R_GPU when a branch reaches its head in compiled-code
+   * conditions (the host then takes over some iterations). gpuSkip: the next time, go on instead.
+   */
+  uint32_t gpuKey = 0xffffffffu; // cs << 16 | ip, or none
+  uint8_t gpuSkip = 0, gpuHit = 0;
+  /** Instructions until the next timer or sound event: what may be done in one go. */
+  double gpuRoom() const {
+    double at = nextTick;
+    const double sbAt = sb.nextEvent();
+    if (sbAt < 1e299) { const double i = icountAt(sbAt); if (i < at) at = i; }
+    return at - cpu.icount;
+  }
   double jitRuns = 0, jitInstr = 0; // statistics: calls into compiled code, instructions they ran
   void jitEnable(bool on) { if (!on) jitFlush(); jitOn = on; }
   void jitFlush();

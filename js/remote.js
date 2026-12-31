@@ -102,6 +102,7 @@ export class RemoteMachine {
       this.fpu = s.fpu;
       this.sse = s.sse;
       this.liveIpf = s.ipf;
+      this.gpuText = s.gpu;
       this.memWin = s.memWin;
       this.pm = s.pm;
       if (s.font) this.fontRam = s.font;
@@ -239,6 +240,8 @@ export class RemoteMachine {
   /** Compile hot code to WebAssembly (the worker's machine: on unless turned off). */
   get jit() { return this._jit ?? true; }
   set jit(v) { this._jit = !!v; this._post({ cmd: 'jit', on: !!v }); }
+  /** Run hot loops on the GPU (experimental); gpuText: what it's doing. */
+  set gpu(v) { this._post({ cmd: 'gpu', on: !!v }); }
   /** The JIT's counters (see Machine.jitStats). */
   jitStats() { return this._call('jitStats'); }
   get midiMode() { return this._midiMode || 'synth'; }

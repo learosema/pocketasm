@@ -1934,7 +1934,7 @@ const batchLine = () => (machine.batch?.line && !machine.batch.done ? ` · ${mac
 const collectLine = () => (collecting && !collecting.ended ? ` · ${count(collecting.found, 'program')} collected` : '');
 const count = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
 const progressLine = () => batchLine() + collectLine();
-const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '');
+const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '') + (machine.gpuText ? ` · GPU: ${machine.gpuText}` : '');
 const runningText = () => withHint(`Running${diskRun && result?.main ? ` ${dosKey(result.main)}` : '…'}${progressLine()}${readingLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
@@ -2085,6 +2085,11 @@ $('midiin').addEventListener('change', () => { store.set('midiin', $('midiin').v
 $('set-jit').checked = store.get('jit', 'on') !== 'off';
 machine.jit = $('set-jit').checked;
 $('set-jit').addEventListener('change', () => { store.set('jit', $('set-jit').checked ? 'on' : 'off'); machine.jit = $('set-jit').checked; });
+// an experiment (#227): only on the DEV site and in local copies, off unless turned on
+$('set-gpu-row').hidden = VERSION.channel === 'release';
+$('set-gpu').checked = VERSION.channel !== 'release' && store.get('gpu', 'off') === 'on';
+machine.gpu = $('set-gpu').checked;
+$('set-gpu').addEventListener('change', () => { store.set('gpu', $('set-gpu').checked ? 'on' : 'off'); machine.gpu = $('set-gpu').checked; });
 
 $('run-sound').addEventListener('click', () => $('btn-sound').click());
 $('btn-sound').addEventListener('click', () => {

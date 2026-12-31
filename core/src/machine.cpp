@@ -999,6 +999,7 @@ int Machine::run(double budget) {
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
     } else if (jitOn && c.realFast && !c.csD && !c.ssB && !untilOn && !bpCount) {
       jitLoop(limit);
+      if (__builtin_expect(gpuHit, 0)) { gpuHit = 0; return R_GPU; }
     } else {
       c.step();
       if (!untilOn && !bpCount) {
@@ -1199,6 +1200,10 @@ void Machine::jitLoop(double limit) {
   for (;;) {
     if (probe && !startPsp && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
       const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
+      if (__builtin_expect(key == gpuKey, 0)) {
+        if (!gpuSkip) { gpuHit = 1; return; }
+        gpuSkip = 0;
+      }
       JitEntry &e = jitSlot(key);
       if (e.key == key) {
         if (e.fn > 0) {
