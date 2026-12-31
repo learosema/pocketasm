@@ -17,7 +17,7 @@ function alone() {
   const m = new Machine();
   m.load(r.bytes, r.org);
   m.jitEnabled = true;
-  m.ipf = 1e7;
+  m.ipf = +(process.env.IPF || 1e7);
   const end = () => m.mem[((m.cpu.s[1] << 4) + r.symbols.get('ticks').v) & 0xfffff];
   const nextFrame = () => { const f = end(); while (end() === f) m.run(1e5); return m.cpu.icount; };
   nextFrame(); // (compiling)
@@ -33,7 +33,7 @@ async function measure(count) {
   const m = new Machine();
   m.load(r.bytes, r.org);
   m.jitEnabled = true;
-  m.ipf = 1e7;
+  m.ipf = +(process.env.IPF || 1e7);
   const cs = m.cpu.s[1], loop = { cs, head: r.symbols.get('pixel').v, exit: r.symbols.get('done').v };
   const pool = new LoopPool(spawn, count, { chunk });
   let t = 0, parallel = 0, batches = 0;
@@ -70,7 +70,7 @@ function frame(ticks) {
 
 console.log('logical cores:', availableParallelism());
 console.log('no helpers  ', `${alone().toFixed(1)} fps`);
-for (const n of [1, 2, 4, 8, 12]) {
+for (const n of (process.env.HELPERS || '1,2,4,8,12').split(',').map(Number)) {
   const x = await measure(n), one = frame(x.ticks);
   console.log(`${n} helpers`.padEnd(12), `${x.fps.toFixed(1)} fps, ${(100 * x.share).toFixed(0)}% on the helpers, ${x.batches.toFixed(0)} batches a frame, ${x.picture.filter((v, i) => v !== one[i]).length} pixels differ`);
 }
