@@ -45,4 +45,6 @@ Some test suites compare against real tools and are skipped when the tool is mis
 - `js/core/`: the emulator side: `pocketasm-core.wasm` (built), `machine.js` (synchronous facade, also used by the
   tests), `worker.js` (runs the machine in a Web Worker), `dosfs.js` (DOS file system)
 - `core/`: the C++ emulator (`src/`), its CMake build, third-party code (`third_party/`, see its README) and tools
+- Third-party code and data: [core/third_party/README.md](core/third_party/README.md) lists them with their licences;
+  the built site carries the licence texts in `third-party-notices.txt`
 - `docs/`: the documentation (also shown in the app); `tools/`: generators; `test/`: unit and browser tests

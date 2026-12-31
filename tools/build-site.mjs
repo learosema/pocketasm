@@ -35,6 +35,15 @@ const FILES = ['index.html', 'style.css', 'sw.js', 'manifest.webmanifest', 'favi
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 for (const f of FILES) cpSync(join(ROOT, f), join(out, f), { recursive: true, filter: (src) => relative(ROOT, src) !== join('docs', 'dev') });
+// the licences of the third-party code and data in the core's .wasm, which ask to come along with it
+const NOTICES = [
+  ['ymfm (FM sound chip)', 'https://github.com/aaronsgiles/ymfm', 'ymfm/LICENSE'],
+  ['IBM VGA ROM fonts', 'https://github.com/learosema/pixelfedit', 'vga-fonts/LICENSE'],
+  ['General MIDI instrument bank from Freedoom', 'https://github.com/freedoom/freedoom', 'freedoom-genmidi/COPYING'],
+  ['musl C library (parts from FreeBSD msun, Copyright (C) 1993 by Sun Microsystems, Inc.: "Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.")', 'https://musl.libc.org', 'musl/COPYRIGHT'],
+];
+writeFileSync(join(out, 'third-party-notices.txt'), 'PocketASM contains the following third-party code and data.\n' + NOTICES.map(([what, url, file]) =>
+  `\n${'='.repeat(78)}\n${what}\n${url}\n${'='.repeat(78)}\n\n${readFileSync(join(ROOT, 'core', 'third_party', file), 'utf8').trim()}\n`).join(''));
 if (channel === 'dev' && existsSync(join(ROOT, 'CNAME'))) cpSync(join(ROOT, 'CNAME'), join(out, 'CNAME'));
 
 // icons/dev has the same file names as the release's icons: on the dev site they take their place

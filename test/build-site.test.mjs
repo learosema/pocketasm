@@ -2,7 +2,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -44,6 +44,17 @@ describe('build-site', () => {
       if (f.endsWith('.png')) assert.deepEqual(size(d), size(src), f);
     }
     for (const s of [dev, rel]) assert.ok(!existsSync(join(s.out, 'icons/dev')));
+  });
+
+  it('carries the licences of every third-party part of the core', () => {
+    const notices = rel.read('third-party-notices.txt');
+    const parts = readdirSync('core/third_party', { withFileTypes: true }).filter((e) => e.isDirectory());
+    for (const { name } of parts) {
+      const file = ['LICENSE', 'COPYING', 'COPYRIGHT'].find((f) => existsSync(join('core/third_party', name, f)));
+      assert.ok(file, `${name}: no licence file`);
+      assert.ok(notices.includes(readFileSync(join('core/third_party', name, file), 'utf8').trim()), `${name}: not in third-party-notices.txt`);
+    }
+    assert.match(notices, /Sun Microsystems/);
   });
 
   it('holds the app only: no tests, core sources, tools or developer docs; every file the service worker caches', () => {
