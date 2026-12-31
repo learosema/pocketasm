@@ -221,9 +221,11 @@ export function decode(rd, ip) {
         if (n === 4 && (i === 0 || i === 1)) return fpu(i ? 'abs' : 'chs', {});
         if (n === 4 && i === 4) return fpu('com', { zero: true, pop: 0 }); // ftst
         if (n === 5 && i < 7) return fpu('ld', { c: FPU_CONST[i], c1: true });
+        if (n === 6 && i === 3) return fpu('patan', {});
         if (n === 6 && i >= 6) return fpu('rot', { by: i === 6 ? -1 : 1 });
         if (n === 7 && i === 2) return fpu('sqrt', {});
         if (n === 7 && i === 4) return fpu('rnd', {});
+        if (n === 7 && i === 7) return fpu('cos', {});
         break;
       case 0xda: case 0xdb:
         if (n < 4) return fpu('cmov', { cc: [2, 4, 6, 10][n] | (op & 1), i }); // b, e, be, u

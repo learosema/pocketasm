@@ -694,6 +694,28 @@ last dw 0`, 0.6, { budget: 2e6 });
         fldcw [cw]`), 0.5);
     });
 
+    it('fpatan and fcos run compiled, with the interpreter\'s bits', () => {
+      // angles and radii that go round all four quadrants; C2 is set before fcos (by fxam of a normal number), which clears it
+      compiled(loop(`fild word [n]
+        fmul dword [f]
+        fld st0
+        fmul dword [f]
+        fpatan
+        fst qword [out]
+        fxam                    ; not compiled: the jump leads back into compiled code
+        jmp short $ + 22
+        times 20 nop
+        fcos
+        fnstsw ax
+        add [out + 16], ax
+        fstp qword [out + 8]
+        mov eax, [out]
+        add [out + 24], eax
+        mov eax, [out + 8]
+        add [out + 28], eax
+        inc word [n]`, { data: 'n dw -1500' }), 0.8);
+    });
+
     it('rare cases go through the interpreter: stack faults, NaN, dividing by 0, overflow', () => {
       // (what follows a rare case is interpreted up to the next longer jump, which goes back into compiled code)
       const bodies = {
@@ -707,6 +729,9 @@ last dw 0`, 0.6, { budget: 2e6 });
         'fist range': 'fild dword [j]\n fist word [out]\n fmul qword [q]\n fist dword [out + 4]\n fmul st0, st0\n fistp qword [out + 8]',
         'float range': 'fild qword [q]\n fmul st0, st0\n fmul st0, st0\n fst dword [out]\n fstp qword [out + 8]',
         'negative root': 'fld qword [b]\n fsqrt\n fstp qword [out]',
+        'fcos out of range': 'fild qword [q]\n fmul st0, st0\n fcos\n fnstsw ax\n add [out], ax\n fstp qword [out + 8]',
+        'fpatan and fcos of infinity and NaN': 'fld1\n fldz\n fdivp st1, st0\n jmp short $ + 22\n times 20 nop\n fld st0\n fcos\n fpatan\n fstp qword [out]\n fld dword [nan]\n jmp short $ + 22\n times 20 nop\n fld1\n fpatan\n fcos\n fstp qword [out + 8]',
+        'fpatan of an empty register': 'fld1\n fpatan\n fstp st0\n fcos',
         'the environment': 'fld qword [a]\n fmul dword [f]\n fnstenv [out]\n fldenv [out]\n fnstsw ax\n fadd qword [b]\n fnsave [out]\n frstor [out]\n fstp st0',
         '80 bits': 'fld tword [t]\n fld st0\n fstp tword [out]\n fadd qword [a]\n fxch st0\n fstp tword [out + 10]\n fld tword [t]\n fstp st0',
         'C1 set before': 'fld1\n fxam\n fchs\n fxam\n jmp short $ + 22\n times 20 nop\n fchs\n fnstsw ax\n add [out], ax\n fxam\n jmp short $ + 22\n times 20 nop\n fadd qword [a]\n fnstsw ax\n add [out + 2], ax\n fstp st0',
@@ -782,7 +807,7 @@ patch:  add ax, 3
         () => `fxch ${s()}`, () => pick(['fchs', 'fabs', 'fabs\n fsqrt', 'frndint', 'ftst', 'fstp st0', 'fstp st0']),
         () => `${pick(['fcom', 'fcomp', 'fucom', 'fucomp'])} ${s()}`, () => `${pick(['fcomi', 'fcomip', 'fucomi', 'fucomip'])} st0, ${s()}\n adc dx, 0`,
         () => 'fnstsw ax\n add dx, ax', () => 'fnstsw ax\n sahf\n adc dx, bp', () => `${pick(['fcmovb', 'fcmovne', 'fcmovbe', 'fcmovnu'])} st0, ${s()}`,
-        () => pick(['add bp, dx', 'test dx, 1', 'fincstp', 'fdecstp', `ffree ${s()}`, 'fsin', 'fninit', 'fnclex', 'fnclex', 'fxam', 'fld tword [t]', 'fstp tword [out + 32]']),
+        () => pick(['add bp, dx', 'test dx, 1', 'fincstp', 'fdecstp', `ffree ${s()}`, 'fsin', 'fcos', 'fpatan', 'fpatan', 'fninit', 'fnclex', 'fnclex', 'fxam', 'fld tword [t]', 'fstp tword [out + 32]']),
         () => { const l = `r${rnd(1e9)}`; return `test cl, ${1 << rnd(4)}\n jz ${l}\n ${pick(gens.slice(0, 13))()}\n${l}:`; },
       ];
       let ran = 0, all = 0;
