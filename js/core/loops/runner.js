@@ -12,6 +12,9 @@ const HOT = 4;              // of which a loop must hold this many
 const LONGEST = 200_000;    // instructions an iteration may take (more: an outer loop)
 const AT_LEAST = 2_000_000; // instructions a loop must have left, after its first few iterations, to be worth it
 const PATIENCE = 50;        // slices an armed loop may stay unreached
+// Instructions a frame (the CPU speed) below which nothing is tried: the timer then ticks so often that chunks don't fit
+// between two ticks. Max starts below that and finds its way up: a loop must not be judged meanwhile.
+const SLOWEST = 1_000_000;
 const STRIKES = 3;          // short visits (under twice AT_LEAST) before a loop is given up
 
 export class LoopRunner {
@@ -49,6 +52,7 @@ export class LoopRunner {
 
   /** Arms the hottest loop not yet given up: the one that holds most of the looks, the longer one of two alike. */
   choose() {
+    if (this.m.ipf < SLOWEST) { this.disarm(); return; }
     if (this.armed || this.samples.length < HOT) return;
     let best = null, most = HOT - 1;
     for (const l of this.loops.values()) {

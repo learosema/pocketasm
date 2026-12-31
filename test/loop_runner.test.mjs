@@ -45,12 +45,11 @@ const state = (m) => {
 
 describe('the loop finder', () => {
   let pool;
-  before(() => {
-    pool = new LoopPool(() => {
-      const w = new Worker(new URL('../js/core/loops/node-helper.js', import.meta.url));
-      return { post: (d) => w.postMessage(d), onmessage: (f) => w.on('message', f), terminate: () => w.terminate() };
-    }, 3, { chunk: 100_000 });
-  });
+  const spawn = () => {
+    const w = new Worker(new URL('../js/core/loops/node-helper.js', import.meta.url));
+    return { post: (d) => w.postMessage(d), onmessage: (f) => w.on('message', f), terminate: () => w.terminate() };
+  };
+  before(() => { pool = new LoopPool(spawn, 3, { chunk: 100_000 }); });
   after(() => pool.close());
 
   /** Runs `src` to its HLT on one machine, and with the runner; they must end alike. */
@@ -76,6 +75,19 @@ describe('the loop finder', () => {
   it('does so with a routine called for every pixel, and with timer interrupts', async () => {
     const { stats, log } = await both(frames('sti\n pusha\n call put\n popa', { tail: `put: ${PIXEL}\n ret` }));
     assert.ok(stats.iterations > 30000 * 2, `${JSON.stringify(stats)} ${log.join('; ')}`);
+  });
+  it("doesn't give a loop up while the CPU is slow, as Max is at a program's start", async () => {
+    const r = ok(frames(PIXEL, { count: 30 }));
+    const make = () => { const m = new Machine(); m.load(r.bytes, r.org); m.jitEnabled = true; m.ipf = 100000; return m; };
+    const usual = new LoopPool(spawn, 2); // (chunks as large as the app's)
+    const m = make(), log = [], runner = new LoopRunner(m, usual, { slice: 100_000, atLeast: 200_000, log: (t) => log.push(t) });
+    for (let i = 0; i < 20; i++) assert.equal(await runner.run(1e6), 'ok');
+    m.ipf = 1e7; // (the speed has found its level)
+    let res = 'ok';
+    for (let i = 0; res === 'ok' && i < 1000; i++) res = await runner.run(1e6);
+    assert.equal(res, 'halt', `${res} ${m.cpu.error}`);
+    await usual.close();
+    assert.ok(runner.stats.iterations > 30000 * 3, `${JSON.stringify(runner.stats)} ${log.join('; ')}`);
   });
   it('gives up on a loop that carries a value, once', async () => {
     const { stats, log } = await both(frames('mov ax, di\n mov cx, 20\n.a: add ax, cx\n loop .a\n add word [total], ax\n mov byte [buf + di], al'));

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { skipReason, startServer, launch, openApp } from './harness.mjs';
 import { assemble } from '../../js/asm.js';
 
-// 40 pictures in mode 13h, each pixel with some work of its own; then HLT
+// 150 pictures in mode 13h (long enough for Max to reach its speed and the workers to start, on a slow CI machine too), each pixel with some work of its own; then HLT
 const PICTURES = `org 100h
         mov ax, 13h
         int 10h
@@ -23,7 +23,7 @@ pixel:  mov ax, di
         cmp di, 64000
         jb pixel
         inc word [t]
-        cmp word [t], 40
+        cmp word [t], 150
         jb frame
         cli
         hlt
