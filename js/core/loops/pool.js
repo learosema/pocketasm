@@ -5,7 +5,7 @@
 // - memory: every byte a chunk read before writing it had, at its start, the value it has after the chunks before;
 // - CPU: the registers and flags that are read again (liveness.js) and the FPU are what the chunk started with;
 // - nothing else happened: a helper stops before an INT, a port and the like, and the real machine takes that
-//   iteration; a batch ends before the next timer or sound event.
+//   iteration; a chunk that would run past the next timer or sound event is run by the real machine instead.
 //
 // So the machine only ever moves from one correct state to the next; a loop that fails a check goes on as usual.
 
@@ -89,16 +89,9 @@ export class LoopPool {
     if (id !== this.loop) { this.loop = id; await Promise.all(this.helpers.map((h) => h.ask({ do: 'loop', loop, code }))); }
     for (let stops = 0; ;) {
       if (!fits(m)) return end('rejected', 'the machine left plain real mode');
-      // the iterations that surely fit before the next timer or sound event; near one, the chunks get smaller
-      const room = Math.floor(m.x.pa_loop_room() / (per * 1.25));
-      const size = Math.max(1, Math.min(Math.round(this.chunk / per), Math.floor(room / this.helpers.length)));
-      if (room < 2 * size || size * per < this.chunk / 16) {
-        at = step(Math.max(1, room + 1));
-        if (at !== 'head') return ahead(at);
-        continue;
-      }
+      const size = Math.max(1, Math.round(this.chunk / per));
       const base = getState(m), memory = m.physMem.slice(0, MEM);
-      const chunks = Math.min(this.helpers.length * PER_HELPER, Math.floor(room / size));
+      const chunks = this.helpers.length * PER_HELPER;
       /** the state the chunk `offset` iterations on starts with: the batch's, the counters advanced */
       const from = (offset) => ({
         r: Uint32Array.from(base.r, (v, n) => counters.r[n].at(v, offset)),
@@ -110,33 +103,36 @@ export class LoopPool {
       // the results in order, each as soon as it and those before it are there: the helpers work on copies, so the real
       // machine can move on meanwhile. A chunk that stopped is finished here, and the next checked against what that gave.
       const results = new Array(chunks);
-      let next = 0, cut = chunks, applied = 0, failed = '', finished = false, left = false, late = false;
+      let next = 0, cut = chunks, applied = 0, failed = '', finished = false, left = false, ticked = false, stale = false;
       const drain = () => {
-        for (; applied < cut && results[applied] && !failed && !finished && !left && !late; applied++) {
+        for (; applied < cut && results[applied] && !failed && !finished && !left && !stale; applied++) {
           const r = results[applied];
           if (r.end === 'bad') { failed = 'a chunk did not come to an end'; break; }
-          if (r.done) {
-            // (never past the next timer or sound event: its interrupt comes at the same instruction as ever)
-            if (r.instructions >= m.x.pa_loop_room()) { per = Math.ceil(r.instructions / r.done); late = true; break; }
-            failed = check(m, r, from(applied * size), base, getState(m), applied ? live : null, memory, isCode);
-            if (failed) break;
+          // a chunk that would run past the next timer or sound event is run here instead: the interrupt then comes at
+          // the same instruction as ever
+          const late = r.done && r.instructions >= m.x.pa_loop_room();
+          if (r.done && !late) {
+            const why = check(m, r, from(applied * size), base, getState(m), applied ? live : null, memory, isCode);
+            // (after an interrupt, the copies the helpers work on may be out of date: a new batch then)
+            if (why) { if (ticked) stale = true; else failed = why; break; }
             apply(m, r);
             stats.iterations += r.done;
             per = Math.max(1, Math.round(r.instructions / r.done));
           }
-          finished = r.end === 'exit';
-          if (r.end !== 'stop') continue;
-          stops++;
-          stats.serial += size - r.done;
-          at = step(size - r.done); // (with the iteration the helper must not run)
+          finished = r.end === 'exit' && !late;
+          if (!late && r.end !== 'stop') continue;
+          if (late) ticked = true; else stops++;
+          const here = late ? size : size - r.done; // (with the iteration a helper must not run)
+          stats.serial += here;
+          at = step(here);
           if (at === 'exit') finished = true; else if (at !== 'head') left = true;
           // (more here than on the helpers: not worth the copying)
-          if (stops >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
+          if (stops + (ticked ? 1 : 0) >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
         }
       };
       // whoever is free takes the next chunk
       await Promise.all(this.helpers.map(async (h) => {
-        while (next < cut && !failed && !finished && !left && !late) {
+        while (next < cut && !failed && !finished && !left && !stale) {
           const i = next++;
           results[i] = await h.ask({ do: 'chunk', from: from(i * size), count: size, budget: size * per * 30 + 1_000_000 });
           if (results[i].end === 'exit' || results[i].end === 'bad') cut = Math.min(cut, i + 1); // (nothing after this one counts)
