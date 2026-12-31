@@ -15,7 +15,7 @@ import { getState, setState, fits } from './state.js';
 import { liveAtHead, sameLive } from './liveness.js';
 
 const CHUNK = 1_000_000; // instructions a chunk should take: long against the copying, short against uneven work
-const PER_HELPER = 4;    // chunks of a batch for each helper (whoever is done takes the next)
+const PER_HELPER = 24;    // chunks of a batch for each helper (whoever is done takes the next)
 const MEASURE = 3;       // iterations on the real machine that find the counters
 const BUDGET = 1e9;
 
@@ -107,41 +107,44 @@ export class LoopPool {
         mem: counters.mem.map((c) => [c.a, c.size, (read(memory, c.a, c.size) + c.step * offset) % 256 ** c.size]),
       });
       await Promise.all(this.helpers.map((h) => h.ask({ do: 'batch', mem: memory.buffer, state: base })));
-      // whoever is free takes the next chunk
+      // the results in order, each as soon as it and those before it are there: the helpers work on copies, so the real
+      // machine can move on meanwhile. A chunk that stopped is finished here, and the next checked against what that gave.
       const results = new Array(chunks);
-      let next = 0, cut = chunks;
+      let next = 0, cut = chunks, applied = 0, failed = '', finished = false, left = false, late = false;
+      const drain = () => {
+        for (; applied < cut && results[applied] && !failed && !finished && !left && !late; applied++) {
+          const r = results[applied];
+          if (r.end === 'bad') { failed = 'a chunk did not come to an end'; break; }
+          if (r.done) {
+            // (never past the next timer or sound event: its interrupt comes at the same instruction as ever)
+            if (r.instructions >= m.x.pa_loop_room()) { per = Math.ceil(r.instructions / r.done); late = true; break; }
+            failed = check(m, r, from(applied * size), base, getState(m), applied ? live : null, memory, isCode);
+            if (failed) break;
+            apply(m, r);
+            stats.iterations += r.done;
+            per = Math.max(1, Math.round(r.instructions / r.done));
+          }
+          finished = r.end === 'exit';
+          if (r.end !== 'stop') continue;
+          stops++;
+          stats.serial += size - r.done;
+          at = step(size - r.done); // (with the iteration the helper must not run)
+          if (at === 'exit') finished = true; else if (at !== 'head') left = true;
+          // (more here than on the helpers: not worth the copying)
+          if (stops >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
+        }
+      };
+      // whoever is free takes the next chunk
       await Promise.all(this.helpers.map(async (h) => {
-        while (next < cut) {
+        while (next < cut && !failed && !finished && !left && !late) {
           const i = next++;
           results[i] = await h.ask({ do: 'chunk', from: from(i * size), count: size, budget: size * per * 30 + 1_000_000 });
           if (results[i].end === 'exit' || results[i].end === 'bad') cut = Math.min(cut, i + 1); // (nothing after this one counts)
+          drain();
         }
       }));
       stats.batches++;
-
-      // the results in order; a chunk that stopped is finished here, and the next one checked against what that gave
-      let failed = '', finished = false;
-      for (let i = 0; i < cut && !failed && !finished; i++) {
-        const r = results[i];
-        if (r.end === 'bad') { failed = 'a chunk did not come to an end'; break; }
-        if (r.done) {
-          // (never past the next timer or sound event: its interrupt comes at the same instruction as ever)
-          if (r.instructions >= m.x.pa_loop_room()) { per = Math.ceil(r.instructions / r.done); break; }
-          failed = check(m, r, from(i * size), base, getState(m), i ? live : null, memory, isCode);
-          if (failed) break;
-          apply(m, r);
-          stats.iterations += r.done;
-          per = Math.max(1, Math.round(r.instructions / r.done));
-        }
-        finished = r.end === 'exit';
-        if (r.end !== 'stop') continue;
-        stops++;
-        stats.serial += size - r.done;
-        at = step(size - r.done); // (with the iteration the helper must not run)
-        if (at === 'exit') finished = true; else if (at !== 'head') return ahead(at);
-        // (more here than on the helpers: not worth the copying)
-        if (stops >= 4 && stats.serial > stats.iterations) failed = 'it stops too often';
-      }
+      if (left) return ahead(at);
       if (failed) return end('rejected', failed);
       if (finished) return end('done');
     }
@@ -161,13 +164,14 @@ function findCounters(heads, snaps, isCode) {
     const even = v.every((x, i) => !i || (((x - v[i - 1]) & mask) >>> 0) === step);
     return { step: even ? step : 0, at: (value, k) => (even ? ((value & ~mask) | ((value + Math.imul(step, k)) & mask)) >>> 0 : value) };
   });
-  const changed = new Set();
-  for (let i = 1; i < snaps.length; i++) {
-    const a = new Uint32Array(snaps[i - 1].buffer), b = new Uint32Array(snaps[i].buffer);
-    for (let w = 0; w < a.length; w++) if (a[w] !== b[w]) for (let k = 4 * w; k < 4 * w + 4; k++) if (snaps[i - 1][k] !== snaps[i][k]) changed.add(k);
+  // a counter changes at every step: only bytes that did are looked at (not, say, the 64 KB a bank switch swaps)
+  const changed = [], w = snaps.map((s) => new Uint32Array(s.buffer));
+  for (let i = 0; i < w[0].length; i++) {
+    if (w[0][i] === w[1][i]) continue;
+    for (let k = 4 * i; k < 4 * i + 4; k++) if (snaps.every((s, n) => !n || s[k] !== snaps[n - 1][k])) changed.push(k);
   }
   const mem = [], covered = new Set();
-  for (const a of [...changed].sort((p, q) => p - q)) {
+  for (const a of changed) {
     if (covered.has(a) || isCode[a]) continue;
     for (const size of [4, 2, 1]) {
       const v = snaps.map((s) => read(s, a, size)), mod = 256 ** size, step = (v[1] - v[0] + mod) % mod;
