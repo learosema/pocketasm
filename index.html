@@ -351,6 +351,8 @@
       </div>
       <label class="check" id="set-jit-row"><input type="checkbox" id="set-jit"> Compile hot code (JIT)
         <small>Programs run several times faster. Off: the interpreter runs every instruction, to check whether a problem comes from the JIT. The debugger always steps with the interpreter.</small></label>
+      <label class="check" id="set-multicore-row" hidden><input type="checkbox" id="set-multicore"> Run hot loops on several cores (experimental)
+        <small>At speed Max, a loop that computes every pixel on its own runs in several workers, with the same results as on one. Needs the JIT; uses more memory and battery.</small></label>
     </section>
     <!-- (also in Help → About, but phones have no menu bar) -->
     <button id="set-about" class="set-about" aria-haspopup="dialog"><span>About PocketASM</span> <small id="set-version"></small></button>

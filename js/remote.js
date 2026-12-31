@@ -102,6 +102,7 @@ export class RemoteMachine {
       this.fpu = s.fpu;
       this.sse = s.sse;
       this.liveIpf = s.ipf;
+      this.helpers = s.loops;
       this.memWin = s.memWin;
       this.pm = s.pm;
       if (s.font) this.fontRam = s.font;
@@ -239,6 +240,9 @@ export class RemoteMachine {
   /** Compile hot code to WebAssembly (the worker's machine: on unless turned off). */
   get jit() { return this._jit ?? true; }
   set jit(v) { this._jit = !!v; this._post({ cmd: 'jit', on: !!v }); }
+  /** Run hot loops on several cores (experimental). helpers: how many workers are helping right now. */
+  set multicore(v) { this._post({ cmd: 'multicore', on: !!v }); }
+  loopStats() { return this._call('loopStats'); }
   /** The JIT's counters (see Machine.jitStats). */
   jitStats() { return this._call('jitStats'); }
   get midiMode() { return this._midiMode || 'synth'; }
@@ -278,10 +282,11 @@ export class RemoteMachine {
     if (this.frame.bits > 8) { drawHighColour(d, this.frame.pixels, this.frame.bits); return; }
     const pal = this.frame.pal || this.pal;
     if (pal !== this.lastPal || !this.pal32) {
+      const e = this.frame.palBits === 8 ? (v) => v : (v) => (v << 2) | (v >> 4);
       this.pal32 = new Uint32Array(256);
       for (let i = 0; i < 256; i++) {
         const r = pal[i * 3], g = pal[i * 3 + 1], b = pal[i * 3 + 2];
-        this.pal32[i] = (255 << 24) | (((b << 2) | (b >> 4)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((r << 2) | (r >> 4));
+        this.pal32[i] = (255 << 24) | (e(b) << 16) | (e(g) << 8) | e(r);
       }
       this.lastPal = pal;
     }

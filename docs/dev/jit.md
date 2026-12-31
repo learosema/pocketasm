@@ -79,7 +79,7 @@ near), `loop`/`loopz`/`loopnz`/`jcxz`.
 - **A far transfer** (CS changes) ends the region.
 - **Flags and dynamic exits:** an instruction that can end the region (a store, `in`/`out`, `div`) counts as reading
   all flags, so the liveness pass never drops flag work that would be visible there.
-- **Not compiled** (the region ends there): FPU, MMX/SSE, `int`/`iret`/`hlt`, `popf`/`sti`, `ins`/`outs`, BCD
+- **Not compiled** (the region ends there): FPU (the common part since #218, see below), MMX/SSE, `int`/`iret`/`hlt`, `popf`/`sti`, `ins`/`outs`, BCD
   adjustments, `enter` with nesting, system instructions, `rdtsc`, `cpuid`, `cmpxchg8b`, invalid encodings.
 
 ## The machine (J3)
@@ -113,6 +113,10 @@ Results (Node): mandel 7.7×, sort 6.9×, sieve 6.0×, interp 3.8×. **Second Re
 really draws 70 frames a second): 96% compiled, ~63 MIPS vs ~22 interpreted (~2.9×): an emulated second at the 486
 preset takes ~0.33 s instead of ~0.97 s; identical to the interpreter over 1,200 million instructions. The interpreter
 itself is as fast as on main (mandel +0.2% over 14 alternating runs).
+
+**Flags** are written out at every exit from a region, and before `clc`, `stc` and the like. Where the code generator
+knows the pending operation (add, sub, logic, inc, dec), that's inline code; else the helper `matBody`, which has no
+branches but for the kind. Together +12% on the FPU pixel loop.
 
 ## Chaining (J5)
 
@@ -157,6 +161,8 @@ model); in Second Reality's wait loop `int`, `iret`, `sti` and indirect calls as
   one's time grows much faster than the function's size. With 400 + 400 instructions one program ran several times
   slower. Chaining connects the pieces.
 - `int`, `iret`, `sti` and indirect calls still end a region.
+- **Regions with FPU code** get 100 instructions in the entry's segment: a loop that computes every pixel was 10% faster
+  (200 gave no more). Integer code stays at 50.
 
 Results (Node, median of three alternating runs, two for the last row; CPU time includes the engine's background compiling):
 
@@ -170,6 +176,71 @@ Results (Node, median of three alternating runs, two for the last row; CPU time 
 | Second Reality, after 1000M instructions | 3.55 | 3.7 | 6.6 | 4.6 |
 
 Identical to the interpreter over 630 to 980 million instructions of each program.
+
+## The FPU (#218)
+
+Compiled: loads and stores of 32- and 64-bit reals and 16-, 32- and 64-bit integers, the constants, `fadd`/`fsub`/`fmul`/
+`fdiv` in all forms, all compares, `fxch`, `fchs`, `fabs`, `fsqrt`, `frndint`, `fpatan`, `fcos`, `fcmovcc`, `ffree`,
+`fincstp`/`fdecstp`, `fnclex`, `fldcw`, `fnstcw`, `fnstsw`, `fwait`. Everything else ends the region (`fsin`, `fptan` and
+the like, 80-bit and BCD operands, `fxam`, `fprem`, `fscale`, `fxtract`, `fninit`, the environment).
+
+- **`fpatan` and `fcos`** call `atan2` and `cos` in the core (`pa_jit_atan2`/`pa_jit_cos`): the functions the
+  interpreter uses, so the results are the same bit for bit, which the host's `Math` doesn't promise. An operand of
+  `fcos` of 2^63 or more (it sets C2) is a rare case.
+- **Rare cases end the region before the instruction**, so the interpreter does them exactly: an empty or full register
+  stack, a NaN operand or result (wasm doesn't define a NaN's bits), a zero divisor, an integer store out of range, a
+  32-bit store that gives infinity, 8 bytes that wrap or touch a planar VGA window, `CR0.TS`/`EM`, and the first FPU
+  instruction after a reset (`fpuUsed`). Compiled code therefore never sets an exception flag. A program that keeps
+  calculating with NaNs or infinities it stores as 32 bits runs in the interpreter there.
+- **Registers** stay in the core's memory: a write goes there at once, and a block keeps the values it used in locals. TOP
+  is a local too; inside a block the code generator knows the offset to it.
+- **The tag word** only says empty (3) or not (0), in the interpreter too: programs see the classes from `fullTags()`. In
+  compiled code it's rotated so that ST(0) is at bit 0; a block checks each register once and writes its tags at the end.
+- **`fip`, `fop`** are constants, written when a block ends; `fdp` is the operand's address.
+- What's pending is written by `fpSync`, which every branch out of a block goes through.
+
+| Node, Lea's laptop | before | after |
+|---|---|---|
+| `himand64` (1280x1024 Mandelbrot, 750M instructions; three runs at once) | 16.8 s, 7% compiled | 4.65 s, 100% |
+| `fld`, `fmul`, `fadd`, `fcom`, `fnstsw`, `fstp` in a loop | 29 MIPS | 265 MIPS |
+| an integer loop | 312 MIPS | 311 MIPS |
+
+`himand64` stays identical to the interpreter (compared every 9,973 instructions, 60 million of them).
+
+**When testing it:** the exception flags are sticky, so clear them in the loop (`fnclex`), and compare after every slice
+(`twin`'s `fpu: true`), not only at the end. After a rare case the interpreter goes on until a jump of more than 15 bytes.
+
+## A range of a loop's iterations (#227)
+
+For splitting a loop over several machines: `machine.setLoop({ cs, head, exit })` and `loopLeft`. `run()` returns
+`'loop'` at the head when the range is used up, and at the exit. The interpreter counts when it runs the head's
+instruction; compiled code counts down at the start of the head's block, without leaving (`region()` makes the head a
+block and ends at the exit). A block that hands its first instruction back to the interpreter gives the count back.
+Setting or removing a loop drops all compiled code, so set it once per loop, not once per range. Counting costs about 7%
+on a loop of 200 instructions; nothing without a loop. `test/loop_range.test.mjs`: any cut into ranges gives the state
+of one run.
+
+## A loop on several machines (#227, `js/core/loops/`)
+
+`LoopPool` (pool.js) runs a loop's iterations in chunks on helper machines in workers (helper.js), from copies of the
+memory, and applies the chunks in order, each only if the real machine would have done the same: every byte it read
+before writing it had the value that running in order gives (**read tracking**: `machine.tracking`, a bit per byte
+written and read-first, in the interpreter and in compiled code), the registers and flags still read later
+(liveness.js) and the FPU are what it started from, and it ends before the next timer or sound event. A helper stops
+before INT, ports, HLT, x87 saves, system, MMX and SSE instructions, and on an exception; the real machine takes those.
+`LoopRunner` (runner.js) is used in place of `machine.run()` and finds the loops itself: the backward branches in the
+code the JIT compiles, of which it tries those the program is seen in again and again. It gives a loop up for good when
+a check fails, an iteration is too long, too little is left, nothing counts (a wait loop: idle skipping does that for
+free) or its visits are short. `tools/loops/real.mjs` runs real programs both ways and compares (the clock stands still,
+and each run has its own process: compiled wasm is cached).
+
+`test/loop_pool.test.mjs` and `test/loop_runner.test.mjs` compare with one machine; `tools/loops/bench.mjs` measures.
+**In the app** (experimental, DEV and local builds, off by default): *Run hot loops on several cores*. The emulator's
+worker starts the helpers as workers of its own (loops/app.js: cores minus two, at most 8, 4 on a phone) and uses the
+runner at speed Max only, without breakpoints or a batch file. A slice with it waits in the command queue; a command
+gets the machine at the end of the running batch, and instructions beyond the slice are taken off the next ones.
+`test/e2e/multicore.test.mjs`. Headless Chrome, 16 logical cores, 8 helpers: a 256-byte intro 14.5 -> 26.5 frames a
+second, the raymarcher 2.3 -> 7.
 
 ## Testing
 

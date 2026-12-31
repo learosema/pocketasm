@@ -27,44 +27,58 @@ are preserved. "CF" is the carry flag returned by the call (1 = error, AX = erro
 | 11h | fonts | AL = subfunction, see [INT 10h AH=11h: fonts](#int-10h-ah11h-fonts) | |
 | 12h | alternate select | BL = 10h: EGA information; BL = 30h–36h: settings (accepted, nothing changes) | 10h: BH = 0 (colour), BL = 3 (256 KB), CL = 09h (switches); 30h–36h: AL = 12h |
 | 13h | write string | AL = mode (bit 0: move the cursor, bit 1: string has attributes), BL = attribute (mode 13h: colour), CX = length, DH/DL = position, ES:BP = string | |
-| 4Fh | VESA BIOS extensions (VBE 2.0) | AL = 00h–09h, see [VESA](#vesa-vbe) | AX = 004Fh: done, 014Fh: failed |
+| 4Fh | VESA BIOS extensions (VBE 2.0) | AL = 00h–09h, see [VESA](#vesa-vbe) | AX = 004Fh: done, 014Fh: failed, 034Fh: not in this mode |
 | 1Ah | display combination code | AL = 00h read, 01h set | AL = 1Ah; read: BL = 08h (VGA, colour display), BH = 00h (none) |
 | 1Bh | functionality and state information | BX = 0, ES:DI = a 64-byte buffer | AL = 1Bh; the buffer gets the state (mode, columns, cursor, rows, character height, colours, …) and a far pointer to the static functionality table in the video BIOS (C000:0080) |
 
 ## VESA (VBE)
 
-The video BIOS has the VESA BIOS extensions 2.0 for these modes, with 2 MB of video memory seen through a 64 KB
-window at `A000:0000` (no linear frame buffer yet):
+The video BIOS has the VESA BIOS extensions 2.0 for these modes, with 4 MB of video memory. Programs reach it
+through a 64 KB window at `A000:0000`, or all at once as a linear frame buffer at `E0000000h`:
 
 | Mode | Size | Colours | Pages |
 |------|------|---------|-------|
-| 100h | 640 × 400 | 256 | 8 |
-| 101h | 640 × 480 | 256 | 6 |
-| 103h | 800 × 600 | 256 | 4 |
-| 105h | 1024 × 768 | 256 | 2 |
-| 107h | 1280 × 1024 | 256 | 1 |
-| 10Dh, 10Eh | 320 × 200 | 32,768 (15 bits), 65,536 (16 bits) | 16 |
-| 110h, 111h | 640 × 480 | 32,768, 65,536 | 3 |
-| 113h, 114h | 800 × 600 | 32,768, 65,536 | 2 |
+| 100h | 640 × 400 | 256 | 16 |
+| 101h | 640 × 480 | 256 | 13 |
+| 103h | 800 × 600 | 256 | 8 |
+| 105h | 1024 × 768 | 256 | 5 |
+| 107h | 1280 × 1024 | 256 | 3 |
+| 10Dh, 10Eh | 320 × 200 | 32,768 (15 bits), 65,536 (16 bits) | 32 |
+| 10Fh | 320 × 200 | 16.8 million (32 bits) | 16 |
+| 110h, 111h | 640 × 480 | 32,768, 65,536 | 6 |
+| 112h | 640 × 480 | 16.8 million | 3 |
+| 113h, 114h | 800 × 600 | 32,768, 65,536 | 4 |
+| 115h | 800 × 600 | 16.8 million | 2 |
+| 116h, 117h | 1024 × 768 | 32,768, 65,536 | 2 |
+| 118h | 1024 × 768 | 16.8 million | 1 |
+| 119h, 11Ah | 1280 × 1024 | 32,768, 65,536 | 1 |
 
 | AX | Function | Input | Result |
 |----|----------|-------|--------|
-| 4F00h | controller information | ES:DI = 256 bytes (512 with "VBE2" in the first 4) | "VESA", version 0200h, the mode list, 32 × 64 KB, OEM/vendor/product strings |
-| 4F01h | mode information | CX = mode, ES:DI = 256 bytes | attributes, window A (64 KB at A000h, 64 KB granularity, WinFuncPtr), bytes per line, size, bits per pixel (8, 15 or 16), packed pixels or direct colour with the positions of red, green and blue |
-| 4F02h | set mode | BX = mode (from the table, or a VGA mode below 100h); bit 15 = keep the memory | bit 14 (linear frame buffer) fails |
-| 4F03h | current mode | | BX = mode |
+| 4F00h | controller information | ES:DI = 256 bytes (512 with "VBE2" in the first 4) | "VESA", version 0200h, the mode list, 64 × 64 KB, OEM/vendor/product strings |
+| 4F01h | mode information | CX = mode, ES:DI = 256 bytes | attributes, window A (64 KB at A000h, 64 KB granularity, WinFuncPtr), bytes per line, size, bits per pixel (8, 15, 16 or 32), packed pixels or direct colour with the positions of red, green and blue, the address of the linear frame buffer (at offset 28h) |
+| 4F02h | set mode | BX = mode (from the table, or a VGA mode below 100h); bit 15 = keep the memory, bit 14 = use the linear frame buffer | the window and the frame buffer work with and without bit 14 |
+| 4F03h | current mode | | BX = mode (with bit 14 if it was set) |
+| 4F04h | save and restore the state | DL = 0: get the size, 1: save to ES:BX, 2: restore from ES:BX; CX = which parts: bit 0 the VGA's registers, 1 the BIOS data area, 2 the palette, 3 the VESA mode | DL = 0: BX = size in 64-byte blocks (17 for all parts); the video memory isn't part of it |
 | 4F05h | bank (window A) | BH = 0: set to DX (in 64 KB), BH = 1: get → DX | also as a far call: the mode information's WinFuncPtr |
 | 4F06h | logical line length | BL = 0: CX pixels, 1: get, 2: CX bytes, 3: get the maximum | BX = bytes, CX = pixels, DX = lines |
 | 4F07h | display start | BL = 00h/80h: CX = first pixel, DX = first line; 01h: get → CX, DX | scrolling and page flipping |
-| 4F08h | DAC width | | stays 6 bits (BH = 6) |
-| 4F09h | palette | BL = 00h/80h set, 01h get; CX = count, DX = first, ES:DI = entries of blue, green, red, 0 | |
+| 4F08h | DAC width | BL = 0: set to BH = 6 or 8 bits, 1: get | BH = the width now. 8 bits only in the 256-colour VESA modes; a new mode starts with 6. High colour: AX = 034Fh (no palette) |
+| 4F09h | palette | BL = 00h/80h set, 01h get; CX = count, DX = first, ES:DI = entries of blue, green, red, 0 | values 0–63, or 0–255 with an 8-bit DAC |
 
-Pixels go through the window: pixel (x, y) is byte `n = y × bytes per line + x` (high colour: `+ 2 × x`) of the video memory, in bank `n >> 16` at
+Pixels go through the window: pixel (x, y) is byte `n = y × bytes per line + x` (15 and 16 bits: `+ 2 × x`, 32 bits: `+ 4 × x`) of the video memory, in bank `n >> 16` at
 `A000:(n & FFFFh)`. INT 10h AH=0Ch/0Dh and text output (8×16 font, 8×8 with 200 lines) work in these modes too.
 
 **High colour:** a pixel is a word with its own colour, without a palette: 5 bits red, 5 green, 5 blue (15 bits, the
 top bit is unused) or 5 red, 6 green, 5 blue (16 bits), blue in the lowest bits. The BIOS's pixels and text take a colour
-number 0–255 and draw the colour the palette has for it; AH=0Dh returns the low byte of the pixel.
+number 0–255 and draw the colour the palette has for it; AH=0Dh returns the low byte of the pixel. With 16.8 million
+colours a pixel is a doubleword (`00RRGGBBh`): 8 bits each for red, green and blue, the top byte is unused. Some old
+cards have 3 bytes per pixel in these modes, so check the bits per pixel that 4F01h returns.
+
+**Linear frame buffer:** byte `n` of the video memory is at the address `E0000000h + n`, without switching banks. That's
+beyond what real mode reaches, so it takes protected mode or unreal mode, with A20 on. Set the mode in real mode first
+(the BIOS doesn't work in protected mode), and take the address from 4F01h instead of counting on `E0000000h`: other
+computers have it elsewhere. Code can't run from there.
 
 **VGA detection:** the machine answers like an IBM VGA with 256 KB: 1Ah, 12h/10h and 1Bh above, the video BIOS ROM at
 C000:0000 (signature 55h AAh, " IBM VGA" at C000:001E) and the EGA/VGA bytes of the BIOS data area (0040:0087h–008Ah).

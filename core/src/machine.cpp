@@ -154,6 +154,7 @@ void Machine::reset() {
   keyLen = 0;
   scanHead = 0; scanLen = 0;
   lastScan = 0;
+  scanFull = 0;
   keyShift = 0;
   outLen = 0;
   clearText();
@@ -277,15 +278,20 @@ bool Machine::events() {
   if (now >= irq0Next) { pic.raise(0); irq0Next = pit.ch[0].nextRise(now); }
   const double sbNext = sb.nextEvent();
   if (now >= sbNext) sb.advance(now);
-  if (scanLen && !(pic.irr & 2) && !pic.inService(1)) {
-    if (pic.masked(1) || !(cpu.fl & IF)) lastScan = scanPop(); // no IRQ: the byte just appears at port 60h
-    else pic.raise(1);
+  if (scanLen && !pic.inService(1)) {
+    // The byte appears at port 60h and raises IRQ 1, which the PIC holds while interrupts are off (CLI). A program that
+    // polls the port with them off gets the next byte once it has read this one.
+    const bool masked = pic.masked(1), pending = pic.irr & 2;
+    if (masked || !pending || (!(cpu.fl & IF) && !scanFull)) {
+      lastScan = scanPop();
+      scanFull = 1;
+      if (!masked) pic.raise(1);
+    }
   }
   bool delivered = false;
   if ((cpu.fl & IF) && !noIrq && !cpu.shadow) {
     const int irq = pic.pending();
     if (irq >= 0) {
-      if (irq == 1 && scanLen) lastScan = scanPop();
       const int vec = pic.acknowledge(irq);
       cpu.halted = 0;
       cpu.ipStart = cpu.ip; cpu.spStart = cpu.r[4]; cpu.spIc = cpu.icount; // (between instructions: a fault while delivering goes back here)
@@ -335,13 +341,13 @@ uint32_t Machine::portIn(uint32_t p, int sz) {
     case 0xa0: return 0;
     case 0xa1: return slaveImr;
     case 0x40: case 0x41: case 0x42: case 0x43: return pit.read(p, pitNow());
-    case 0x60: return lastScan;
+    case 0x60: scanFull = 0; return lastScan;
     case 0x61: {
       // bit 4 toggles with every DRAM refresh (~15 µs; programs use it for short delays), bit 5 = timer 2 output
       const double now = pitNow();
       return (port61 & 0x0f) | ((uint64_t(now / 18) & 1) ? 0x10 : 0) | (pit.ch[2].out(now) ? 0x20 : 0);
     }
-    case 0x64: return 0x1c | (scanLen ? 1 : 0);
+    case 0x64: return 0x1c | (scanLen || scanFull ? 1 : 0);
     case 0x92: return cpu.a20 ? 2 : 0; // system control port A: bit 1 = A20
     case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08:
       sb.advance(pitNow()); return dma.read(p);
@@ -451,7 +457,7 @@ void Machine::portOut(uint32_t p, int sz, uint32_t v) {
     case 0x3c7: dacReadIdx = v; dacReadPhase = 0; break;
     case 0x3c8: dacWriteIdx = v; dacPhase = 0; break;
     case 0x3c9:
-      pal[dacWriteIdx * 3 + dacPhase] = uint8_t(v & 63);
+      pal[dacWriteIdx * 3 + dacPhase] = uint8_t(v & dacMask());
       paletteVersion++;
       if (++dacPhase == 3) { dacPhase = 0; dacWriteIdx = (dacWriteIdx + 1) & 0xff; }
       break;
@@ -737,11 +743,11 @@ void Machine::int10Palette(uint32_t al) {
       paletteVersion++;
       break;
     case 0x1a: cpu.setReg(3, 1, (a[0x10] >> 7) & 1); cpu.setReg(7, 1, a[0x10] & 0x80 ? a[0x14] & 15 : (a[0x14] >> 2) & 3); break;
-    case 0x10: { uint32_t i = r[3] & 0xff; pal[i * 3] = (r[2] >> 8) & 63; pal[i * 3 + 1] = (r[1] >> 8) & 63; pal[i * 3 + 2] = r[1] & 63; paletteVersion++; break; }
+    case 0x10: { uint32_t i = r[3] & 0xff; pal[i * 3] = (r[2] >> 8) & dacMask(); pal[i * 3 + 1] = (r[1] >> 8) & dacMask(); pal[i * 3 + 2] = r[1] & dacMask(); paletteVersion++; break; }
     case 0x12: { // set block: BX=first, CX=count, ES:DX=table of RGB triplets
       uint32_t p = r[2] & 0xffff;
       uint32_t first = r[3] & 0xffff, cnt = r[1] & 0xffff;
-      for (uint32_t k = 0; k < cnt && first + k < 256; k++) for (int c = 0; c < 3; c++) pal[(first + k) * 3 + c] = cpu.rb(ES, p++) & 63;
+      for (uint32_t k = 0; k < cnt && first + k < 256; k++) for (int c = 0; c < 3; c++) pal[(first + k) * 3 + c] = cpu.rb(ES, p++) & dacMask();
       paletteVersion++;
       break;
     }
@@ -985,8 +991,10 @@ int Machine::run(double budget) {
       if (skipBreakpointOnce && a == skipBpAt) skipBreakpointOnce = 0;
       else if (a < 0x100000 && (bpMap[a >> 3] & (1 << (a & 7)))) { untilOn = 0; skipBreakpointOnce = 1; return R_BREAKPOINT; }
     }
+    if (__builtin_expect(loopHead != NO_LOOP, 0) && loopStops()) return R_LOOP;
     bool ran = false;
-    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF)) {
+    // (not while counting a loop's iterations or in a helper; waiting for a head is no reason to stop skipping)
+    if (c.icount >= idleNext && idleSkip && !untilOn && !bpCount && !c.pgOn && !(c.fl & TF) && !loopLeft && !loopContain) {
       c.waiting = 0; // (from the last round of this loop)
       skipIdle(limit);
       if (!(c.exc | c.breakHit | c.waiting | exited)) continue;
@@ -999,6 +1007,8 @@ int Machine::run(double budget) {
       if (!untilOn && !bpCount) while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.stepPaged();
     } else if (jitOn && c.realFast && !c.csD && !c.ssB && !untilOn && !bpCount) {
       jitLoop(limit);
+    } else if (__builtin_expect(loopHead != NO_LOOP, 0)) {
+      loopStep(); // (one at a time: interpreted, without the JIT)
     } else {
       c.step();
       if (!untilOn && !bpCount) {
@@ -1007,6 +1017,7 @@ int Machine::run(double budget) {
         while (c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited)) c.step();
       }
     }
+    if (__builtin_expect(c.exc, 0) && loopContain) return R_LOOP; // (a helper gives up: the handler is the program's)
     if (__builtin_expect(c.exc, 0)) c.deliverException(); // an exception: back to the instruction's start, into its handler
     if (exited) return R_EXIT;
     if (c.breakHit) {
@@ -1104,6 +1115,7 @@ void Machine::skipIdle(double limit) {
   restart();
   while (c.icount < room) {
     c.step();
+    if (__builtin_expect(loopHead != NO_LOOP, 0) && loopStops()) break; // (a loop's head or exit: run() stops there)
     if (c.watch != 1 || c.halted | c.waiting | c.breakHit | c.exc | exited || (c.fl & TF)) break; // (the trap flag: run() steps)
     if (c.irqWindow) {
       if (c.irqWindow != 1 || irqNow()) break;
@@ -1197,6 +1209,7 @@ void Machine::jitLoop(double limit) {
   CPU &c = cpu;
   bool probe = true;
   for (;;) {
+    if (__builtin_expect(loopHead != NO_LOOP, 0) && loopStops()) return;
     if (probe && !startPsp && !c.shadow && c.realFast && !c.csD && !c.ssB && c.s[CS] != BIOS_SEG) {
       const uint32_t key = (uint32_t(c.s[CS]) << 16) | c.ip;
       JitEntry &e = jitSlot(key);
@@ -1222,7 +1235,7 @@ void Machine::jitLoop(double limit) {
         }
       } else if (e.fn <= 0 || e.pc > 0) e = JitEntry{key, 0, 1, 0}; // (regions' entries stay until their code is written or flushed)
     }
-    c.step();
+    if (__builtin_expect(loopHead != NO_LOOP, 0)) loopStep(); else c.step();
     probe = c.ip - c.ipStart > 15u;
     if (!(c.icount < nextEvent && c.icount < limit && !(c.halted | c.waiting | c.breakHit | c.irqWindow | exited))) return;
   }

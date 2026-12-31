@@ -12,6 +12,11 @@ constexpr uint32_t FAR_BASE = 0xfef0;  // F000:FEF0 + n is far-call stub n (RETF
 constexpr uint32_t MEM_SIZE = 0x100000 + 16;  // what real mode addresses (and JS views)
 constexpr uint32_t MEM_TOTAL = 16 * 1024 * 1024;  // all of physical memory (16 MB: the first MB, the HMA, XMS and EMS)
 
+// The VESA modes' video memory: behind RAM in mem[], seen by programs at LFB_BASE (the linear frame buffer) and, 64 KB at
+// a time, through the window at A000:0000
+constexpr uint32_t SVGA_SIZE = 4u << 20;
+constexpr uint32_t LFB_BASE = 0xe0000000u;
+
 class Machine;
 class Vga;
 
@@ -29,7 +34,7 @@ public:
                                  // 2: a device changed (PIC/PIT/DMA/SB writes), an exception, paging: events() must run
   uint8_t shadow = 0;    // sti: interrupts are recognized only after the next instruction (so `sti; hlt` can't miss one)
   char error[128] = {};
-  // x87 FPU (fpu.cpp): the registers by physical number, ST(i) = fst[(TOP + i) & 7]
+  // x87 FPU (fpu.cpp): the registers by physical number, ST(i) = fst[(TOP + i) & 7]; ftw: 3 empty, else 0 (fullTags())
   double fst[8] = {};
   uint16_t fcw = 0x037f, fsw = 0, ftw = 0xffff, fop = 0;
   uint32_t fip = 0, fdp = 0;
@@ -42,6 +47,7 @@ public:
   uint16_t mmE[8] = {};
   uint8_t mmRaw[8] = {};  // an FPU instruction ran since the reset (the debugger shows the FPU then)
   void fpuReset();
+  uint16_t fullTags() const;
 
   uint8_t *mem = nullptr;
   Machine *bus = nullptr; // I/O ports and the host-side BIOS/DOS services (direct calls, no virtual dispatch)
@@ -88,6 +94,7 @@ public:
   uint32_t ipMask = 0xffff, spMask = 0xffff, addrMask = 0xfffff;
   uint8_t realFast = 1; // plain real mode (no cached segments, offsets wrap at 64 KB, addresses at 1 MB): the fast formulas
   uint32_t csLin = 0;   // the code segment's base for this instruction's fetches
+  uint32_t lfbBank = ~0u; // the 64 KB of video memory whose current bytes are in the window at A000:0000 (~0: none)
   bool pe() const { return cr[0] & 1; }
   uint32_t segBase(int seg) const { return (cached >> seg) & 1 ? base[seg] : uint32_t(s[seg]) << 4; }
   void loadSeg(int seg, uint32_t sel);
@@ -109,17 +116,44 @@ public:
     } else if (sz == 2) r[n] = (r[n] & 0xffff0000u) | (v & 0xffff);
     else r[n] = v;
   }
+  static bool inLfb(uint32_t a) { return a - LFB_BASE < SVGA_SIZE; }
+  /** Where the linear frame buffer's byte at address `a` is in mem[]. */
+  uint32_t lfbAddr(uint32_t a) const {
+    uint32_t o = a - LFB_BASE;
+    if (!a20 && !pe()) o &= ~0x100000u; // (A20 off)
+    return (o >> 16) == lfbBank ? 0xa0000 + (o & 0xffff) : MEM_TOTAL + o;
+  }
+  /** A 32-bit address (after paging) as an index into mem[]. Plain real mode doesn't need it: it only reaches the first MB. */
+  uint32_t phys(uint32_t a) const { return __builtin_expect(inLfb(a), 0) ? lfbAddr(a) : a & addrMask; }
   /** Protected mode: may `n` bytes at `off` of segment `seg` be read (written)? Raises #GP(0) / #SS(0) if not. */
   __attribute__((noinline)) bool limitOk(int seg, uint32_t off, uint32_t n, bool write) const;
+  /*
+   * Read tracking (the worker experiment, #227; plain real mode): for a slice of a loop, which bytes it wrote, and which
+   * it read before writing them itself. A bit per byte of the first MB; compiled code (codegen.js) does the same.
+   */
+  uint8_t tracking = 0;
+  alignas(4) mutable uint8_t trackR[0x20004] = {};
+  alignas(4) mutable uint8_t trackW[0x20004] = {};
+  void trackRead(uint32_t a, uint32_t n) const {
+    a &= 0xfffff;
+    const uint32_t i = a >> 3, m = ((1u << n) - 1) << (a & 7), w = trackW[i] | (trackW[i + 1] << 8), v = m & ~w;
+    trackR[i] |= uint8_t(v); trackR[i + 1] |= uint8_t(v >> 8);
+  }
+  void trackWrite(uint32_t a, uint32_t n) const {
+    a &= 0xfffff;
+    const uint32_t i = a >> 3, m = ((1u << n) - 1) << (a & 7);
+    trackW[i] |= uint8_t(m); trackW[i + 1] |= uint8_t(m >> 8);
+  }
   uint8_t rb(int seg, uint32_t off) const {
     uint32_t a;
     if (__builtin_expect(realFast, 1)) a = ((uint32_t(s[seg]) << 4) + (off & 0xffff)) & 0xfffff;
     else {
       if (pmCheck && !limitOk(seg, off, 1, false)) return 0;
-      a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+      a = phys(segBase(seg) + (off & offMask[seg]));
       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), false, cpl == 3); if (exc) return 0; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) return vgaRead(a);
+    if (__builtin_expect(tracking, 0)) trackRead(a, 1);
     return mem[a];
   }
   void wb(int seg, uint32_t off, uint32_t v) {
@@ -128,10 +162,11 @@ public:
     else {
       if (pmCheck && !limitOk(seg, off, 1, true)) return;
       spoil(); // (only plain real mode reports its writes)
-      a = (segBase(seg) + (off & offMask[seg])) & addrMask;
+      a = phys(segBase(seg) + (off & offMask[seg]));
       if (pgOn) { a = pageWalk(segBase(seg) + (off & offMask[seg]), true, cpl == 3); if (exc) return; }
     }
     if (__builtin_expect(vgaPlanar, 0) && a - vgaLo < vgaLen) { vgaWrite(a, uint8_t(v)); return; }
+    if (__builtin_expect(tracking, 0)) trackWrite(a, 1);
     mem[a] = uint8_t(v);
     if (__builtin_expect(realFast, 1) && __builtin_expect(codeAt(a, 1), 0)) smc(a, 1); // compiled code there (the JIT)
   }
@@ -198,7 +233,6 @@ private:
   void fistore(int bytes, double v);
   void fcompare(double a, double b, bool quiet);
   void fcomparei(double a, double b, bool quiet);
-  uint16_t fullTags() const;
   uint32_t fstoreEnv(int osz);
   uint32_t floadEnv(int osz);
   void fpremFlags(double x, double y, double r);

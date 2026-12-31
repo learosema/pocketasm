@@ -13,18 +13,21 @@ const TAIL_CALLS = (() => {
   } catch { return false; }
 })();
 
+const FPU_MAX = 100; // instructions of a region with FPU code, in its entry's segment (region(): 50)
+
 export class Jit {
   /** x: the core's exports. */
   constructor(x) {
     this.x = x;
-    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 20);
+    const l = new Uint32Array(x.memory.buffer, x.pa_jit_layout(), 30);
     this.lay = { R: l[0], S: l[1], IP: l[2], FL: l[3], M: l[4], CM: l[5], SMC: l[6], SMCLEN: l[7], CSLIN: l[8], STOP: l[9], VGAP: l[10], VGALO: l[11], VGALEN: l[12],
-      IDTBASE: l[13], IRQW: l[14], SHADOW: l[15], TOOKINT: l[16], JE: l[17], JEMASK: l[18], IRQREADY: l[19] };
+      IDTBASE: l[13], IRQW: l[14], SHADOW: l[15], TOOKINT: l[16], JE: l[17], JEMASK: l[18], IRQREADY: l[19],
+      FST: l[20], FCW: l[21], FSW: l[22], FTW: l[23], FOP: l[24], FIP: l[25], FDP: l[26], MMRAW: l[27], CR0: l[28], FPUUSED: l[29] };
     this.mem = new Uint8Array(x.memory.buffer, this.lay.M, 0x100000);
     this.codeMap = new Uint8Array(x.memory.buffer, this.lay.CM, 0x100000 / 8);
     this.table = x.__indirect_function_table;
     this.chain = TAIL_CALLS; // (chained regions: see codegen.js chainExit)
-    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out, vga_rd: x.pa_jit_vga_read, vga_wr: x.pa_jit_vga_write, tbl: x.__indirect_function_table } };
+    this.imports = { env: { mem: x.memory, io_in: x.pa_jit_in, io_out: x.pa_jit_out, vga_rd: x.pa_jit_vga_read, vga_wr: x.pa_jit_vga_write, atan2: x.pa_jit_atan2, cos: x.pa_jit_cos, tbl: x.__indirect_function_table } };
     this.free = [];            // table slots to reuse
     this.regions = new Set();  // { cs, ip, slot, lins }
     this.byChunk = new Map();  // 256-byte chunk of linear memory -> the regions with code in it
@@ -58,16 +61,21 @@ export class Jit {
   /** Compiles the code at cs:ip; returns its function table index, or 0 if there's nothing to compile there. */
   compile(cs, ip) {
     const t0 = performance.now();
-    const mem = this.mem, reg = region((lin) => mem[lin], cs, ip);
+    const mem = this.mem, read = (lin) => mem[lin];
+    const loop = this.loop ?? null;
+    let reg = region(read, cs, ip, 50, 50, loop);
+    // FPU code (a loop that computes every pixel) gains from larger regions; integer code compiles as before
+    if (reg.blocks.some((bb) => bb.list.some((x) => x.op === 'fpu'))) reg = region(read, cs, ip, FPU_MAX, 50, loop);
     if (reg.blocks[0].list[0].op === 'exit') { this.stats.failed++; return 0; }
     let fn;
     try {
-      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay, { chain: this.chain })), this.imports).exports.run;
+      fn = new WebAssembly.Instance(new WebAssembly.Module(generate(reg, this.lay, { chain: this.chain, track: this.track, loop })), this.imports).exports.run;
     } catch (err) {
       this.stats.failed++;
       if (typeof console !== 'undefined') console.warn(`JIT: ${cs.toString(16)}:${ip.toString(16)}: ${err.message}`);
       return 0;
     }
+    this.onRegion?.(reg);
     const slot = this.free.length ? this.free.pop() : this.table.grow(1);
     this.table.set(slot, fn);
     const lins = [];

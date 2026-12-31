@@ -28,7 +28,7 @@ const wasmModule = await WebAssembly.compile(wasmBytes);
 export const coreId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasmBytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 const LOAD_WAIT_MS = 15000; // how long loading waits for a disk that doesn't answer
-const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start'];
+const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start', 'loop'];
 const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
@@ -102,7 +102,12 @@ export class Machine {
       return r;
     };
     // the JIT (js/core/jit/): made when the core first asks for compiled code
-    const hostJit = (cs, ip) => { const j = (this.jit ??= new Jit(x)); return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip); };
+    const hostJit = (cs, ip) => {
+      const j = (this.jit ??= new Jit(x));
+      j.loop = this._loop; j.onRegion = this.onRegion;
+      j.track = this.tracked && { read: this.tracked.read.byteOffset, written: this.tracked.written.byteOffset };
+      return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip);
+    };
     const hostJitSmc = (lin, len) => this.jit?.invalidate(lin, len);
     x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime, host_dos: hostDos, host_jit: hostJit, host_jit_smc: hostJitSmc } }).exports;
     x._initialize?.();
@@ -158,6 +163,52 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /**
+   * To run a loop a few iterations at a time (#227): { cs, head, exit } (offsets in the segment; exit: where the loop
+   * goes when it's done), or null. With it set, run() returns 'loop' on arriving at the exit, and on arriving at the head
+   * when `loopLeft` iterations have run. Compiled code is made anew for it. The head must be an ordinary instruction,
+   * not a rep string instruction or an int. Plain real mode.
+   * contain: for a helper machine: run() also returns 'loop' before anything only the real machine may do (see
+   * Machine::forbidden) and on an exception.
+   */
+  setLoop(loop) {
+    // (the same loop again: the compiled code stays)
+    const id = loop ? `${loop.cs}:${loop.head}:${loop.exit}:${!!loop.contain}` : '';
+    if (id === (this._loopId ?? '')) return;
+    this._loopId = id;
+    const key = (ip) => ((loop.cs << 16) | ip) >>> 0;
+    this.x.pa_loop(loop ? key(loop.head) : 0xffffffff, loop ? key(loop.exit) : 0xffffffff, loop?.contain ? 1 : 0);
+    this._loopLeft = new Uint32Array(this.x.memory.buffer, this.x.pa_loop_left(), 1);
+    const old = this._loop;
+    this._loop = loop ? { head: loop.cs * 0x10000 + loop.head, exit: loop.cs * 0x10000 + loop.exit, left: this._loopLeft.byteOffset, contain: !!loop.contain } : null;
+    if (this.jit) this.jit.loop = this._loop; // (code queued to be compiled is compiled for the loop as it is then)
+    // only compiled code with a head or an exit in it is different with and without the loop: that goes
+    for (const l of [old, this._loop]) {
+      for (const at of l ? [l.head, l.exit] : []) {
+        if (at < 0) continue;
+        const cs = Math.floor(at / 0x10000), ip = at % 0x10000;
+        this.jit?.invalidate(((cs << 4) + ip) & 0xfffff, 1);
+        this.x.pa_jit_forget(((cs << 16) | ip) >>> 0);
+      }
+    }
+  }
+  /** Standing at the loop's exit: the next run() goes on from there. */
+  passLoopExit() { this.x.pa_loop_pass(); }
+  /** How many more iterations may start (see setLoop). */
+  get loopLeft() { return this._loopLeft[0]; }
+  set loopLeft(n) { this._loopLeft[0] = n; }
+  /**
+   * Read tracking (the worker experiment, #227): on, the machine records in `tracked` which bytes of the first MB it
+   * writes, and which it reads before writing them ({ read, written }: a bit per byte). Compiled code is made anew.
+   */
+  set tracking(on) {
+    this.x.pa_track(on ? 1 : 0);
+    const buf = this.x.memory.buffer;
+    this.tracked = on ? { read: new Uint8Array(buf, this.x.pa_track_read(), 0x20000), written: new Uint8Array(buf, this.x.pa_track_written(), 0x20000) } : null;
+    this.flushJit();
+  }
+  /** Drops all compiled code (it's compiled again when it gets hot). */
+  flushJit() { this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; }
   /** Skips the rounds of loops that only wait (for the retrace, the timer, a key): the same result with less work. On by default. */
   set idleSkip(on) { this.x.pa_idle_skip(on ? 1 : 0); }
   /**
@@ -188,6 +239,7 @@ export class Machine {
     const ipf = this.ipf, bps = [...this.breakpoints];
     new Uint8Array(this.x.memory.buffer).set(s.mem);
     this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; // (compiled code isn't part of a state)
+    this._loopId = undefined; this.setLoop(null); // (nor is a loop's range)
     this.ipf = ipf;
     this.breakpoints.clear(); for (const a of bps) this.breakpoints.add(a);
     if (this._audioRate) this.audioRate = this._audioRate;
@@ -232,6 +284,7 @@ export class Machine {
   *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null } = {}) {
     const dosProgram = org === 0x100 || exe;
     if (segment !== null && (dosProgram || batch) && !(segment >= DOS_SEG_MIN && segment <= DOS_SEG_MAX)) throw new Error('Load segment: a DOS program can be loaded from 00A0h to 9000h');
+    if (this._loop) this.setLoop(null); // (the loop belonged to the program before)
     this.x.pa_set_dos_segment(dosProgram || batch ? segment ?? DOS_SEG : DOS_SEG);
     this.output = '';
     this.batch = null;
@@ -545,13 +598,13 @@ export class Machine {
   /**
    * Renders the graphics picture (any mode: CGA, EGA, VGA, Mode X …) from the VGA memory and registers. live: with the
    * start address as it is now (else as latched at the last vertical retrace). Returns { width, height, pixels, pal }
-   * (colour indices and their 6-bit RGB colours; views into the core's memory, valid until the next call) and bits: 8,
-   * or 15 or 16 in VESA's high-colour modes, where `pixels` are 16-bit colours (5:5:5 or 5:6:5) and `pal` doesn't matter.
+   * (colour indices and their RGB colours with palBits bits, 6 or in VESA modes also 8; views into the core's memory, valid until the next call) and bits: 8,
+   * or 15, 16 or 32 in VESA's modes without a palette, where `pixels` are the colours (5:5:5, 5:6:5 or x:8:8:8).
    */
   renderFrame(live = true) {
     this.x.pa_render_frame(live ? 1 : 0);
     const s = this.x.pa_frame_size(), width = s >>> 16, height = s & 0xffff, bits = this.x.pa_frame_bits();
-    return { width, height, bits, pixels: new (bits > 8 ? Uint16Array : Uint8Array)(this.x.memory.buffer, this.x.pa_frame(), width * height),
+    return { width, height, bits, palBits: this.x.pa_frame_pal_bits(), pixels: new (bits > 16 ? Uint32Array : bits > 8 ? Uint16Array : Uint8Array)(this.x.memory.buffer, this.x.pa_frame(), width * height),
       pal: new Uint8Array(this.x.memory.buffer, this.x.pa_frame_pal(), 768) };
   }
   /**

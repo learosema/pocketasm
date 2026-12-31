@@ -29,6 +29,7 @@ Settings › This device › *Compile hot code (JIT)* turns it off.
 | `F000:E000` | BIOS INT 8 handler (real code you can chain to) |
 | `F000:FF00` | BIOS stubs: the default handler of interrupt n is at `F000:FF00 + n` |
 | above 1 MB | 15 MB of extended memory (16 MB of RAM in all): XMS blocks from `110000h`, then the EMS pages; real mode reaches it through the drivers, unreal and protected mode directly (with A20 on) |
+| `E0000000h` | the 4 MB of video memory of the VESA modes, in one piece (the [linear frame buffer](bios-dos.md#vesa-vbe)), for unreal and protected mode |
 
 ## Video
 
@@ -46,8 +47,8 @@ The emulated card is an IBM VGA with 256 KB and all its BIOS modes (INT 10h AH=0
 | 10h | EGA 640 × 350, 16 colours | `A000:0000` |
 | 11h, 12h | VGA 640 × 480, 2 and 16 colours | `A000:0000` |
 | 13h | VGA 320 × 200, 256 colours | `A000:0000` |
-| 100h–107h | VESA 640 × 400 to 1280 × 1024, 256 colours (INT 10h AX=4F02h, see [VESA](bios-dos.md#vesa-vbe)) | 2 MB through a 64 KB window at `A000:0000` |
-| 10Dh–114h | VESA 320 × 200, 640 × 480, 800 × 600, 32,768 or 65,536 colours | the same |
+| 100h–107h | VESA 640 × 400 to 1280 × 1024, 256 colours (INT 10h AX=4F02h, see [VESA](bios-dos.md#vesa-vbe)) | 4 MB through a 64 KB window at `A000:0000`, or all of it at `E0000000h` |
+| 10Dh–11Ah | VESA 320 × 200 to 1280 × 1024 with 32,768 or 65,536 colours, up to 1024 × 768 with 16.8 million | the same |
 
 The picture is drawn from the VGA registers in every mode, text included, so programs that program the CRTC, the
 attribute controller or the planes themselves (tweaked modes, a virtual screen wider than the display, smooth
@@ -74,7 +75,7 @@ shape, so 640 × 200 and 640 × 350 pixels are stretched like on a monitor.
   320 × 200 with 4 pages (Mode Y), 320 × 240 (Mode X), 320 × 400, 360 wide and other tweaked modes, page flipping,
   hardware scrolling, split screen, latch copies, write modes 0–3, read modes 0–1. The picture follows the CRTC
   registers, and a new start address takes effect at the next vertical retrace, so page flips don't tear.
-- **Palette (DAC):** port `3C8h` = index to write, then three writes to `3C9h` (red, green, blue, 0–63 each); `3C7h` =
+- **Palette (DAC):** port `3C8h` = index to write, then three writes to `3C9h` (red, green, blue, 0–63 each, or 0–255 after [4F08h](bios-dos.md#vesa-vbe)); `3C7h` =
   index to read, then three reads from `3C9h`. `3C6h` is the pixel mask. INT 10h/10xxh sets and reads the palette too.
 - **Retrace:** port `3DAh` bit 3 is 1 during the vertical retrace (the last 10% of each of the 70 frames per second).
   Wait for it to change the palette or the screen without flicker. Reading `3DAh` also resets the attribute
@@ -91,8 +92,8 @@ shape, so 640 × 200 and 640 × 350 pixels are stretched like on a monitor.
 | `3C2h` / `3CCh` | misc output | stored (write / read) |
 
 Writing a byte to the planes uses the latches (loaded by every read), so `mov al, [es:si]` / `mov [es:di], al` with
-write mode 1 (or bit mask 0) copies 4 pixels at once. Not emulated: the 16-colour planar modes (0Dh, 0Eh, 10h, 12h),
-CGA modes, the horizontal timing, and odd/even addressing in graphics modes.
+write mode 1 (or bit mask 0) copies 4 pixels at once. Not emulated: the horizontal timing, and odd/even addressing in
+graphics modes.
 
 ## I/O ports
 
@@ -103,7 +104,7 @@ CGA modes, the horizontal timing, and odd/even addressing in graphics modes.
 | `40h`–`43h` | 8254 PIT | counters 0–2, control word at `43h` (modes 0–5, latch, read-back) |
 | `60h` | keyboard | the last scan code (bit 7 set = key released) |
 | `61h` | system control | bit 0 = timer 2 gate, bit 1 = speaker on, bit 4 = refresh toggle (~15 µs), bit 5 = timer 2 output |
-| `64h` | keyboard controller | bit 0 = a byte is waiting |
+| `64h` | keyboard controller | bit 0 = a byte is waiting to be read at `60h` |
 | `220h`–`22Fh` | Sound Blaster 2.0 DSP | `226h` reset, `22Ah` read, `22Ch` write / status, `22Eh` read status + IRQ acknowledge; `228h`/`229h` OPL2 |
 | `330h`, `331h` | MPU-401 MIDI (UART mode) | `330h` data, `331h` status (bit 6 = 0: ready, bit 7 = 0: data to read) / command (`FFh` reset, `3Fh` UART) |
 | `388h`, `389h` | OPL2 (AdLib) | `388h` register index / status, `389h` data |
@@ -112,6 +113,9 @@ CGA modes, the horizontal timing, and odd/even addressing in graphics modes.
 | `3DAh` | VGA status | bit 3 = vertical retrace |
 
 Other ports read `FFh`; writes to them are ignored.
+
+Each key byte raises IRQ 1. While interrupts are off (`cli`), the PIC holds the request and delivers it after `sti`;
+a program that polls the ports with them off instead gets the next byte once it has read this one.
 
 ## Protected mode
 

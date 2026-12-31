@@ -1934,7 +1934,7 @@ const batchLine = () => (machine.batch?.line && !machine.batch.done ? ` · ${mac
 const collectLine = () => (collecting && !collecting.ended ? ` · ${count(collecting.found, 'program')} collected` : '');
 const count = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
 const progressLine = () => batchLine() + collectLine();
-const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '');
+const readingLine = () => (machine.reading ? ` · reading ${machine.reading}…` : '') + (machine.helpers ? ` · on ${machine.helpers} more cores` : '');
 const runningText = () => withHint(`Running${diskRun && result?.main ? ` ${dosKey(result.main)}` : '…'}${progressLine()}${readingLine()}`);
 
 /** Stop running (the worker pauses; the promise resolves once its state has arrived). */
@@ -2085,6 +2085,11 @@ $('midiin').addEventListener('change', () => { store.set('midiin', $('midiin').v
 $('set-jit').checked = store.get('jit', 'on') !== 'off';
 machine.jit = $('set-jit').checked;
 $('set-jit').addEventListener('change', () => { store.set('jit', $('set-jit').checked ? 'on' : 'off'); machine.jit = $('set-jit').checked; });
+// an experiment (#227): only on the DEV site and in local copies, off unless turned on
+$('set-multicore-row').hidden = VERSION.channel === 'release';
+$('set-multicore').checked = VERSION.channel !== 'release' && store.get('multicore', 'off') === 'on';
+machine.multicore = $('set-multicore').checked;
+$('set-multicore').addEventListener('change', () => { store.set('multicore', $('set-multicore').checked ? 'on' : 'off'); machine.multicore = $('set-multicore').checked; });
 
 $('run-sound').addEventListener('click', () => $('btn-sound').click());
 $('btn-sound').addEventListener('click', () => {
@@ -2492,6 +2497,22 @@ function mouseAt(e) {
 function mouseBy(dx, dy) { pendingBy[0] += dx; pendingBy[1] += dy; queueFlush(); }
 const mouseLive = () => running;
 function setMouseButtons(b) { if (b !== mouseHeld) { flushMouse(); mouseHeld = b; machine.mouseButtons(b); } }
+// A tap on a touchpad can press and release at once. A program that looks at the buttons once per video frame would
+// miss that, so a real mouse's button stays down for at least MIN_HOLD ms. (Timers of the screen's window: the page
+// behind it may be hidden, and its timers slow.)
+const MIN_HOLD = 40;
+let pressedAt = 0, release = null; // release: one that waits, { win, timer, buttons }
+function pointerButtons(b) {
+  if (release) { release.win.clearTimeout(release.timer); setMouseButtons(release.buttons); release = null; }
+  const wait = mouseHeld & ~b ? MIN_HOLD - (performance.now() - pressedAt) : 0;
+  if (wait > 0) {
+    const win = screenDoc().defaultView;
+    release = { win, buttons: b, timer: win.setTimeout(() => { release = null; setMouseButtons(b); }, wait) };
+    return;
+  }
+  if (b & ~mouseHeld) pressedAt = performance.now();
+  setMouseButtons(b);
+}
 /** A click: pressed, then released after CLICK_HOLD ms (long enough for a program that polls the buttons per frame). */
 function mouseClick(b) {
   setMouseButtons(b);
@@ -2565,7 +2586,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'touch') { touchDown(e); return; }
   lockPointer();
   if (!pointerLocked()) mouseAt(e);
-  if (!captureClick) setMouseButtons(e.buttons & 7);
+  if (!captureClick) pointerButtons(e.buttons & 7);
 });
 const pointerUp = (e) => {
   if (e.pointerType === 'touch') {
@@ -2573,7 +2594,7 @@ const pointerUp = (e) => {
     touchUp(e);
     return;
   }
-  if (mouseLive()) setMouseButtons(e.buttons & 7);
+  if (mouseLive()) pointerButtons(e.buttons & 7);
 };
 canvas.addEventListener('pointerup', pointerUp);
 canvas.addEventListener('pointercancel', pointerUp);

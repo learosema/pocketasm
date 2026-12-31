@@ -500,7 +500,7 @@ uint32_t CPU::pageWalk(uint32_t lin, bool write, bool user) const {
   const uint32_t page = lin >> 12;
   if (e.tag == page && (e.flags & TLB_VALID)) {
     const bool ok = user ? (write ? (e.flags & TLB_UW) : (e.flags & TLB_U)) : (!write || (e.flags & TLB_SW));
-    if (ok && (!write || (e.flags & TLB_DIRTY))) return e.phys | (lin & 0xfff);
+    if (ok && (!write || (e.flags & TLB_DIRTY))) return phys(e.phys | (lin & 0xfff));
   }
   auto rd32 = [&](uint32_t a) { a &= MEM_TOTAL - 1; return uint32_t(mem[a]) | (uint32_t(mem[a + 1]) << 8) | (uint32_t(mem[a + 2]) << 16) | (uint32_t(mem[a + 3]) << 24); };
   auto wr32 = [&](uint32_t a, uint32_t v) { a &= MEM_TOTAL - 1; mem[a] = uint8_t(v); mem[a + 1] = uint8_t(v >> 8); mem[a + 2] = uint8_t(v >> 16); mem[a + 3] = uint8_t(v >> 24); };
@@ -525,7 +525,7 @@ uint32_t CPU::pageWalk(uint32_t lin, bool write, bool user) const {
   if (npte != pte) wr32(pteAt, npte);
   e.tag = page; e.phys = pte & 0xfffff000u;
   e.flags = uint8_t(TLB_VALID | (uOk ? TLB_U : 0) | (uOk && rwOk ? TLB_UW : 0) | (!wp || rwOk ? TLB_SW : 0) | ((npte & 0x40) ? TLB_DIRTY : 0));
-  return (e.phys | (lin & 0xfff)) & (MEM_TOTAL - 1);
+  return phys(e.phys | (lin & 0xfff));
 }
 
 /** A system structure's byte (GDT, IDT, LDT, TSS: linear addresses): through paging as a supervisor access. */
@@ -536,13 +536,13 @@ uint32_t CPU::sysAddr(uint32_t lin, bool write) const {
 
 /** The debugger's view of a linear address: physical, or -1 if not mapped (no accessed bits, no TLB, no faults). */
 int64_t CPU::peekLin(uint32_t lin) const {
-  if (!pgOn) return lin & (MEM_TOTAL - 1);
+  if (!pgOn) return inLfb(lin) ? lfbAddr(lin) : lin & (MEM_TOTAL - 1);
   auto rd32 = [&](uint32_t a) { a &= MEM_TOTAL - 1; return uint32_t(mem[a]) | (uint32_t(mem[a + 1]) << 8) | (uint32_t(mem[a + 2]) << 16) | (uint32_t(mem[a + 3]) << 24); };
   const uint32_t pde = rd32((cr[3] & 0xfffff000u) + ((lin >> 22) << 2));
   if (!(pde & 1)) return -1;
   const uint32_t pte = rd32((pde & 0xfffff000u) + (((lin >> 12) & 0x3ff) << 2));
   if (!(pte & 1)) return -1;
-  return ((pte & 0xfffff000u) | (lin & 0xfff)) & (MEM_TOTAL - 1);
+  return phys((pte & 0xfffff000u) | (lin & 0xfff));
 }
 
 void CPU::tlbFlush() { for (auto &e : tlb) e.flags = 0; }

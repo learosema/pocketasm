@@ -2,9 +2,7 @@
 name: CI
 
 on:
-  push:
-    branches-ignore: [main, develop] # (those run it through their deploy workflows: pages.yml, release.yml)
-  pull_request:
+  pull_request: # (not on push too: that ran everything twice; main and develop: pages.yml and release.yml call this)
   workflow_dispatch:
   workflow_call: # the deploy workflows run the tests first
 
@@ -12,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  unit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -52,5 +50,18 @@ jobs:
       - run: npm test
         env:
           PYTHON: ${{ runner.temp }}/uc/bin/python
-      - name: Browser tests
-        run: npm run test:e2e
+
+  # The browser tests in parts, side by side (which tests are in which: test/e2e/part.mjs)
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [A, B, C, D]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node test/e2e/part.mjs ${{ matrix.part }}

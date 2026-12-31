@@ -1,4 +1,5 @@
 // api.cpp - the C interface that js/core/machine.js uses. One Machine per wasm instance.
+#include <cmath>
 #include "machine.h"
 
 using namespace pa;
@@ -51,7 +52,7 @@ EXPORT(pa_fpu_state) double *pa_fpu_state() {
   const CPU &c = M.cpu;
   const int top = (c.fsw >> 11) & 7;
   for (int i = 0; i < 8; i++) fpuState[i] = c.fst[(top + i) & 7];
-  fpuState[8] = c.fsw; fpuState[9] = c.fcw; fpuState[10] = c.ftw; fpuState[11] = c.fpuUsed;
+  fpuState[8] = c.fsw; fpuState[9] = c.fcw; fpuState[10] = c.fullTags(); fpuState[11] = c.fpuUsed;
   return fpuState;
 }
 // SSE for the debugger: xmm0..xmm7 (4 dwords each, the lowest first), MXCSR, whether an SSE instruction ran, CR4
@@ -126,23 +127,41 @@ EXPORT(pa_jit_flush) void pa_jit_flush() { M.jitFlush(); }
 EXPORT(pa_jit_drop) void pa_jit_drop(uint32_t cs, uint32_t ip, int32_t fn) { M.jitDrop(cs, ip, fn); }
 EXPORT(pa_jit_add) void pa_jit_add(uint32_t cs, uint32_t ip, int32_t fn, uint32_t pc) { M.jitAdd(cs, ip, fn, pc); }
 EXPORT(pa_jit_written) void pa_jit_written(uint32_t lin, uint32_t n) { M.jitWritten(lin, n); }
-static uint32_t jitLayout[20];
+static uint32_t jitLayout[30];
 EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
-  const uint32_t l[20] = { uint32_t(uintptr_t(M.cpu.r)), uint32_t(uintptr_t(M.cpu.s)), uint32_t(uintptr_t(&M.cpu.ip)),
+  const uint32_t l[30] = { uint32_t(uintptr_t(M.cpu.r)), uint32_t(uintptr_t(M.cpu.s)), uint32_t(uintptr_t(&M.cpu.ip)),
     uint32_t(uintptr_t(&M.cpu.fl)), uint32_t(uintptr_t(M.mem)), uint32_t(uintptr_t(M.jitCode)),
     uint32_t(uintptr_t(&M.jitSmcAddr)), uint32_t(uintptr_t(&M.jitSmcLen)), uint32_t(uintptr_t(&M.cpu.csLin)),
     uint32_t(uintptr_t(&M.jitStop)), uint32_t(uintptr_t(&M.cpu.vgaPlanar)), uint32_t(uintptr_t(&M.cpu.vgaLo)),
     uint32_t(uintptr_t(&M.cpu.vgaLen)), uint32_t(uintptr_t(&M.cpu.idtBase)), uint32_t(uintptr_t(&M.cpu.irqWindow)),
     uint32_t(uintptr_t(&M.cpu.shadow)), uint32_t(uintptr_t(&M.cpu.tookInt)), uint32_t(uintptr_t(M.jitE)), Machine::JIT_SLOTS - 1,
-    uint32_t(uintptr_t(&M.jitIrqReady)) };
-  for (int i = 0; i < 20; i++) jitLayout[i] = l[i];
+    uint32_t(uintptr_t(&M.jitIrqReady)),
+    // the FPU
+    uint32_t(uintptr_t(M.cpu.fst)), uint32_t(uintptr_t(&M.cpu.fcw)), uint32_t(uintptr_t(&M.cpu.fsw)), uint32_t(uintptr_t(&M.cpu.ftw)),
+    uint32_t(uintptr_t(&M.cpu.fop)), uint32_t(uintptr_t(&M.cpu.fip)), uint32_t(uintptr_t(&M.cpu.fdp)), uint32_t(uintptr_t(M.cpu.mmRaw)),
+    uint32_t(uintptr_t(M.cpu.cr)), uint32_t(uintptr_t(&M.cpu.fpuUsed)) };
+  for (int i = 0; i < 30; i++) jitLayout[i] = l[i];
   return jitLayout;
 }
+// a range of a loop's iterations (see Machine::loopHead): head and exit as cs << 16 | ip, or 0xffffffff for none
+EXPORT(pa_loop) void pa_loop(uint32_t head, uint32_t exit, int contain) { M.loopHead = head; M.loopExit = exit; M.loopLeft = 0; M.loopContain = contain != 0; }
+EXPORT(pa_loop_room) double pa_loop_room() { return M.loopRoom(); }
+EXPORT(pa_loop_pass) void pa_loop_pass() { M.loopPass = 1; }
+EXPORT(pa_jit_forget) void pa_jit_forget(uint32_t key) { M.jitForget(key); }
+EXPORT(pa_loop_left) uint32_t *pa_loop_left() { return &M.loopLeft; }
+// read tracking (see CPU::tracking): on/off; the two bitmaps
+EXPORT(pa_track) void pa_track(int on) { M.cpu.tracking = on != 0; }
+EXPORT(pa_track_read) uint8_t *pa_track_read() { return M.cpu.trackR; }
+EXPORT(pa_track_written) uint8_t *pa_track_written() { return M.cpu.trackW; }
 // in/out from compiled code (imported by every compiled module)
 EXPORT(pa_jit_in) uint32_t pa_jit_in(uint32_t port, int sz, uint32_t done) { return M.jitIn(port, sz, done); }
 EXPORT(pa_jit_out) void pa_jit_out(uint32_t port, int sz, uint32_t v, uint32_t done) { M.jitOut(port, sz, v, done); }
 EXPORT(pa_jit_vga_read) uint32_t pa_jit_vga_read(uint32_t a) { return M.jitVgaRead(a); }
 EXPORT(pa_jit_vga_write) void pa_jit_vga_write(uint32_t a, uint32_t v) { M.jitVgaWrite(a, v); }
+// fpatan and fcos from compiled code: the interpreter's own functions (fpu.cpp), so the results are the same bit for bit
+// (the host's Math.atan2 and Math.cos need not be)
+EXPORT(pa_jit_atan2) double pa_jit_atan2(double y, double x) { return std::atan2(y, x); }
+EXPORT(pa_jit_cos) double pa_jit_cos(double x) { return std::cos(x); }
 static double jitStats[2];
 EXPORT(pa_jit_stats) double *pa_jit_stats() { jitStats[0] = M.jitRuns; jitStats[1] = M.jitInstr; return jitStats; }
 EXPORT(pa_step_one) int pa_step_one() { return M.stepOne(); }
@@ -179,6 +198,7 @@ EXPORT(pa_render_frame) void pa_render_frame(int live) { M.renderFrame(live != 0
 EXPORT(pa_frame) uint8_t *pa_frame() { return M.frame; }
 EXPORT(pa_frame_size) uint32_t pa_frame_size() { return (M.frameW << 16) | M.frameH; }
 EXPORT(pa_frame_bits) uint32_t pa_frame_bits() { return M.frameBits; }
+EXPORT(pa_frame_pal_bits) uint32_t pa_frame_pal_bits() { return M.dac8 ? 8 : 6; }
 EXPORT(pa_frame_pal) uint8_t *pa_frame_pal() { return M.framePal; }
 static uint8_t videoInfoBuf[32];
 EXPORT(pa_video_info) uint8_t *pa_video_info() { M.videoInfo(videoInfoBuf); return videoInfoBuf; }

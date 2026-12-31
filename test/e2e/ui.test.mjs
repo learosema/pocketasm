@@ -262,7 +262,7 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.deepEqual(await cell(0, 0, 8, 8), ['..##....', '.####...', '##..##..', '##..##..', '######..', '##..##..', '##..##..', '........']);
       });
 
-      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h), 320x200 in 65,536 colours (10Eh)', async () => {
+      it('shows the other video modes: 640x480 in 16 colours (12h), 40-column text (01h), CGA (04h), VESA 800x600 (103h), 320x200 in 65,536 (10Eh) and 16.8 million colours (10Fh), 8-bit palette', async () => {
         await runAndWait('org 100h\n  mov ax, 12h\n  int 10h\n  mov ax, 0C0Eh\n  mov cx, 639\n  mov dx, 479\n  int 10h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.canvas.width === 640 && window.__pocketasm.canvas.height === 480); // drawn by the next display frame
         const px = (x, y) => page.evaluate(([x, y]) => [...window.__pocketasm.canvas.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
@@ -279,6 +279,12 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 10Eh\n  int 10h\n  push 0A000h\n  pop es\n  mov word [es:2], 0FC00h\n  xor ax, ax\n  int 16h\n');
         await page.waitForFunction(() => window.__pocketasm.canvas.width === 320 && window.__pocketasm.canvas.height === 200); // drawn by the next display frame
         assert.deepEqual(await px(1, 0), [255, 130, 0], 'orange: a 16-bit pixel');
+        await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 10Fh\n  int 10h\n  push 0A000h\n  pop es\n  mov dword [es:4], 0FF8123h\n  xor ax, ax\n  int 16h\n');
+        await page.waitForFunction(() => window.__pocketasm.machine.frame?.bits === 32 && window.__pocketasm.canvas.getContext('2d').getImageData(1, 0, 1, 1).data[2] === 0x23);
+        assert.deepEqual(await px(1, 0), [0xff, 0x81, 0x23], 'a 32-bit pixel');
+        await runAndWait('org 100h\n  mov ax, 4F02h\n  mov bx, 101h\n  int 10h\n  mov ax, 4F08h\n  mov bx, 0800h\n  int 10h\n  mov ax, 1010h\n  mov bx, 9\n  mov dh, 0F1h\n  mov cx, 8123h\n  int 10h\n  mov ax, 0C09h\n  mov cx, 3\n  xor dx, dx\n  int 10h\n  xor ax, ax\n  int 16h\n');
+        await page.waitForFunction(() => window.__pocketasm.machine.frame?.palBits === 8 && window.__pocketasm.canvas.width === 640 && window.__pocketasm.canvas.getContext('2d').getImageData(3, 0, 1, 1).data[0] > 0);
+        assert.deepEqual(await px(3, 0), [0xf1, 0x81, 0x23], 'a palette colour with 8 bits each');
       });
     });
 
@@ -1053,6 +1059,31 @@ describe('UI (browser)', { skip: skipReason }, () => {
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = (window.__pocketasm.machine.loadSeg << 4) + 0x1006; return m[b] > 0; });
     assert.equal(await w(0x1000), 1, 'still one left click');
+    await page.context().close();
+  });
+
+  it('a click shorter than a video frame (tap to click) still reaches a program that looks at the button once per frame', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844 });
+    // waits for the retrace, reads the buttons; counts at 1000h how often the left one has gone down
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\nframe:\n  mov dx, 3dah\n.a:\n  in al, dx\n  test al, 8\n  jnz .a\n.b:\n  in al, dx\n  test al, 8\n  jz .b\n'
+      + '  mov ax, 3\n  int 33h\n  and bl, 1\n  cmp bl, [1002h]\n  je frame\n  mov [1002h], bl\n  add [1000h], bl\n  jmp frame\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.mouse?.installed);
+    const seen = () => app(page, '(p) => p.machine.mem[(p.machine.loadSeg << 4) + 0x1000]');
+    const frames = async (n) => { const t = await app(page, (p) => p.machine.ticks); await page.waitForFunction((v) => window.__pocketasm.machine.ticks > v, t + n); };
+    const box = await page.locator('#screen').boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); // captures
+    await frames(5);
+    for (let i = 0; i < 10; i++) {
+      // press and release in the same task, as close together as they can be
+      await page.evaluate(() => {
+        const c = document.querySelector('#screen');
+        for (const [type, buttons] of [['pointerdown', 1], ['pointerup', 0]]) c.dispatchEvent(new PointerEvent(type, { pointerType: 'mouse', pointerId: 1, button: 0, buttons, bubbles: true }));
+      });
+      await frames(5);
+    }
+    assert.equal(await seen(), 10);
     await page.context().close();
   });
 

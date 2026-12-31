@@ -62,8 +62,8 @@ describe('MMX vs Unicorn', { skip: hasUnicorn ? false : 'unicorn is not installe
   it(`computes ${cases.length} MMX cases like Unicorn`, () => {
     const ref = JSON.parse(execFileSync(PYTHON, [fileURLToPath(new URL('uc_fpu.py', import.meta.url))], { input: JSON.stringify(cases), maxBuffer: 1 << 28 }));
     const diffs = [];
+    const m = new Machine(); // one for all cases: load() resets it (a new one per case takes 3 times as long)
     cases.forEach((c, k) => {
-      const m = new Machine();
       m.load(Uint8Array.from(c.code), 0x100);
       for (let i = 0; i < 8; i++) if (i !== 4) m.cpu.r[i] = 0; // like Unicorn, not DOS's values (the cases store EAX and EDX)
       m.run(100000);

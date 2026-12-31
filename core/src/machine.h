@@ -13,12 +13,12 @@
 
 namespace pa {
 
-enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING, R_START };
+enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING, R_START, R_LOOP };
 
 class Machine {
 public:
-  uint8_t mem[MEM_TOTAL];
-  uint8_t pal[768];
+  uint8_t mem[MEM_TOTAL + SVGA_SIZE]; // RAM, then the VESA modes' video memory (svga)
+  uint8_t pal[768]; // the DAC: red, green, blue with 6 bits each (8 with dac8)
   uint8_t bpMap[0x100000 / 8]; // breakpoints by linear address
   uint32_t bpCount = 0;
   CPU cpu;
@@ -49,16 +49,19 @@ public:
   uint32_t fontState() const { return fontVersion + vga.plane2Writes; }
   // the 256-colour picture, rendered from the VGA memory and registers (Mode 13h, X, Y, ...): colour indices
   static constexpr uint32_t FRAME_W_MAX = 1280, FRAME_H_MAX = 1024, FRAME_MAX = FRAME_W_MAX * FRAME_H_MAX;
-  // (VESA high-colour modes: 16-bit pixels, see frameBits)
-  alignas(4) uint8_t frame[FRAME_MAX];
-  uint8_t framePal[768];     // the frame's colours (6-bit RGB): the DAC in 256-colour modes, else the 16 colours
+  // (VESA modes without a palette: 2 or 4 bytes per pixel, see frameBits; the biggest pictures are 118h and 11Ah)
+  static constexpr uint32_t FRAME_BYTES = 1024 * 768 * 4;
+  static_assert(FRAME_BYTES >= FRAME_MAX * 2);
+  alignas(4) uint8_t frame[FRAME_BYTES];
+  uint8_t framePal[768];     // the frame's colours (6-bit RGB, 8-bit with dac8): the DAC in 256-colour modes, else the 16 colours
   // the kinds of video modes (by BIOS mode number, see video.cpp)
   enum VideoKind : uint8_t { V_TEXT = 0, V_CGA4 = 1, V_CGA2 = 2, V_PLANAR = 3, V_256 = 4, V_VESA = 5 };
-  // VESA (VBE 2.0, 256 colours or 15/16 bits per pixel): 2 MB of video memory; the 64 KB window at A000:0000 is the bank
-  // `vesaBank` of it, kept in plain memory (a bank switch copies it back and fetches the new one)
-  static constexpr uint32_t SVGA_SIZE = 2u << 20;
-  uint8_t svga[SVGA_SIZE];
+  // VESA (VBE 2.0, 256 colours or 15/16/32 bits per pixel): 4 MB of video memory; the 64 KB window at A000:0000 is the
+  // bank `vesaBank` of it, kept in plain memory (a bank switch copies it back and fetches the new one). The linear frame
+  // buffer (CPU::phys) is the video memory itself, except for that bank: it goes to the window, so both always agree.
+  uint8_t *const svga = mem + MEM_TOTAL;
   uint32_t vesaMode = 0, vesaBank = 0, vesaPitch = 0, vesaStartX = 0, vesaStartY = 0; // (the pitch in bytes, the start in pixels)
+  uint8_t vesaLinear = 0;                  // the mode was set with bit 14 (the window works, too)
   uint32_t vesaBytes() const;              // bytes per pixel
   uint32_t vesaColour(uint32_t c) const;   // the BIOS's colour c as a pixel
   void vesaInit();
@@ -66,6 +69,11 @@ public:
   void vesaSync();
   bool vesaSetMode(uint32_t bx);
   void int10Vbe(uint32_t al);
+  uint8_t dac8 = 0;                        // 4F08h: the DAC has 8 bits per colour (only in VESA modes with 256 colours)
+  uint8_t dacMask() const { return dac8 ? 0xff : 0x3f; }
+  bool dac8Allowed() const { return vesaMode && vesaBytes() == 1; }
+  void setDac8(bool on);
+  uint32_t videoState(uint32_t parts, uint32_t at, int dir); // 4F04h
   uint32_t videoKind() const;
   uint32_t gfxWidth() const;
   uint32_t gfxHeight() const;
@@ -76,7 +84,7 @@ public:
   uint32_t getPixel(uint32_t x, uint32_t y) const;
   void videoInfo(uint8_t *out) const;
   uint32_t frameW = 320, frameH = 200;
-  uint32_t frameBits = 8;    // the frame's pixels: 8 = colour indices, 15 = 5:5:5 or 16 = 5:6:5 bits of red, green, blue
+  uint32_t frameBits = 8;    // the frame's pixels: 8 = colour indices, 15 = 5:5:5, 16 = 5:6:5 or 32 = x:8:8:8 bits of red, green, blue
   void renderFrame(bool live);
   uint32_t pelMask = 0xff;
   // the PSP of the first DOS program after a reset: 01A2h, as in DOSBox (tiny intros count on some of its bits); the host
@@ -228,9 +236,92 @@ public:
   /** compiled code in a planar VGA mode: a byte in the VGA's window [vgaLo, vgaLo + vgaLen) */
   uint32_t jitVgaRead(uint32_t a) { return vga.read(a - cpu.vgaLo); }
   void jitVgaWrite(uint32_t a, uint32_t v) { vga.write(a - cpu.vgaLo, uint8_t(v)); }
+  /*
+   * A range of a loop's iterations (for running them on several machines, #227). With a loop set, run() returns R_LOOP
+   * when the head is reached with no iterations left, and when the exit is reached. An iteration is counted when the
+   * instruction at the head runs: here in the interpreter, and by compiled code at the start of the head's block. The
+   * head is an ordinary instruction (not a rep string instruction or an int, which can run more than once). Plain real
+   * mode.
+   */
+  static constexpr uint32_t NO_LOOP = 0xffffffffu;
+  uint32_t loopHead = NO_LOOP, loopExit = NO_LOOP; // cs << 16 | ip
+  uint32_t loopLeft = 0;                           // iterations that may still start
+  uint32_t here() const { return (uint32_t(cpu.s[CS]) << 16) | cpu.ip; }
+  uint8_t loopContain = 0; // a helper machine: it stops before anything only the real machine may do
+  uint8_t loopPass = 0;    // standing at the exit: go on (the loop stays set)
+  bool loopStops() const {
+    const uint32_t at = here();
+    return (at == loopExit && !loopPass) || (at == loopHead && !loopLeft) || (loopContain && forbidden());
+  }
+  /**
+   * Is the next instruction one a helper mustn't run: INT, IN/OUT, HLT, an x87 save (it stores empty registers, which
+   * a helper has other leftovers in), or anything behind 0Fh but the plain integer ones (system, MSR, MMX, SSE, timers)?
+   */
+  bool forbidden() const {
+    uint32_t a = cpu.linIP();
+    for (int i = 0; i < 15; i++, a = (a + 1) & 0xfffff) {
+      const uint8_t b = mem[a];
+      if (b == 0x26 || b == 0x2e || b == 0x36 || b == 0x3e || (b >= 0x64 && b <= 0x67) || b == 0xf0 || b == 0xf2 || b == 0xf3) continue;
+      if ((b >= 0xcc && b <= 0xce) || (b >= 0xe4 && b <= 0xe7) || (b >= 0xec && b <= 0xef) || (b >= 0x6c && b <= 0x6f) || b == 0xf4 || b == 0xf1) return true;
+      const uint8_t m = mem[(a + 1) & 0xfffff];
+      if ((b == 0xd9 || b == 0xdd) && m < 0xc0 && ((m >> 3) & 7) == 6) return true; // fnstenv, fnsave
+      if (b != 0x0f) return false;
+      return !((m >= 0x40 && m <= 0x4f) || (m >= 0x80 && m <= 0xa1) || (m >= 0xa3 && m <= 0xa5) || (m >= 0xa8 && m <= 0xa9)
+        || (m >= 0xab && m <= 0xad) || (m >= 0xaf && m <= 0xbf) || (m >= 0xc8 && m <= 0xcf));
+    }
+    return true;
+  }
+  /** Instructions until the next timer or sound event: what may be done in one go. */
+  double loopRoom() const {
+    double at = nextTick;
+    const double sbAt = sb.nextEvent();
+    if (sbAt < 1e299) { const double i = icountAt(sbAt); if (i < at) at = i; }
+    return at - cpu.icount;
+  }
+  /**
+   * The length of a jump, call or return at `a` (where the CPU goes next says nothing about it); 0 for other
+   * instructions.
+   */
+  uint32_t jumpLength(uint32_t a) const {
+    auto at = [&](uint32_t i) { return mem[(a + i) & 0xfffff]; };
+    uint32_t p = 0;
+    bool wide = false;
+    for (; p < 14; p++) {
+      const uint8_t b = at(p);
+      if (b == 0x66) wide = true;
+      else if (b != 0x26 && b != 0x2e && b != 0x36 && b != 0x3e && b != 0x64 && b != 0x65 && b != 0x67 && b != 0xf0 && b != 0xf2 && b != 0xf3) break;
+    }
+    const uint8_t b = at(p), m = at(p + 1);
+    if ((b >= 0x70 && b <= 0x7f) || (b >= 0xe0 && b <= 0xe3) || b == 0xeb || b == 0xcd) return p + 2;
+    if (b == 0xe8 || b == 0xe9) return p + (wide ? 5 : 3);
+    if (b == 0xc3 || b == 0xcb || b == 0xcf) return p + 1;
+    if (b == 0xc2 || b == 0xca) return p + 3;
+    if (b == 0x9a || b == 0xea) return p + (wide ? 7 : 5);
+    if (b == 0x0f && m >= 0x80 && m <= 0x8f) return p + (wide ? 6 : 4);
+    const int n = (m >> 3) & 7, mod = m >> 6, rm = m & 7;
+    if (b == 0xff && n >= 2 && n <= 5) return p + 2 + (mod == 1 ? 1 : mod == 2 || (mod == 0 && rm == 6) ? 2 : 0);
+    return 0;
+  }
+  /** one instruction, counted if it's the head's */
+  void loopStep() {
+    const bool head = here() == loopHead;
+    const uint32_t from = cpu.linIP();
+    // (a helper's tracking: the instruction's bytes are read too, code patched on the way; compiled code's are added
+    // by the host, which has the JIT's map of them)
+    const uint32_t jump = __builtin_expect(cpu.tracking, 0) ? jumpLength(from) : 0;
+    cpu.step();
+    loopPass = 0;
+    if (__builtin_expect(cpu.tracking, 0)) {
+      const uint32_t next = cpu.linIP() - from, n = jump ? jump : next && next <= 15 ? next : 1;
+      for (uint32_t i = 0; i < n; i++) cpu.trackRead(from + i, 1);
+    }
+    if (head && !cpu.exc) loopLeft--;
+  }
   double jitRuns = 0, jitInstr = 0; // statistics: calls into compiled code, instructions they ran
   void jitEnable(bool on) { if (!on) jitFlush(); jitOn = on; }
   void jitFlush();
+  /** An entry that couldn't be compiled may be tried again (what's there changed: a loop's head or exit). */
+  void jitForget(uint32_t key) { JitEntry &e = jitSlot(key); if (e.key == key && e.fn <= 0) e = JitEntry{key, 0, 0, 0}; }
   void jitDrop(uint32_t cs, uint32_t ip, int32_t fn);
   void jitAdd(uint32_t cs, uint32_t ip, int32_t fn, uint32_t pc) {
     const uint32_t key = (cs << 16) | ip;
@@ -262,6 +353,7 @@ private:
   uint16_t keyBuf[16]; uint32_t keyLen = 0;
   uint8_t scanQ[256]; uint32_t scanHead = 0, scanLen = 0;
   uint32_t lastScan = 0, keyShift = 0;
+  uint8_t scanFull = 0; // the byte at port 60h hasn't been read (port 64h, bit 0)
   uint8_t untilOn = 0;
   uint32_t untilCs = 0, untilIp = 0, untilSp = 0;
   double audioRate = 0, audioStep = 0, audioPos = 0;
