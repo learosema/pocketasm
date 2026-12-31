@@ -210,6 +210,16 @@ the like, 80-bit and BCD operands, `fxam`, `fprem`, `fscale`, `fxtract`, `fninit
 **When testing it:** the exception flags are sticky, so clear them in the loop (`fnclex`), and compare after every slice
 (`twin`'s `fpu: true`), not only at the end. After a rare case the interpreter goes on until a jump of more than 15 bytes.
 
+## A range of a loop's iterations (#227)
+
+For splitting a loop over several machines: `machine.setLoop({ cs, head, exit })` and `loopLeft`. `run()` returns
+`'loop'` at the head when the range is used up, and at the exit. The interpreter counts when it runs the head's
+instruction; compiled code counts down at the start of the head's block, without leaving (`region()` makes the head a
+block and ends at the exit). A block that hands its first instruction back to the interpreter gives the count back.
+Setting or removing a loop drops all compiled code, so set it once per loop, not once per range. Counting costs about 7%
+on a loop of 200 instructions; nothing without a loop. `test/loop_range.test.mjs`: any cut into ranges gives the state
+of one run.
+
 ## Testing
 
 `test/jit.test.mjs` runs every program twice, JIT off and on, for the same number of instructions, and compares

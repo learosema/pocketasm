@@ -323,7 +323,7 @@ const BIOS = 0xf000; // (its services run in the core)
  * block; a rep string instruction ends its block too (it runs a variable number of iterations). Instructions whose
  * flags are all overwritten before anything reads them (or the region could end) get `dead` (no flag work).
  */
-export function region(mem, cs0, entry, max = 50, maxFar = 50) {
+export function region(mem, cs0, entry, max = 50, maxFar = 50, loop = null) {
   const ins = new Map(), start = key(cs0, entry), work = [start], far = [];
   const endsBlock = (x) => BRANCH.has(x.op) || (x.op === 'str' && x.rep);
   const nextOf = (x) => key(x.cs, (x.addr + x.len) & 0xffff), targetOf = (x) => key(x.cs, x.target);
@@ -337,7 +337,9 @@ export function region(mem, cs0, entry, max = 50, maxFar = 50) {
     if (ins.size >= limit) break;
     const a = work.pop();
     if (ins.has(a)) continue;
-    const cs = Math.floor(a / 0x10000), base = cs << 4, x = decode((o) => mem((base + o) & 0xfffff), a % 0x10000);
+    const cs = Math.floor(a / 0x10000), base = cs << 4;
+    // (loop: compiled code hands back to the run loop at its exit, and counts iterations where its head's block starts)
+    const x = loop && a === loop.exit ? unsupported(a % 0x10000, "the loop's exit") : decode((o) => mem((base + o) & 0xfffff), a % 0x10000);
     x.cs = cs;
     ins.set(a, x);
     if (x.op === 'exit') continue;
@@ -353,6 +355,7 @@ export function region(mem, cs0, entry, max = 50, maxFar = 50) {
     if (endsBlock(x) && ins.has(nextOf(x))) leaders.add(nextOf(x));
     if (x.op === 'exit') leaders.add(key(x.cs, x.addr));
   }
+  if (loop) leaders.add(loop.head);
   const order = [start, ...[...leaders].filter((l) => l !== start && ins.has(l)).sort((p, q) => p - q)];
   const blocks = order.map((l) => {
     const list = [];

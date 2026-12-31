@@ -13,7 +13,7 @@
 
 namespace pa {
 
-enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING, R_START };
+enum RunResult : int { R_OK = 0, R_BREAKPOINT, R_UNTIL, R_EXIT, R_ERROR, R_HALT, R_WAIT, R_RUNNING, R_START, R_LOOP };
 
 class Machine {
 public:
@@ -236,6 +236,24 @@ public:
   /** compiled code in a planar VGA mode: a byte in the VGA's window [vgaLo, vgaLo + vgaLen) */
   uint32_t jitVgaRead(uint32_t a) { return vga.read(a - cpu.vgaLo); }
   void jitVgaWrite(uint32_t a, uint32_t v) { vga.write(a - cpu.vgaLo, uint8_t(v)); }
+  /*
+   * A range of a loop's iterations (for running them on several machines, #227). With a loop set, run() returns R_LOOP
+   * when the head is reached with no iterations left, and when the exit is reached. An iteration is counted when the
+   * instruction at the head runs: here in the interpreter, and by compiled code at the start of the head's block. The
+   * head is an ordinary instruction (not a rep string instruction or an int, which can run more than once). Plain real
+   * mode.
+   */
+  static constexpr uint32_t NO_LOOP = 0xffffffffu;
+  uint32_t loopHead = NO_LOOP, loopExit = NO_LOOP; // cs << 16 | ip
+  uint32_t loopLeft = 0;                           // iterations that may still start
+  uint32_t here() const { return (uint32_t(cpu.s[CS]) << 16) | cpu.ip; }
+  bool loopStops() const { const uint32_t at = here(); return at == loopExit || (at == loopHead && !loopLeft); }
+  /** one instruction, counted if it's the head's */
+  void loopStep() {
+    const bool head = here() == loopHead;
+    cpu.step();
+    if (head && !cpu.exc) loopLeft--;
+  }
   double jitRuns = 0, jitInstr = 0; // statistics: calls into compiled code, instructions they ran
   void jitEnable(bool on) { if (!on) jitFlush(); jitOn = on; }
   void jitFlush();

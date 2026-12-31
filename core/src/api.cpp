@@ -143,6 +143,9 @@ EXPORT(pa_jit_layout) uint32_t *pa_jit_layout() {
   for (int i = 0; i < 30; i++) jitLayout[i] = l[i];
   return jitLayout;
 }
+// a range of a loop's iterations (see Machine::loopHead): head and exit as cs << 16 | ip, or 0xffffffff for none
+EXPORT(pa_loop) void pa_loop(uint32_t head, uint32_t exit) { M.loopHead = head; M.loopExit = exit; M.loopLeft = 0; }
+EXPORT(pa_loop_left) uint32_t *pa_loop_left() { return &M.loopLeft; }
 // in/out from compiled code (imported by every compiled module)
 EXPORT(pa_jit_in) uint32_t pa_jit_in(uint32_t port, int sz, uint32_t done) { return M.jitIn(port, sz, done); }
 EXPORT(pa_jit_out) void pa_jit_out(uint32_t port, int sz, uint32_t v, uint32_t done) { M.jitOut(port, sz, v, done); }

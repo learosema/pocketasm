@@ -28,7 +28,7 @@ const wasmModule = await WebAssembly.compile(wasmBytes);
 export const coreId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasmBytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 const LOAD_WAIT_MS = 15000; // how long loading waits for a disk that doesn't answer
-const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start'];
+const RESULTS = ['ok', 'breakpoint', 'until', 'exit', 'error', 'halt', 'wait', 'running', 'start', 'loop'];
 const DEFAULT_XMS = 11200, DEFAULT_EMS = 4096; // KB (16 MB of RAM in all)
 const DOS_ERRORS = { 2: 'file not found', 3: 'path not found', 4: 'too many programs started', 7: 'memory blocks destroyed', 8: 'not enough memory', 11: 'not a valid program (bad format)' };
 
@@ -102,7 +102,11 @@ export class Machine {
       return r;
     };
     // the JIT (js/core/jit/): made when the core first asks for compiled code
-    const hostJit = (cs, ip) => { const j = (this.jit ??= new Jit(x)); return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip); };
+    const hostJit = (cs, ip) => {
+      const j = (this.jit ??= new Jit(x));
+      j.loop = this._loop;
+      return this.jitDeferred ? j.defer(cs, ip) : j.compile(cs, ip);
+    };
     const hostJitSmc = (lin, len) => this.jit?.invalidate(lin, len);
     x = new WebAssembly.Instance(wasmModule, { env: { host_time: hostTime, host_dos: hostDos, host_jit: hostJit, host_jit_smc: hostJitSmc } }).exports;
     x._initialize?.();
@@ -158,6 +162,24 @@ export class Machine {
   /** Compiles hot code to WebAssembly (plain real mode, not while debugging); off by default. */
   get jitEnabled() { return !!this._jitOn; }
   set jitEnabled(on) { this._jitOn = !!on; this.x.pa_jit_enable(on ? 1 : 0); }
+  /**
+   * To run a loop a few iterations at a time (#227): { cs, head, exit } (offsets in the segment; exit: where the loop
+   * goes when it's done), or null. With it set, run() returns 'loop' on arriving at the exit, and on arriving at the head
+   * when `loopLeft` iterations have run. Compiled code is made anew for it. The head must be an ordinary instruction,
+   * not a rep string instruction or an int. Plain real mode.
+   */
+  setLoop(loop) {
+    const key = (ip) => ((loop.cs << 16) | ip) >>> 0;
+    this.x.pa_loop(loop ? key(loop.head) : 0xffffffff, loop ? key(loop.exit) : 0xffffffff);
+    this._loopLeft = new Uint32Array(this.x.memory.buffer, this.x.pa_loop_left(), 1);
+    this._loop = loop ? { head: loop.cs * 0x10000 + loop.head, exit: loop.cs * 0x10000 + loop.exit, left: this._loopLeft.byteOffset } : null;
+    this.jit?.reset();
+    this.x.pa_jit_flush();
+    this.jitEnabled = this._jitOn;
+  }
+  /** How many more iterations may start (see setLoop). */
+  get loopLeft() { return this._loopLeft[0]; }
+  set loopLeft(n) { this._loopLeft[0] = n; }
   /** Skips the rounds of loops that only wait (for the retrace, the timer, a key): the same result with less work. On by default. */
   set idleSkip(on) { this.x.pa_idle_skip(on ? 1 : 0); }
   /**
@@ -187,7 +209,7 @@ export class Machine {
     if (s.coreId !== coreId || s.mem.length !== this.x.memory.buffer.byteLength) throw new Error('This state was saved by another version of PocketASM');
     const ipf = this.ipf, bps = [...this.breakpoints];
     new Uint8Array(this.x.memory.buffer).set(s.mem);
-    this.jit?.reset(); this.x.pa_jit_flush(); this.jitEnabled = this._jitOn; // (compiled code isn't part of a state)
+    this.setLoop(null); // (nor is a loop's range: this also drops the compiled code, which isn't part of a state)
     this.ipf = ipf;
     this.breakpoints.clear(); for (const a of bps) this.breakpoints.add(a);
     if (this._audioRate) this.audioRate = this._audioRate;
@@ -232,6 +254,7 @@ export class Machine {
   *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null } = {}) {
     const dosProgram = org === 0x100 || exe;
     if (segment !== null && (dosProgram || batch) && !(segment >= DOS_SEG_MIN && segment <= DOS_SEG_MAX)) throw new Error('Load segment: a DOS program can be loaded from 00A0h to 9000h');
+    if (this._loop) this.setLoop(null); // (the loop belonged to the program before)
     this.x.pa_set_dos_segment(dosProgram || batch ? segment ?? DOS_SEG : DOS_SEG);
     this.output = '';
     this.batch = null;
