@@ -2497,6 +2497,22 @@ function mouseAt(e) {
 function mouseBy(dx, dy) { pendingBy[0] += dx; pendingBy[1] += dy; queueFlush(); }
 const mouseLive = () => running;
 function setMouseButtons(b) { if (b !== mouseHeld) { flushMouse(); mouseHeld = b; machine.mouseButtons(b); } }
+// A tap on a touchpad can press and release at once. A program that looks at the buttons once per video frame would
+// miss that, so a real mouse's button stays down for at least MIN_HOLD ms. (Timers of the screen's window: the page
+// behind it may be hidden, and its timers slow.)
+const MIN_HOLD = 40;
+let pressedAt = 0, release = null; // release: one that waits, { win, timer, buttons }
+function pointerButtons(b) {
+  if (release) { release.win.clearTimeout(release.timer); setMouseButtons(release.buttons); release = null; }
+  const wait = mouseHeld & ~b ? MIN_HOLD - (performance.now() - pressedAt) : 0;
+  if (wait > 0) {
+    const win = screenDoc().defaultView;
+    release = { win, buttons: b, timer: win.setTimeout(() => { release = null; setMouseButtons(b); }, wait) };
+    return;
+  }
+  if (b & ~mouseHeld) pressedAt = performance.now();
+  setMouseButtons(b);
+}
 /** A click: pressed, then released after CLICK_HOLD ms (long enough for a program that polls the buttons per frame). */
 function mouseClick(b) {
   setMouseButtons(b);
@@ -2570,7 +2586,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'touch') { touchDown(e); return; }
   lockPointer();
   if (!pointerLocked()) mouseAt(e);
-  if (!captureClick) setMouseButtons(e.buttons & 7);
+  if (!captureClick) pointerButtons(e.buttons & 7);
 });
 const pointerUp = (e) => {
   if (e.pointerType === 'touch') {
@@ -2578,7 +2594,7 @@ const pointerUp = (e) => {
     touchUp(e);
     return;
   }
-  if (mouseLive()) setMouseButtons(e.buttons & 7);
+  if (mouseLive()) pointerButtons(e.buttons & 7);
 };
 canvas.addEventListener('pointerup', pointerUp);
 canvas.addEventListener('pointercancel', pointerUp);
