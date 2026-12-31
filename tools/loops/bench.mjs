@@ -7,7 +7,8 @@ import { Machine } from '../../js/core/machine.js';
 import { LoopPool } from '../../js/core/loops/pool.js';
 
 const r = assemble(readFileSync(new URL('raymarch.asm', import.meta.url), 'utf8'));
-const FRAMES = 6, chunk = +process.argv[2] || undefined;
+// (the JIT finds hot code for some ten frames: those aren't measured)
+const WARM = 12, FRAMES = 8, chunk = +process.argv[2] || undefined;
 const spawn = () => {
   const w = new Worker(new URL('../../js/core/loops/node-helper.js', import.meta.url));
   return { post: (d) => w.postMessage(d), onmessage: (f) => w.on('message', f), terminate: () => w.terminate() };
@@ -20,8 +21,7 @@ function alone() {
   m.ipf = +(process.env.IPF || 1e7);
   const end = () => m.mem[((m.cpu.s[1] << 4) + r.symbols.get('ticks').v) & 0xfffff];
   const nextFrame = () => { const f = end(); while (end() === f) m.run(1e5); return m.cpu.icount; };
-  nextFrame(); // (compiling)
-  nextFrame();
+  for (let f = 0; f < WARM; f++) nextFrame(); // (compiling)
   const t = performance.now();
   let frames = 0;
   for (; frames < FRAMES; frames++) nextFrame();
@@ -37,18 +37,18 @@ async function measure(count) {
   const cs = m.cpu.s[1], loop = { cs, head: r.symbols.get('pixel').v, exit: r.symbols.get('done').v };
   const pool = new LoopPool(spawn, count, { chunk });
   let t = 0, parallel = 0, batches = 0;
-  for (let f = 0; f <= FRAMES; f++) {
-    if (f === 1) t = performance.now();
+  for (let f = 0; f < WARM + FRAMES; f++) {
+    if (f === WARM) t = performance.now();
     const res = await pool.run(m, loop);
     if (res.status !== 'done') throw new Error(`${res.status}: ${res.reason}`);
     parallel += res.iterations;
     batches += res.batches;
-    if (f < FRAMES) m.run(1); // (past the loop's exit)
+    if (f < WARM + FRAMES - 1) m.run(1); // (past the loop's exit)
   }
   const fps = FRAMES / (performance.now() - t) * 1000;
   const picture = m.renderFrame(true).pixels.slice(), ticks = m.mem[((m.cpu.s[1] << 4) + r.symbols.get('ticks').v) & 0xfffff];
   await pool.close();
-  return { fps, picture, ticks, share: parallel / ((FRAMES + 1) * 64000), batches: batches / (FRAMES + 1) };
+  return { fps, picture, ticks, share: parallel / ((WARM + FRAMES) * 64000), batches: batches / (WARM + FRAMES) };
 }
 
 /** The same frame on one machine, to compare pictures. */
