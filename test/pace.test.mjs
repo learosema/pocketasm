@@ -61,11 +61,19 @@ describe('Max speed', () => {
     assert.equal(adaptIpf(300000, 10, 100, false, 100000), 300000);
   });
   it('speeds up on a device far faster than the start speed (a light load is not waiting)', () => {
-    // 300 M/s (a tight loop, compiled, on a fast machine): at the start speed (21 M/s) the device is 7 % busy
+    // 2000 M/s: at the start speed (21 M/s) the device is 1 % busy
     let ipf = AUTO_START;
     const h = [];
-    for (let i = 0; i < 40; i++) ipf = adaptIpf(ipf, ...window(ipf, 300), h);
+    for (let i = 0; i < 80; i++) ipf = adaptIpf(ipf, ...window(ipf, 2000), h);
     assert.equal(ipf, AUTO_MAX, `up from 21 M/s to the limit: ${ipf * 70 / 1e6} M/s`);
+  });
+  it('forgets one slow window at the start (compiling) when all later ones are light', () => {
+    // the first window: busy 77 of 110 ms for 2.3 M instructions; then a device that does 200 M/s
+    let ipf = AUTO_START;
+    const h = [];
+    ipf = adaptIpf(ipf, 77, 110, false, 2.3e6, h);
+    for (let i = 0; i < 100; i++) ipf = adaptIpf(ipf, ...window(ipf, 200), h);
+    assert.ok(Math.abs(ipf * 70 - 140e6) < 15e6, `about 140 M/s: ${ipf * 70 / 1e6}`);
   });
   it('stays within its limits', () => {
     assert.equal(adaptIpf(AUTO_MIN, 100, 100, true), AUTO_MIN);
