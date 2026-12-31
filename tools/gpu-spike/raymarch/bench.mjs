@@ -21,11 +21,7 @@ const frame = (m, end) => {
 };
 
 const m = make(true);
-// (the frame's end: the instruction after JB PIXEL)
-const bytes = r.bytes, cmp = [0x66, 0x81, 0xff];
-let endOff = -1;
-for (let i = 0; i < bytes.length - 8; i++) if (cmp.every((b, k) => bytes[i + k] === b)) { endOff = i + 7 + (bytes[i + 7] === 0x0f ? 4 : 2); break; }
-const end = ((m.cpu.s[1] << 4) + 0x100 + endOff) & 0xfffff;
+const end = at(m, 'done');
 const n = frame(m, end);
 console.log('instructions in the first frame:', (n / 1e6).toFixed(1), 'M,', Math.round(n / 64000), 'per pixel', m.cpu.error || '');
 

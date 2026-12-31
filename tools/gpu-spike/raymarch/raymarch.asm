@@ -217,8 +217,10 @@ store:  fmul    [c31]                   ; b g r -> 5:6:5
         popa
 
         inc     edi
-        cmp     edi, PIXELS
+        cmp     edi, [limit]           ; PIXELS; the worker experiment (workers.js) sets it to run a slice
         jb      pixel
+done:   nop                             ; (where that experiment stops a machine)
+        nop
 
         inc     [ticks]
         in      al, 60h
@@ -306,6 +308,7 @@ skyb    dd 0.9
 c31     dd 31.0
 c63     dd 63.0
 
+limit   dd PIXELS
 ticks   dw 0
 ix      dw ?
 iy      dw ?

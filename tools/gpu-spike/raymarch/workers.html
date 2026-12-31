@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Raymarcher on web workers (experiment)</title>
+<style>
+  body { background: #111; color: #ddd; font: 15px system-ui, sans-serif; margin: 2rem auto; width: 960px; }
+  canvas { display: block; width: 960px; height: 600px; image-rendering: pixelated; margin: 1rem 0; }
+</style>
+</head>
+<body>
+<p><b>raymarch.asm</b> in PocketASM, its pixel loop spread over web workers. This computer reports <span id="cores"></span> logical cores.</p>
+<canvas id="screen" width="320" height="200"></canvas>
+<p id="status"></p>
+<p><label>Workers <select id="count">
+  <option value="0">none (one machine, as now)</option><option>1</option><option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option><option>12</option><option>16</option>
+</select></label></p>
+<script type="module" src="workers.js"></script>
+</body>
+</html>
