@@ -248,9 +248,10 @@ public:
   uint32_t loopLeft = 0;                           // iterations that may still start
   uint32_t here() const { return (uint32_t(cpu.s[CS]) << 16) | cpu.ip; }
   uint8_t loopContain = 0; // a helper machine: it stops before anything only the real machine may do
+  uint8_t loopPass = 0;    // standing at the exit: go on (the loop stays set)
   bool loopStops() const {
     const uint32_t at = here();
-    return at == loopExit || (at == loopHead && !loopLeft) || (loopContain && forbidden());
+    return (at == loopExit && !loopPass) || (at == loopHead && !loopLeft) || (loopContain && forbidden());
   }
   /**
    * Is the next instruction one a helper mustn't run: INT, IN/OUT, HLT, an x87 save (it stores empty registers, which
@@ -277,15 +278,50 @@ public:
     if (sbAt < 1e299) { const double i = icountAt(sbAt); if (i < at) at = i; }
     return at - cpu.icount;
   }
+  /**
+   * The length of a jump, call or return at `a` (where the CPU goes next says nothing about it); 0 for other
+   * instructions.
+   */
+  uint32_t jumpLength(uint32_t a) const {
+    auto at = [&](uint32_t i) { return mem[(a + i) & 0xfffff]; };
+    uint32_t p = 0;
+    bool wide = false;
+    for (; p < 14; p++) {
+      const uint8_t b = at(p);
+      if (b == 0x66) wide = true;
+      else if (b != 0x26 && b != 0x2e && b != 0x36 && b != 0x3e && b != 0x64 && b != 0x65 && b != 0x67 && b != 0xf0 && b != 0xf2 && b != 0xf3) break;
+    }
+    const uint8_t b = at(p), m = at(p + 1);
+    if ((b >= 0x70 && b <= 0x7f) || (b >= 0xe0 && b <= 0xe3) || b == 0xeb || b == 0xcd) return p + 2;
+    if (b == 0xe8 || b == 0xe9) return p + (wide ? 5 : 3);
+    if (b == 0xc3 || b == 0xcb || b == 0xcf) return p + 1;
+    if (b == 0xc2 || b == 0xca) return p + 3;
+    if (b == 0x9a || b == 0xea) return p + (wide ? 7 : 5);
+    if (b == 0x0f && m >= 0x80 && m <= 0x8f) return p + (wide ? 6 : 4);
+    const int n = (m >> 3) & 7, mod = m >> 6, rm = m & 7;
+    if (b == 0xff && n >= 2 && n <= 5) return p + 2 + (mod == 1 ? 1 : mod == 2 || (mod == 0 && rm == 6) ? 2 : 0);
+    return 0;
+  }
   /** one instruction, counted if it's the head's */
   void loopStep() {
     const bool head = here() == loopHead;
+    const uint32_t from = cpu.linIP();
+    // (a helper's tracking: the instruction's bytes are read too, code patched on the way; compiled code's are added
+    // by the host, which has the JIT's map of them)
+    const uint32_t jump = __builtin_expect(cpu.tracking, 0) ? jumpLength(from) : 0;
     cpu.step();
+    loopPass = 0;
+    if (__builtin_expect(cpu.tracking, 0)) {
+      const uint32_t next = cpu.linIP() - from, n = jump ? jump : next && next <= 15 ? next : 1;
+      for (uint32_t i = 0; i < n; i++) cpu.trackRead(from + i, 1);
+    }
     if (head && !cpu.exc) loopLeft--;
   }
   double jitRuns = 0, jitInstr = 0; // statistics: calls into compiled code, instructions they ran
   void jitEnable(bool on) { if (!on) jitFlush(); jitOn = on; }
   void jitFlush();
+  /** An entry that couldn't be compiled may be tried again (what's there changed: a loop's head or exit). */
+  void jitForget(uint32_t key) { JitEntry &e = jitSlot(key); if (e.key == key && e.fn <= 0) e = JitEntry{key, 0, 0, 0}; }
   void jitDrop(uint32_t cs, uint32_t ip, int32_t fn);
   void jitAdd(uint32_t cs, uint32_t ip, int32_t fn, uint32_t pc) {
     const uint32_t key = (cs << 16) | ip;

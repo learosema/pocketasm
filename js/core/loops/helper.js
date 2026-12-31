@@ -16,13 +16,14 @@ export class Helper {
     m.ipf = 1e9;
     m.jitEnabled = true;
     this.m = m;
+    this.codeBits = new Uint32Array(m.x.memory.buffer, m.x.pa_jit_layout(), 30)[5]; // a bit per byte of compiled code
     this.base = new Uint8Array(MEM);
   }
 
-  /** The loop: { cs, head, exit }, and the bytes of its code [[address, length]] (changed code is compiled anew). */
-  loop({ loop, code }) {
-    this.code = code;
+  /** The loop: { cs, head, exit }. */
+  loop({ loop }) {
     this.m.setLoop({ ...loop, contain: true });
+    this.m.flushJit(); // (maybe another program altogether)
     this.m.tracking = true;
     this.start = loop;
   }
@@ -30,10 +31,14 @@ export class Helper {
   /** The real machine's memory and CPU at the loop's head, for the chunks to come. */
   batch({ mem, state }) {
     const m = this.m, fresh = new Uint8Array(mem);
-    const changed = this.code.some(([a, n]) => { for (let i = a; i < a + n; i++) if (m.physMem[i] !== fresh[i]) return true; return false; });
+    // the memory is written from here, which the JIT doesn't see: compiled code made from bytes that change goes
+    const code = new Uint32Array(m.x.memory.buffer, this.codeBits, 0x8000), stale = [];
+    for (let i = 0; i < 0x8000; i++) {
+      for (let bits = code[i], a = 32 * i; bits; bits >>>= 1, a++) if (bits & 1 && m.physMem[a] !== fresh[a]) stale.push(a);
+    }
     this.base.set(fresh);
     m.physMem.set(fresh);
-    if (changed) m.flushJit();
+    for (const a of stale) m.x.pa_jit_written(a, 1);
     this.state = state;
   }
 
@@ -79,14 +84,18 @@ export class Helper {
   changes() {
     const { read, written } = this.m.tracked, mem = this.m.physMem, writes = [], exposed = [];
     const w = new Uint32Array(written.buffer, written.byteOffset, 0x8000), r = new Uint32Array(read.buffer, read.byteOffset, 0x8000);
+    // (what compiled code was made from has been read as well; the interpreter records its own instruction bytes)
+    const code = new Uint32Array(this.m.x.memory.buffer, this.codeBits, 0x8000);
     for (let i = 0; i < 0x8000; i++) {
-      if (r[i]) exposed.push(i, r[i]);
+      if (r[i] | code[i]) exposed.push(i, (r[i] | code[i]) >>> 0);
       if (!w[i]) continue;
       for (let k = 0; k < 32; k++) {
         if (!((w[i] >>> k) & 1)) continue;
         const a = 32 * i + k;
         writes.push(((a << 8) | mem[a]) >>> 0);
+        const changed = mem[a] !== this.base[a];
         mem[a] = this.base[a];
+        if (changed && (code[i] >>> k) & 1) this.m.x.pa_jit_written(a, 1); // (compiled again from what's put back)
       }
     }
     return { writes: Uint32Array.from(writes), exposed: Uint32Array.from(exposed) };

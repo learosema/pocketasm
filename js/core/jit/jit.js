@@ -75,6 +75,7 @@ export class Jit {
       if (typeof console !== 'undefined') console.warn(`JIT: ${cs.toString(16)}:${ip.toString(16)}: ${err.message}`);
       return 0;
     }
+    this.onRegion?.(reg);
     const slot = this.free.length ? this.free.pop() : this.table.grow(1);
     this.table.set(slot, fn);
     const lins = [];

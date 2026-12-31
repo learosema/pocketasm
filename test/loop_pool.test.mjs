@@ -57,6 +57,16 @@ const PARALLEL = {
   'a counter in memory': program('mov ax, [x]\n mov byte [buf + di], ah\n add word [x], 3'),
   'a BIOS call now and then': program(RARE('int 12h')),
   'a port now and then': program(RARE('in al, 61h')),
+  // (BX holds the pixel before's value at the head; it's moved to AX and AH, AL, which are overwritten unread)
+  'leftovers passed from register to register': program(`mov ax, di
+        xchg ax, bx
+        xchg al, ch
+        mov dx, ax
+        mov ax, di
+        mov bx, ax
+        mov cx, ax
+        mov dx, ax
+        mov byte [buf + di], bl`),
   'timer interrupts meanwhile': program('mov ax, di\n imul ax, ax\n mov byte [buf + di], ah\n mov cx, 30\n.a: loop .a', { init: 'sti' }),
 };
 
@@ -71,6 +81,7 @@ const REFUSED = {
         mov al, byte [buf + 100]
         mov byte [total], al
 .s:     nop`), /reads what an earlier/],
+  'a value passed on through two registers': [program('mov ax, bx\n xchg ax, cx\n mov byte [buf + di], cl\n mov bx, di'), /register or flag/],
   'a value left in a register': [program('imul bx, bx, 75\n add bx, 74\n mov byte [buf + di], bh'), /register or flag/],
   'a carry from one iteration to the next': [program('adc al, 100\n mov byte [buf + di], al', { init: 'mov al, 0\n stc' }), /register or flag/],
   'a register that only some iterations set, read after the loop': [program(`test di, 4095
@@ -78,6 +89,8 @@ const REFUSED = {
         mov dx, di
 .s:     mov byte [buf + di], 1`), /register or flag/],
   'a total on the FPU stack': [program('fld1\n faddp st1, st0\n mov byte [buf + di], 1', { init: 'fldz' }), /FPU/],
+  'code that writes itself, behind STI': [program('sti\n mov ax, di\n mov byte [.p + 1], al\n.p: mov bl, 0\n mov byte [buf + di], bl'), /own code|reads what|register/],
+  'code that the pixel before patched': [program('mov al, 0\n.p equ $ - 1\n mov byte [buf + di], al\n mov byte [.p], al\n inc byte [.p]'), /own code|reads what|register|did not come/],
   'code that writes itself': [program('mov ax, di\n mov byte [.p + 1], al\n.p: mov bl, 0\n mov byte [buf + di], bl'), /own code|reads what|register/],
   'a BIOS call every time': [program('pusha\n int 12h\n popa\n mov byte [buf + di], 1'), /stops too often/],
 };

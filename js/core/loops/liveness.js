@@ -33,7 +33,7 @@ export function useDef(x) {
   const toRm = (size) => { if (mem()) use |= address(m); else def |= reg(m.rm, size); };
   const stack = () => { use |= reg(SP, 2); };
   switch (x.op) {
-    case 'nop': case 'fall': case 'jmp': case 'jcc': case 'clc': case 'stc': case 'cmc': break;
+    case 'nop': case 'fall': case 'jmp': case 'jcc': case 'clc': case 'stc': case 'cmc': case 'sti': case 'cli': break;
     case 'mov': if (x.dir) { rm(sz); def |= reg(m.reg, sz); } else { use |= reg(m.reg, sz); toRm(sz); } break;
     case 'movi': toRm(sz); break;
     case 'movx': rm(x.from); def |= reg(m.reg, sz); break;
@@ -92,6 +92,22 @@ export function useDef(x) {
 }
 
 /**
+ * A move between registers (MOV, XCHG) only passes values on: where one comes from is read just if where it goes is.
+ * What's live before `x`, given what is after it; null for any other instruction.
+ */
+export function moved(x, live) {
+  const { m, sz } = x;
+  if ((x.op !== 'mov' && x.op !== 'xchg') || m.mod !== 3) return null;
+  /** the parts of register n (as `size` names it) that are live, as bits from 0 */
+  const get = (n) => (live & reg(n, sz)) >> ((sz === 1 ? n & 3 : n) * PARTS + (sz === 1 && n >= 4 ? 1 : 0));
+  const put = (n, parts) => parts << ((sz === 1 ? n & 3 : n) * PARTS + (sz === 1 && n >= 4 ? 1 : 0));
+  const [to, from] = x.op === 'xchg' || !x.dir ? [m.rm, m.reg] : [m.reg, m.rm];
+  const a = get(to), b = get(from);
+  const rest = live & ~(reg(to, sz) | (x.op === 'xchg' ? reg(from, sz) : 0));
+  return rest | put(from, a) | (x.op === 'xchg' ? put(to, b) : 0);
+}
+
+/**
  * The live mask at the head of the loop in `region` (region(…, loop) from x86.js, so the loop's exit is an 'exit'
  * there). Also says whether the loop reads the FPU's status word.
  */
@@ -120,12 +136,12 @@ export function liveAtHead(region, loop) {
             case 'jmp': case 'call': live = to(x.target); break;
             case 'jcc': case 'loop': live = to(x.target) | to(next); break;
             case 'ret': live = returnSites.length ? returnSites.reduce((a, [s, ip]) => (s === cs ? a | to(ip, s) : a), 0) : ALL; break;
-            case 'str': live = to(next); break;
+            case 'str': case 'sti': live = to(next); break; // (STI ends a block, it reads no register)
             default: live = ALL; // (indirect and far transfers, interrupts)
           }
         }
         const { use, def } = info[b][j];
-        live = (live & ~def) | use;
+        live = moved(x, live) ?? (live & ~def) | use;
       }
       if (live !== liveIn[b]) { liveIn[b] = live; changed = true; }
     }

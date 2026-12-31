@@ -49,9 +49,9 @@ export class LoopPool {
    * as usual, from a correct state) or 'stopped' (run() returned something else: `result`). The machine can simply run
    * on afterwards, whatever the status.
    */
-  async run(m, loop) {
+  async run(m, loop, { keep = false, longest = Infinity, atLeast = 0 } = {}) {
     const stats = { status: 'done', reason: '', iterations: 0, serial: 0, batches: 0 };
-    const end = (status, reason = '') => { m.setLoop(null); return Object.assign(stats, { status, reason }); };
+    const end = (status, reason = '') => { if (!keep || status !== 'done') m.setLoop(null); return Object.assign(stats, { status, reason }); };
     if (!fits(m)) return end('rejected', 'not plain real mode, or a planar screen');
     const { cs } = loop, key = (ip) => cs * 0x10000 + ip, exit = loop.exit;
     const mem = m.mem, reg = region((a) => mem[a], cs, loop.head, 400, 100, { head: key(loop.head), exit: key(exit), contain: true });
@@ -62,9 +62,9 @@ export class LoopPool {
 
     m.setLoop(loop);
     /** the real machine, `n` iterations on: 'head', 'exit', or what run() said */
-    const step = (n) => {
+    const step = (n, budget = BUDGET) => {
       m.loopLeft = n;
-      const res = m.run(BUDGET);
+      const res = m.run(budget);
       return res === 'loop' ? (m.cpu.ip === exit && m.cpu.s[1] === cs ? 'exit' : 'head') : res;
     };
     const ahead = (at) => (at === 'exit' ? end('done') : Object.assign(end('stopped'), { result: at }));
@@ -75,7 +75,8 @@ export class LoopPool {
     const heads = [getState(m)], snaps = [m.physMem.slice(0, MEM)];
     const counts = [m.cpu.icount];
     for (let i = 0; i < MEASURE; i++) {
-      at = step(1);
+      at = step(1, longest);
+      if (at === 'ok') return end('rejected', 'an iteration is too long');
       if (at !== 'head') return ahead(at);
       heads.push(getState(m));
       snaps.push(m.physMem.slice(0, MEM));
@@ -83,6 +84,14 @@ export class LoopPool {
     }
     let per = Math.max(1, Math.round((counts[MEASURE] - counts[0]) / MEASURE));
     const counters = findCounters(heads, snaps, isCode);
+    // nothing counts: it waits (for the timer, a key), which one machine skips for free
+    if (!counters.mem.length && counters.r.every((c) => !c.step)) return end('rejected', 'it only waits');
+    // is there enough left to be worth it? The first part of it runs here, and finds out
+    if (atLeast) {
+      at = step(Math.ceil(atLeast / per));
+      if (at === 'exit') return end('rejected', 'too little to do');
+      if (at !== 'head') return ahead(at);
+    }
 
     // (a program that draws frames comes back to the same loop: the helpers keep their compiled code)
     const id = JSON.stringify([loop, code]);
