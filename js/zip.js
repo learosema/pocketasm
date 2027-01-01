@@ -59,7 +59,9 @@ async function inflateRaw(data) {
   return new Uint8Array(buf);
 }
 
-/** Reads a .zip: resolves to [{ path, data }] (files only). Throws on what it can't read. */
+const msOf = (time, date) => new Date((date >> 9) + 1980, ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2).getTime();
+
+/** Reads a .zip: resolves to [{ path, data, mtime }] (files only). Throws on what it can't read. */
 export async function readZip(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
@@ -74,12 +76,13 @@ export async function readZip(bytes) {
     const nlen = v.getUint16(p + 28, true), xlen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true);
     const lho = v.getUint32(p + 42, true);
     const name = dec.decode(bytes.subarray(p + 46, p + 46 + nlen)).replace(/\\/g, '/');
+    const mtime = msOf(v.getUint16(p + 12, true), v.getUint16(p + 14, true));
     p += 46 + nlen + xlen + clen;
     if (name.endsWith('/')) continue;
     const start = lho + 30 + v.getUint16(lho + 26, true) + v.getUint16(lho + 28, true);
     const raw = bytes.subarray(start, start + csize);
-    if (method === 0) out.push({ path: name, data: raw.slice() });
-    else if (method === 8) out.push({ path: name, data: await inflateRaw(raw) });
+    if (method === 0) out.push({ path: name, data: raw.slice(), mtime });
+    else if (method === 8) out.push({ path: name, data: await inflateRaw(raw), mtime });
     else throw new Error(`${name}: compression method ${method} is not supported`);
   }
   return out;

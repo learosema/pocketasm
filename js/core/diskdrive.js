@@ -10,10 +10,13 @@
 // what the folder has, `touched` the paths a program changed; apply() writes the difference to the folder, discard()
 // forgets it. A folder of the device can't be renamed: browsers can't do that, and copying it all could stop halfway.
 //
+// Files with a name the browser refuses are read from and written to a .zip in the folder (blocked.js).
+//
 // What the user does in the editor and the explorer (save(), make(), rename(), remove()) goes straight to the folder.
 // refresh() finds what something else changed there.
 
 import { Drive, ATTR, ERR, NotReady, DiskError, isDosName } from './dosfs.js';
+import { fileHandle, removeEntry, zippedIn } from './blocked.js';
 
 const CHUNK = 128 << 10, MAX_CHUNKS = 128; // file data kept: 16 MB, the parts used last
 const MAX_COPY = 256 << 20;                // a file that a program changes is in memory as a whole
@@ -104,12 +107,25 @@ export class DiskDrive extends Drive {
     const list = [], others = [], found = new Map(), at = node.path ? node.path + '\\' : '';
     let twice = false;
     for await (const [name, handle] of node.handle.entries()) { if (isDosName(name)) list.push([name, handle]); else others.push({ name, dir: handle.kind === 'directory' }); }
+    for (const [name, handle] of await zippedIn(this.root, this.realPath(node.path))) if (isDosName(name)) list.push([name, handle]);
     // (names that differ only in case: the first one, as in a project)
     for (const [name, handle] of list.sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
       const path = at + name.toUpperCase();
       if (found.has(path)) twice = true; else found.set(path, { name, handle });
     }
     return { found, others, twice };
+  }
+  /** The top folder's handle. */
+  get root() { return this.nodes.get('').handle; }
+  /** A path with the names as the folder has them, with '/'. */
+  realPath(path) {
+    const parts = path ? path.split('\\') : [];
+    return parts.map((x, i) => this.seen.get(parts.slice(0, i + 1).join('\\'))?.name ?? x).join('/');
+  }
+  /** dir.getFileHandle(name) for the file at `path`, also one the browser refuses. */
+  handleIn(dir, path, name, options) {
+    const parent = this.realPath(this.parent(path));
+    return fileHandle(this.root, dir, parent ? `${parent}/${name}` : name, name, options);
   }
   others(node, { others, twice }) {
     node.others = others; // (for the explorer)
@@ -271,7 +287,7 @@ export class DiskDrive extends Drive {
     return this.turn(() => this.write(force));
   }
   async write(force) {
-    const out = { written: 0, conflicts: [], errors: [], denied: false };
+    const out = { written: 0, zipped: [], conflicts: [], errors: [], denied: false };
     const depth = (c) => c.path.split('\\').length, all = this.changes();
     const swapped = all.filter((c) => c.was && c.now && c.was.kind !== c.now).map((c) => ({ ...c, now: null, first: true }));
     const make = [...all.filter((c) => c.now === 'directory').sort((a, b) => depth(a) - depth(b)), ...all.filter((c) => c.now === 'file')];
@@ -283,7 +299,7 @@ export class DiskDrive extends Drive {
       this.touched.delete(c.path); // (a program that changes it meanwhile puts it back)
       try {
         if (!force && c.was?.kind !== 'directory' && !(await this.unchanged(c.path))) { this.touched.add(c.path); out.conflicts.push(c.path); continue; }
-        if (c.now === 'file') await this.writeFile(c.path);
+        if (c.now === 'file') { await this.writeFile(c.path); if (this.seen.get(c.path)?.handle.zipped) out.zipped.push(c.path); }
         else if (c.now) await this.dirHandle(c.path);
         else await this.removeEntry(c.path);
         if (c.first) this.touched.add(c.path); else out.written++;
@@ -304,7 +320,7 @@ export class DiskDrive extends Drive {
       else {
         const dir = this.seen.get(this.parent(path)) ?? (this.parent(path) ? null : { handle: this.nodes.get('').handle });
         if (!dir) return true; // (its folder is new, too)
-        file = await (await dir.handle.getFileHandle(this.base(path))).getFile();
+        file = await (await this.handleIn(dir.handle, path, this.base(path))).getFile();
       }
     } catch (e) {
       if (e?.name === 'NotFoundError') return true; // gone, or never there
@@ -331,7 +347,7 @@ export class DiskDrive extends Drive {
   }
   /** Writes a file of the folder. data: bytes, or a File. */
   async store(path, name, data) {
-    const handle = await (await this.dirHandle(this.parent(path))).getFileHandle(name, { create: true });
+    const handle = await this.handleIn(await this.dirHandle(this.parent(path)), path, name, { create: true });
     const w = await handle.createWritable();
     try { await w.write(data); } catch (e) { await w.abort?.().catch(() => {}); throw e; }
     await w.close();
@@ -342,7 +358,7 @@ export class DiskDrive extends Drive {
   async removeEntry(path, options) {
     const was = this.seen.get(path);
     if (!was) return;
-    try { await (await this.dirHandle(this.parent(path))).removeEntry(was.name, options); } catch (e) { if (e?.name !== 'NotFoundError') throw e; }
+    try { await removeEntry(this.root, await this.dirHandle(this.parent(path)), this.realPath(path), was.name, options); } catch (e) { if (e?.name !== 'NotFoundError') throw e; }
     this.seen.delete(path);
   }
 
@@ -352,7 +368,7 @@ export class DiskDrive extends Drive {
   async current(path, name = this.base(path)) {
     const parent = this.parent(path), dir = parent ? this.seen.get(parent)?.handle : this.nodes.get('').handle;
     if (!dir) return null; // (its folder is only in the copy)
-    try { return await (await dir.getFileHandle(this.seen.get(path)?.name ?? name)).getFile(); } catch (e) {
+    try { return await (await this.handleIn(dir, path, this.seen.get(path)?.name ?? name)).getFile(); } catch (e) {
       if (e?.name === 'NotFoundError') return null;
       if (e?.name === 'TypeMismatchError') throw new Error('There is a folder of that name');
       throw e;

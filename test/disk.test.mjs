@@ -412,7 +412,7 @@ describe('a disk: writing what programs changed to the folder', () => {
     assert.equal(count(), 9, 'a file that came and went is no change');
     const before = all();
     assert.ok(before.includes('Save/Score.dat=0'));
-    assert.deepEqual(await d.drive.apply(), { written: 9, conflicts: [], errors: [], denied: false });
+    assert.deepEqual(await d.drive.apply(), { written: 9, zipped: [], conflicts: [], errors: [], denied: false });
     assert.deepEqual(all(), ['Long file name.txt=long', 'NEW/', 'NEW/MOVED.ME=moved', 'NEW/SUB/', 'NEW/SUB/F.TXT=f', 'Save/', 'Save/Score.dat=99', 'other/', 'other/x.txt=x']);
     assert.equal(dir.at('other').looks, 0);
     assert.equal(count(), 0);

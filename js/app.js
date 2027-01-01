@@ -32,6 +32,7 @@ import { Project, tooBig, openFolderAccess, CONFIG_FILE, listProjects, createBro
 import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
 import { makeZip, readZip, projectEntries } from './zip.js';
+import { BLOCKED_ZIP } from './core/blocked.js';
 import { takeWaitingUpdate } from './sw-update.js';
 import { VERSION } from './version.js';
 import { aboutVersion, REPO } from './about.js';
@@ -879,6 +880,11 @@ machine.onDiskChanges = (changed) => {
   updateTrustBar();
   if (diskTexts.size) { clearTimeout(textsTimer); textsTimer = setTimeout(updateDiskTexts, 200); }
 };
+/** Says which files went into the .zip, as the browser refuses their names (core/blocked.js). */
+function sayZipped(where, paths) {
+  const list = paths.slice(0, 3).join(', ') + (paths.length > 3 ? ', …' : '');
+  status(`${where}: ${list} saved in ${BLOCKED_ZIP} (the browser doesn't let pages write ${paths.length === 1 ? 'this file' : 'these files'})`, 'ok');
+}
 /** Writes what programs changed on a disk to its folder. ask: after a click, so it may ask for the permission and about newer files. */
 async function applyDisk(disk, { ask = true } = {}) {
   const name = diskName(disk), stuck = () => { if (disk.trusted) diskStuck.add(disk.id); updateTrustBar(); return false; };
@@ -889,18 +895,21 @@ async function applyDisk(disk, { ask = true } = {}) {
   let r = await machine.applyDisk(disk.id);
   if (!r) return false;
   let { written } = r;
+  const zipped = new Set(r.zipped);
   if (ask && r.conflicts.length) {
     const n = r.conflicts.length;
     if (confirm(`${n === 1 ? `${r.conflicts[0]} was` : `${n} files (${r.conflicts.slice(0, 3).join(', ')}${n > 3 ? ', …' : ''}) were`} changed on ${name} by something else meanwhile. Replace ${n === 1 ? 'it' : 'them'} with what your programs wrote?`)) {
       r = await machine.applyDisk(disk.id, true);
       written += r.written;
+      for (const p of r.zipped) zipped.add(p);
     }
   }
   const left = r.conflicts.length + r.errors.length;
   if (r.denied) status(`The browser may not write to ${name}`, 'err');
   else if (r.errors.length) status(`${name}: couldn't write ${r.errors[0]}${r.errors.length > 1 ? ` (${r.errors.length - 1} more)` : ''}`, 'err');
   else if (r.conflicts.length) status(`${name}: ${written} written, ${r.conflicts.length} left (changed in the folder, too)`);
-  else if (ask) status(`Changes written to ${name}`, 'ok');
+  else if (ask && !zipped.size) status(`Changes written to ${name}`, 'ok');
+  if (zipped.size && !r.denied && !left) sayZipped(name, [...zipped]);
   if (r.denied || left) return stuck();
   diskStuck.delete(disk.id);
   updateTrustBar();
@@ -1033,6 +1042,11 @@ async function openProjectNow(meta, { ask = true } = {}) {
   project = p;
   project.onChange = projectChanged;
   project.onError = (msg) => status(msg, 'err');
+  const zipped = new Set(), opened = project;
+  project.onZipped = (path) => {
+    if (!zipped.size) setTimeout(() => { sayZipped(opened.meta.name, [...zipped]); zipped.clear(); });
+    zipped.add(path);
+  };
   project.onConflict = updateConflictBar;
   project.beforeSync = commitEditor;
   project.watch(() => { if (project === p) syncSoon(300); }); // (several changes in a row: one look)

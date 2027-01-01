@@ -184,12 +184,26 @@ drive `D:`, or the next free letter; the project stays `C:`.
 - A program can't rename a folder that is already on the disk (*access denied*): browsers can't do that. Files, and folders
   that the program made itself, work.
 - Files need DOS 8.3 names, as in the project.
+- Some files the browser doesn't let a page read or write, such as `.cfg` files (games keep their settings there): see
+  [Files the browser refuses](#files-the-browser-refuses).
 - The disk belongs to this project in this browser. It isn't in `pasm.json`, so it's not there on another device.
 - After a restart, the browser wants your permission again: a bar asks for it. Until then the project runs without the disk.
 - If `pasm.json` uses the same letter, the disk moves to the next free one.
 - [Batch files](#batch-files) can use disks: start programs there (`d:\tools\make`, or with `path d:\tools`), copy files, or go
   there with `d:`. The programs in `autoexec` have to be files of the project, but they can use files on a disk.
 - The browser doesn't open some folders, such as those of the system. Then pick a folder inside or somewhere else.
+
+## Files the browser refuses
+
+Chrome and Edge don't let a web page read or write files of some types, because they can be dangerous: `.cfg`, which many
+DOS games use for their settings, is one. When a program (or you) writes such a file to a disk or an opened folder,
+PocketASM puts it into `pocketasm-blocked.zip` in the top folder, under its path, and says so. Programs and the explorer
+see it in its folder as any other file, also the next time.
+
+- DOS programs outside PocketASM don't see these files until you unpack the .zip over the folder.
+- A file of such a type that's already in the folder stays invisible to PocketASM: the browser doesn't even list it. To
+  use it, add it in the explorer (upload it into its folder): it goes into the .zip. The one in the .zip is the one
+  programs see, also if you change the other one later.
 
 ## Changes from other programs
 
