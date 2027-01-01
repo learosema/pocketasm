@@ -139,7 +139,10 @@ code { font-family: var(--mono); }
 #pad, #pad button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 #pad button { min-width: 44px; min-height: 40px; touch-action: none; }
 @media (pointer: coarse) { #pad { display: flex; } }
-#pad .p2, #pad.fkeys .p1, #pad .type { display: none; }
+#pad .p2, #pad.fkeys .p1, #pad .type, #pad .mousemode { display: none; }
+/* Touchpad or Direct, on a row of its own, while the program uses the mouse; it stays when the other keys are hidden */
+#pad.mouse .mousemode { display: block; flex-basis: 100%; max-width: 220px; grid-column: 1 / -1; }
+@media (pointer: coarse) { .nopad #pad.mouse { display: flex; } .nopad #pad.mouse > :not(.mousemode) { display: none; } }
 /* the desktop layout on a tablet: a key for the device's keyboard (phones have the button above the picture) */
 @media (min-width: 900px) and (pointer: coarse) { .screenpane #pad .type { display: inline-flex; align-items: center; justify-content: center; } }
 body.typing .screenpane :is(#pad, #console) { display: none; }
@@ -660,6 +663,7 @@ dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100
     display: grid; grid-template: 1fr repeat(5, minmax(40px, min(var(--k), 15cqh))) / repeat(3, var(--k)) 1fr repeat(3, var(--k)); }
   .large-main #pad button { pointer-events: auto; min-width: 0; padding: 0 2px; }
   .large-main #pad .p1:not([data-code]), .large-main #pad .p2:not([data-code]) { grid-area: 2 / 7; }
+  body:not(.nopad) .large-main #pad .mousemode { grid-area: 2 / 1 / 3 / 4; }
   .large-main .p1[data-code=ArrowUp] { grid-area: 3 / 2; } .large-main .p1[data-code=ArrowLeft] { grid-area: 4 / 1; }
   .large-main .p1[data-code=ArrowRight] { grid-area: 4 / 3; } .large-main .p1[data-code=ArrowDown] { grid-area: 5 / 2; }
   .large-main [data-code=ShiftLeft] { grid-area: 6 / 1; } .large-main [data-code=ControlLeft] { grid-area: 6 / 2; }

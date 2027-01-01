@@ -2343,7 +2343,7 @@ function updatePointer() {
 function render() {
   const video = machine.video;
   const mouseIn = !!machine.mouse?.installed;
-  if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
+  if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; $('pad').classList.toggle('mouse', mouseIn); if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
   updatePointer();
   if (video.graphics) {
     const { width, height } = machine.size();
@@ -2506,7 +2506,17 @@ watchCapture(window);
  * a second finger makes it the right button.
  */
 const TAP_MS = 250, TAP_MOVE = 10, CLICK_HOLD = 80, DRAG_GAP = 300; // a tap: shorter than TAP_MS, moved < TAP_MOVE px
-let touchMode = store.get('touchmouse', 'trackpad') === 'direct' ? 'direct' : 'trackpad';
+let touchMode = 'trackpad';
+// also a key among the on-screen keys, while the program uses the mouse (#194)
+const mouseKey = padButton('', 'mousemode');
+function setTouchMode(mode) {
+  touchMode = mode === 'direct' ? 'direct' : 'trackpad';
+  mouseKey.textContent = `Mouse: ${touchMode === 'direct' ? 'Direct' : 'Touchpad'}`;
+  mouseKey.title = touchMode === 'direct' ? 'The finger is the cursor. Tap for Touchpad' : 'The finger moves the cursor, as on a laptop. Tap for Direct';
+  $('set-touch').value = touchMode;
+}
+setTouchMode(store.get('touchmouse', 'trackpad'));
+mouseKey.addEventListener('click', () => { setTouchMode(touchMode === 'direct' ? 'trackpad' : 'direct'); store.set('touchmouse', touchMode); });
 const touches = new Map(); // pointerId -> { x, y, x0, y0, t0 }
 let touchTimer = 0, mouseHeld = 0;
 let gesture = null; // trackpad: { t0, fingers (most at once), moved, drag }
@@ -3992,7 +4002,7 @@ function applyEditorFont(px) {
 }
 applyEditorFont(store.get('edfont', '14'));
 $('set-font').addEventListener('change', () => { store.set('edfont', $('set-font').value); applyEditorFont($('set-font').value); });
-$('set-touch').addEventListener('change', () => { touchMode = $('set-touch').value === 'direct' ? 'direct' : 'trackpad'; store.set('touchmouse', touchMode); });
+$('set-touch').addEventListener('change', () => { setTouchMode($('set-touch').value); store.set('touchmouse', touchMode); });
 for (const [id, key] of [['set-scaling', 'scaling'], ['set-effect', 'effect']]) {
   $(id).addEventListener('change', () => { store.set(key, $(id).value); display.setOptions({ [key]: $(id).value }); });
 }

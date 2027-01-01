@@ -1292,6 +1292,27 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('touch mouse: a key below the screen switches Touchpad and Direct while a program uses the mouse (#194)', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    const key = page.locator('#pad .mousemode');
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\n  jmp $\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await key.waitFor();
+    assert.equal(await key.textContent(), 'Mouse: Touchpad');
+    await key.tap();
+    assert.equal(await key.textContent(), 'Mouse: Direct');
+    assert.equal(await app(page, (p) => p.touchMode), 'direct');
+    assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.touchmouse')), 'direct');
+    assert.equal(await page.inputValue('#set-touch'), 'direct');
+    // it stays when a connected keyboard hides the other keys
+    await page.locator('#screen').focus();
+    await page.keyboard.press('q');
+    assert.ok(await key.isVisible() && await page.locator('#pad [data-code=Enter]').isHidden());
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('touch mouse: the screen is a trackpad (moves without clicking, tap = click, two-finger tap = right click, tap and move = drag); Direct as a setting', async () => {
     const page = await openApp(browser, server.url, { width: 390, height: 844 });
     // left presses at 1000h, right presses at 1006h; the driver tracks the position and buttons itself
