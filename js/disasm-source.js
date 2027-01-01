@@ -31,9 +31,12 @@ const hx = (v) => '0x' + v.toString(16);
  * Returns { text, ok (assembles back to `bytes`), code (bytes decoded as instructions), data (bytes as db), asDb (instructions
  * written as db) }.
  */
-export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org } = {}) {
+/** An .EXE with this much behind its program can get that data as a file of its own (dataFile). */
+export const DATA_APART = 64 * 1024;
+
+export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org, dataFile = null } = {}) {
   if (org === 0 && bytes.length >= 0x1c && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d))) {
-    const exe = disassembleExe(bytes, name);
+    const exe = disassembleExe(bytes, name, dataFile);
     if (exe) return exe;
   }
   const end = org + bytes.length;
@@ -324,7 +327,7 @@ function dbList(b) {
  * and far jumps and calls, jump tables); everything else is data. Where DS (ES, CS) is known (exe-segments.js), the data
  * the code uses gets labels: `mov dx, dat_0012_0034 - s_0012`. null if the header doesn't describe the file.
  */
-function disassembleExe(bytes, name) {
+function disassembleExe(bytes, name, dataFile) {
   const w = (o) => (bytes[o] ?? 0) | ((bytes[o + 1] ?? 0) << 8);
   const cblp = w(2), cp = w(4), nrel = w(6), hp = w(8), ss = w(0x0e), ip0 = w(0x14), cs0 = w(0x16), relOff = w(0x18);
   const H = hp * 16;
@@ -674,13 +677,19 @@ function disassembleExe(bytes, name) {
       push('; segments that start inside an instruction or a data word (no label possible there)');
       for (const v of inside) push(`${segLabel(v)} equ image + ${hx(v * 16)}`);
     }
-    if (imgEnd < bytes.length) {
+    const apart = dataFile && bytes.length - imgEnd >= DATA_APART;
+    if (apart) {
+      push('');
+      push('; what follows the program in the file (the loader doesn\'t load it: overlays, data, debug information),');
+      push('; kept in a file of its own');
+      push(`        incbin '${dataFile}'`);
+    } else if (imgEnd < bytes.length) {
       push('');
       push('; what follows the program in the file (the loader doesn\'t load it: overlays, data, debug information)');
       for (let o = imgEnd; o < bytes.length; o += 16) push('        db ' + dbList(bytes.subarray(o, Math.min(bytes.length, o + 16))));
     }
     text = lines.join('\n') + '\n';
-    const r = assemble(text, { syntax: 'nasm' });
+    const r = assemble(text, { syntax: 'nasm', binary: () => bytes.subarray(imgEnd) });
     if (!r.ok) {
       let changed = false;
       for (const e of r.errors) { const la = lineAddr[e.line - 1]; if (la >= 0 && insns.has(la - H) && !asDb.has(la - H)) { asDb.add(la - H); changed = true; } }
@@ -700,5 +709,6 @@ function disassembleExe(bytes, name) {
   }
   let code = 0;
   for (const [p, ins] of insns) if (!asDb.has(p)) code += ins.d.len;
-  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel, guessed: guessed.size, segmentsAt: known, states: does.states };
+  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel, guessed: guessed.size, segmentsAt: known, states: does.states,
+    ...(text.includes(`incbin '${dataFile}'`) ? { dataBytes: bytes.slice(imgEnd) } : {}) };
 }

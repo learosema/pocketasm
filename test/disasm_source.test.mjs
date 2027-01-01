@@ -1,7 +1,7 @@
 // disasm-source.js: an executable becomes source that assembles back to exactly the same bytes.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { disassembleToSource } from '../js/disasm-source.js';
+import { disassembleToSource, DATA_APART } from '../js/disasm-source.js';
 import { assemble } from '../js/asm.js';
 import { Machine } from '../js/core/machine.js';
 import { EXAMPLES } from '../js/examples.js';
@@ -20,6 +20,22 @@ const roundTrip = (bytes, org = 0x100) => {
 };
 
 describe('disassembling to source', () => {
+  it('a lot of data behind an .EXE goes into a file of its own that the source includes (#181)', () => {
+    const exe = ok('..start:\n  mov ax, 4C00h\n  int 21h', { syntax: 'nasm', format: 'mz' }).bytes;
+    const bytes = new Uint8Array(exe.length + DATA_APART).map((_, i) => exe[i] ?? i % 251);
+    const out = disassembleToSource(bytes, { org: 0, name: 'DEMO.EXE', dataFile: 'DEMO.DAT' });
+    assert.ok(out.ok);
+    assert.match(out.text, /incbin 'DEMO\.DAT'/);
+    assert.ok(out.text.length < 20000, `${out.text.length} characters`);
+    assert.deepEqual([...out.dataBytes], [...bytes.subarray(exe.length)]);
+    const r = assemble(out.text, { syntax: 'nasm', binary: () => out.dataBytes });
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual([...r.bytes], [...bytes]);
+    // less than that stays in the source
+    const small = disassembleToSource(bytes.subarray(0, exe.length + 100), { org: 0, dataFile: 'DEMO.DAT' });
+    assert.ok(small.ok && !small.dataBytes && !/incbin/.test(small.text));
+  });
+
   it('a small program: labels for jumps, calls, data and an interrupt handler; text in quotes', () => {
     const r = ok(`org 100h
   mov ah, 9

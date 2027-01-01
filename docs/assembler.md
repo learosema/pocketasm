@@ -100,6 +100,9 @@ msg     db 'Hello$'
 `%include "file.inc"` (NASM) and `include 'file.inc'` (FASM) insert another file of the [project](projects.md). The
 name is relative to the including file, then to the project's root. Includes can be nested (up to 16 deep).
 
+`incbin "file.dat"[, start[, length]]` (NASM) and `file 'file.dat'[:start][, length]` (FASM) put the bytes of a file of
+the project into the program, as they are.
+
 ## Labels
 
 - `name:` defines a label. In NASM, labels have no size: write `mov word [count], 5`. In FASM, data labels get the size

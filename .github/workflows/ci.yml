@@ -12,6 +12,7 @@ permissions:
 jobs:
   unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # (they take 2: something hangs)
     steps:
       - uses: actions/checkout@v7
 
@@ -54,6 +55,7 @@ jobs:
   # The browser tests in parts, side by side (which tests are in which: test/e2e/part.mjs)
   browser:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # (a part takes 1 to 4: something hangs)
     strategy:
       fail-fast: false
       matrix:

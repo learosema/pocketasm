@@ -82,7 +82,9 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
 
 - **No source:** **Create HELLO.ASM from it** disassembles the file into source that assembles back to exactly the same
   bytes (checked before it's written). Code PocketASM can follow from the entry point becomes instructions, with labels
-  for jump targets (`loc_0123`) and for data the code points at (`dat_0456`); jump tables (`jmp [bx+table]`, a
+  for jump targets (`loc_0123`) and for data the code points at (`dat_0456`). When an `.EXE` has 64 KB or more behind
+  its program (a demo's data, for example), that goes into a file of its own (`DEMO.DAT`), which the source includes
+  with `incbin`; jump tables (`jmp [bx+table]`, a
   `cmp` before it gives their size) become `dw` lists of labels (`tab_0130`), and the code they point at is followed
   too. Everything else stays `db` (data, or code reached in ways it can't see). An instruction that assembles to other
   bytes than the file has (the same instruction can often be encoded in two ways) is written as `db` with the

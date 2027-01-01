@@ -241,6 +241,7 @@ export class RemoteMachine {
   audioStats() {
     if (!this._audioNode) return Promise.resolve(null);
     return new Promise((resolve) => {
+      setTimeout(() => resolve(null), 5000); // (a worklet of a stopped audio output may never answer)
       this._audioNode.port.onmessage = (e) => resolve(e.data);
       this._audioNode.port.postMessage({ stats: true });
     });

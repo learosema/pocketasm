@@ -1568,7 +1568,8 @@ function doAssemble(toast = true, refresh = true, own = false) {
       if (got && got.file === activePath) got.text = editor.value; // the editor's text, even before it's saved
       return got;
     };
-    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    const binary = (name, from) => project.resolveBinary(name, from, src.main);
+    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include, binary, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
     r.main = src.main;
   }
   ownResult = r;
@@ -3125,10 +3126,11 @@ function exeFor(src) {
   return project?.allFiles().find((f) => parentOf(f) === dir && stemOf(f) === stem && pairable(f)) || null;
 }
 /** Assembles a source file of the project (the editor's text if it's open). */
-function assembleFile(path) {
+function assembleFile(path, used = []) {
   const text = path === activePath ? editor.value : project.readText(path) ?? '';
   const include = (name, from) => { const got = project.resolveInclude(name, from, path); if (got && got.file === activePath) got.text = editor.value; return got; };
-  try { return assemble(text, { syntax: project.syntaxOf(path, syntax), include, format: project.formatOf(path) }); } catch (e) { return { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0), stmts: [] }; }
+  const binary = (name, from) => { const file = project.findIncluded(name, from, path); if (file) used.push([file, project.read(file)]); return file && project.read(file); };
+  try { return assemble(text, { syntax: project.syntaxOf(path, syntax), include, binary, format: project.formatOf(path) }); } catch (e) { return { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0), stmts: [] }; }
 }
 const pairCache = { key: null, value: null };
 /** { exe, src, state: 'none' | 'match' | 'differs' | 'errors', r (the assembled source), diffs: [offsets], org } */
@@ -3138,8 +3140,10 @@ function pairCheck(exe) {
   const org = isExe ? 0 : /\.img$/i.test(exe) ? 0x7c00 : /\.bin$/i.test(exe) ? 0 : 0x100;
   if (!src) return { exe, src, state: 'none', isExe, org, data };
   const text = src === activePath ? editor.value : project.readText(src);
-  if (pairCache.key && pairCache.key.exe === exe && pairCache.key.data === data && pairCache.key.text === text && pairCache.key.src === src) return pairCache.value;
-  const r = assembleFile(src);
+  if (pairCache.key && pairCache.key.exe === exe && pairCache.key.data === data && pairCache.key.text === text && pairCache.key.src === src
+    && pairCache.key.files.every(([file, was]) => project.read(file) === was)) return pairCache.value;
+  const files = [];
+  const r = assembleFile(src, files);
   let state = 'errors';
   const diffs = [];
   if (r.ok) {
@@ -3148,7 +3152,7 @@ function pairCheck(exe) {
     state = diffs.length ? 'differs' : 'match';
   }
   const value = { exe, src, state, r, diffs, isExe, org, data };
-  pairCache.key = { exe, data, text, src }; pairCache.value = value;
+  pairCache.key = { exe, data, text, src, files }; pairCache.value = value;
   return value;
 }
 let pairShowDiffs = false, pairConfirm = null, pairExe = null; // the list of differences is open; 'replace' asks before replacing the source
@@ -3224,6 +3228,21 @@ function newSourceName(exe) {
   const base = baseOf(exe), stem = base.replace(/\.[^.]*$/, ''), upper = /\.[A-Z]+$/.test(base);
   const ext = project.syntaxOf('', syntax) === 'fasm' ? 'nasm' : 'asm';
   return stem + '.' + (upper ? ext.toUpperCase() : ext);
+}
+/**
+ * Where the data behind an .EXE's program goes (DEMO.EXE -> DEMO.DAT, next to the source): a name that is free, or that
+ * has just this data already.
+ */
+function dataFileName(exe, src, data) {
+  const base = baseOf(exe), stem = base.replace(/\.[^.]*$/, '').slice(0, 8), upper = /\.[A-Z]+$/.test(base);
+  const behind = data.subarray(data.length - dataBehind(data));
+  for (let i = 0; ; i++) {
+    const ext = i ? `d${String(i).padStart(2, '0')}` : 'dat';
+    const path = joinPath(parentOf(src), `${stem}.${upper ? ext.toUpperCase() : ext}`), old = project.findPath(path);
+    if (!old) return path;
+    const b = project.read(old);
+    if (b && b.length === behind.length && b.every((x, k) => x === behind[k])) return old;
+  }
 }
 /** disassembleToSource() in a worker of its own (js/disasm-worker.js), so the page stays usable meanwhile. */
 function disassemble(bytes, options) {
@@ -3362,15 +3381,17 @@ async function writeDisassembly(exe, path) {
   status(`Disassembling ${baseOf(exe)}…`);
   renderPairBar();
   let out;
-  try { out = await disassemble(c.data, { org: c.org, name: baseOf(exe) }); } catch (e) { out = { ok: false, error: e.message }; }
+  const dataFile = dataFileName(exe, path, c.data);
+  try { out = await disassemble(c.data, { org: c.org, name: baseOf(exe), dataFile: baseOf(dataFile) }); } catch (e) { out = { ok: false, error: e.message }; }
   disassembling = null;
   if (project !== p) return; // another project is open now
   renderPairBar();
   if (!out.ok) { status(`Couldn’t disassemble ${baseOf(exe)} into source that builds the same bytes${out.error ? `: ${out.error}` : ''}`, 'err'); return; }
   if (textNow() !== before) { status(`${baseOf(path)} changed while ${baseOf(exe)} was disassembled: kept as it is`, 'err'); return; }
+  if (out.dataBytes) p.write(dataFile, out.dataBytes, 'ui');
   p.write(path, out.text, 'ui');
   // (the disassembler has compared it: no need to assemble a big source again just to say that it matches)
-  pairCache.key = { exe, data: c.data, text: out.text, src: path };
+  pairCache.key = { exe, data: c.data, text: out.text, src: path, files: out.dataBytes ? [[dataFile, p.read(dataFile)]] : [] };
   pairCache.value = { exe, src: path, state: 'match', r: null, diffs: [], isExe: c.isExe, org: c.org, data: c.data };
   if (path === activePath) { editor.value = out.text; editor.setErrors([]); doAssemble(false); } // open already: show the new text
   explorer.render();

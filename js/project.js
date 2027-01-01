@@ -666,15 +666,23 @@ export class Project {
     return e && typeof e === 'object' && String(e.format).toLowerCase() === 'mz' ? 'mz' : null;
   }
 
-  /** Resolves an include file name for the assembler: relative to the including file, then to the project root. */
-  resolveInclude(name, fromFile, mainPath) {
+  /** The file of an include, incbin or file line: relative to the including file, then to the project root. Or null. */
+  findIncluded(name, fromFile, mainPath) {
     const rel = name.replace(/\\/g, '/').replace(/^\.\//, '');
     const base = parentOf(fromFile ?? mainPath ?? '');
     for (const cand of [joinPath(base, rel), rel]) {
       const p = this.findPath(normalize(cand));
-      if (p && this.files.has(p)) return { file: p, text: this.readText(p) };
+      if (p && this.files.has(p)) return p;
     }
     return null;
+  }
+  resolveInclude(name, fromFile, mainPath) {
+    const file = this.findIncluded(name, fromFile, mainPath);
+    return file && { file, text: this.readText(file) };
+  }
+  resolveBinary(name, fromFile, mainPath) {
+    const file = this.findIncluded(name, fromFile, mainPath);
+    return file && this.read(file);
   }
 
   /* -------------------------------------------------------------- the DOS view */
