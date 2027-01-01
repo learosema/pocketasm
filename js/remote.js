@@ -204,15 +204,19 @@ export class RemoteMachine {
 
   /**
    * Starts the audio output (PC speaker). Browsers allow this only after a user gesture, so the UI calls it when the
-   * user runs or steps a program. Safe to call repeatedly.
+   * user runs or steps a program: right in the click, before anything is awaited, or Safari keeps it silent (#245).
+   * Safe to call repeatedly.
    */
   async enableAudio() {
-    if (this.audioCtx) { if (!this._muted && this.audioCtx.state === 'suspended') await this.audioCtx.resume().catch(() => {}); return; }
+    if (this.audioCtx) { await this.wakeAudio(); return; }
     const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Ctx || this._audioFailed) return;
     try {
+      // (iPhone and iPad: without this, web audio is silent in silent mode)
+      if (navigator.audioSession) navigator.audioSession.type = 'playback';
       const ctx = new Ctx();
       this.audioCtx = ctx;
+      if (!this._muted) ctx.resume().catch(() => {});
       await ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
       const node = new AudioWorkletNode(ctx, 'pc-speaker', { numberOfInputs: 0, outputChannelCount: [1] });
       node.connect(ctx.destination);
@@ -225,6 +229,12 @@ export class RemoteMachine {
       this._audioFailed = true;
       console.warn('No sound:', e.message);
     }
+  }
+
+  /** Resumes the audio output if the browser has stopped it (iOS does when the app is left). Call from a user gesture. */
+  async wakeAudio() {
+    const ctx = this.audioCtx;
+    if (ctx && !this._muted && ctx.state !== 'running') await ctx.resume().catch(() => {}); // ('suspended', Safari: also 'interrupted')
   }
 
   /** Playback statistics from the audio worklet: { underruns, queued } (for tests and diagnostics). */

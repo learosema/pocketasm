@@ -299,6 +299,18 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.ok(!(await app(page, (p) => p.machine.muted)));
       });
 
+      it('starts the audio output in the click on Run itself, as Safari wants it (#245)', async () => {
+        const fresh = await openApp(browser, server.url, { init: () => {
+          window.AudioContext = class extends AudioContext { constructor(...a) { super(...a); window.__audioMadeIn = window.event?.type ?? 'later'; } };
+        } });
+        await setSource(fresh, 'org 100h\n  ret\n');
+        await fresh.waitForFunction(() => window.__pocketasm.result?.ok);
+        await fresh.click('#btn-pause');
+        assert.equal(await fresh.evaluate(() => window.__audioMadeIn), 'click');
+        assert.deepEqual(fresh.errors, []);
+        await fresh.context().close();
+      });
+
       it('sends the PC speaker samples to the audio worklet while the melody plays', async () => {
         await setSource(page, EXAMPLES.find((e) => e.id === 'music').code);
         await run(page);
