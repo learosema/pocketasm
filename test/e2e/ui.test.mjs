@@ -482,6 +482,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.click('#about-copy');
       await page.waitForFunction(() => document.querySelector('#about-copied').textContent === 'Copied');
       assert.match(await page.evaluate(() => window.copied), /^PocketASM \(local copy\)\nMozilla/);
+      // (the tests block service workers, so there's nothing to look with)
+      await page.click('#about-update');
+      await page.waitForFunction(() => /Reloading the page|Couldn't check/.test(document.querySelector('#about-updated').textContent));
       await page.keyboard.press('Escape');
       assert.ok(await page.locator('#about').isHidden());
       await page.click('#btn-settings');

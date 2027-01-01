@@ -622,6 +622,7 @@ dialog#toobig { height: fit-content; max-height: 90vh; width: min(560px, calc(10
 dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100vw - 16px)); }
 .about-body { overflow: auto; padding: 14px 18px 18px; }
 .about-body h3 { margin: 0; font-size: 20px; }
+.about-update { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }
 .about-body dl { margin: 16px 0 0; display: grid; gap: 6px; }
 .about-body dl > div { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .about-body dl > div[hidden] { display: none; }
