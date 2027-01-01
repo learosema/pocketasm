@@ -135,9 +135,14 @@ code { font-family: var(--mono); }
 #screen.smooth { image-rendering: auto; }
 #screen:not(.fallback2d) { image-rendering: auto; }
 #pad { display: none; flex: none; gap: 4px; flex-wrap: wrap; justify-content: center; } /* (never lower than its keys: what is below would cover them) */
-#pad button { min-width: 44px; min-height: 40px; touch-action: none; user-select: none; }
+/* (a long press on a key doesn't select text; Safari knows the property with its prefix only) */
+#pad, #pad button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#pad button { min-width: 44px; min-height: 40px; touch-action: none; }
 @media (pointer: coarse) { #pad { display: flex; } }
-#pad .p2, #pad.fkeys .p1 { display: none; }
+#pad .p2, #pad.fkeys .p1, #pad .type { display: none; }
+/* the desktop layout on a tablet: a key for the device's keyboard (phones have the button above the picture) */
+@media (min-width: 900px) and (pointer: coarse) { .screenpane #pad .type { display: inline-flex; align-items: center; justify-content: center; } }
+body.typing .screenpane :is(#pad, #console) { display: none; }
 #pad.fkeys { grid-template-columns: repeat(6, minmax(44px, 62px)); align-content: start; }
 #pad.fkeys .p2 { display: block; padding-inline: 2px; }
 @media (pointer: coarse) { #pad.fkeys { display: grid; } }
