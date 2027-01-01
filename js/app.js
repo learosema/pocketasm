@@ -33,7 +33,7 @@ import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
 import { makeZip, readZip, projectEntries } from './zip.js';
 import { BLOCKED_ZIP } from './core/blocked.js';
-import { takeWaitingUpdate } from './sw-update.js';
+import { checkForUpdate, takeWaitingUpdate } from './sw-update.js';
 import { VERSION } from './version.js';
 import { aboutVersion, REPO } from './about.js';
 
@@ -4000,7 +4000,30 @@ $('about-name').textContent = about.name;
 $('about-date-row').hidden = !about.date;
 $('about-date-label').textContent = about.dateLabel; $('about-date').textContent = about.date;
 $('about-news').href = REPO + '/releases'; $('about-source').href = REPO; $('about-bug').href = REPO + '/issues/new';
-function openAbout() { $('about-copied').textContent = ''; $('about').showModal(); }
+function openAbout() { $('about-copied').textContent = ''; showUpdate(updateReady ? 'ready' : ''); $('about').showModal(); }
+
+// Check for updates: only when asked, never by itself (#193)
+let updateReady = false, staleApp = false;
+if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { staleApp = true; });
+function showUpdate(state, text = '') {
+  updateReady = state === 'ready';
+  $('about-update').textContent = updateReady ? 'Reload to update' : 'Check for updates';
+  $('about-updated').textContent = text || { current: 'You have the latest version', ready: 'A new version is ready', unavailable: 'Reloading the page brings the latest version' }[state] || '';
+}
+$('about-update').addEventListener('click', async () => {
+  if (updateReady) {
+    commitEditor(); saveSession();
+    await project?.flush();
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!takeWaitingUpdate(reg, navigator.serviceWorker, () => location.reload())) location.reload();
+    return;
+  }
+  showUpdate('', 'Looking…');
+  $('about-update').disabled = true;
+  try { showUpdate(await checkForUpdate(navigator.serviceWorker, { stale: staleApp })); }
+  catch (e) { showUpdate('', `Couldn't check${navigator.onLine === false ? ': you’re offline' : `: ${e.message}`}`); }
+  finally { $('about-update').disabled = false; }
+});
 $('set-about').addEventListener('click', openAbout);
 $('about-close').addEventListener('click', () => $('about').close());
 $('about').addEventListener('click', (e) => { if (e.target === $('about')) $('about').close(); });

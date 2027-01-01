@@ -186,4 +186,6 @@ setting of your device, or pick **Dark**, **Light** or **Blue** (in the style of
 stays black in every theme, like a monitor. The choice is kept in this browser.
 
 **Help → About PocketASM** (also the last line of the settings) shows the version. **Copy** puts it on the clipboard
-together with the browser's name and version, for a bug report.
+together with the browser's name and version, for a bug report. **Check for updates** there looks for a new version; if
+there is one, **Reload to update** switches to it. (A new version is also taken when the app starts, but an app that is
+only woken, for example from an iPad's Home Screen, doesn't start anew.)
