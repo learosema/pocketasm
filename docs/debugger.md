@@ -99,6 +99,10 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   places call it (calls through pointers aren't counted).
   A few patterns are guessed, and marked **probably**: waiting for the vertical retrace, setting the palette, copying a
   block to the screen, clearing or filling screen memory, and changing how often the timer ticks.
+- **Library routines** in an `.EXE` are recognised by their bytes and get their names (`memcpy_2999_0189`), with a
+  comment above them: those of the runtime libraries of Borland C++ 3, Microsoft QuickBASIC 4.5 and Open Watcom
+  (16-bit), as far as they are the same byte for byte
+  (apart from the addresses the linker fills in). Short routines, and ones that look alike, keep `loc_…`.
 - **Code nothing visible leads to** (called through pointers or tables in the data) is found in an .EXE by how it looks:
   routines that start with `push bp` / `mov bp, sp`, what follows known code, far pointers the loader fixes up. It's
   taken only if it decodes to sensible instructions up to a `ret` or `jmp`, and its label has a comment that says so.

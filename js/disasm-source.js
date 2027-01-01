@@ -13,6 +13,8 @@
 //    unless the assembler fails).
 // 5. Comments: what interrupts, ports and routines do (describe.js).
 
+import { matcher } from './fingerprints.js';
+import { FINGERPRINTS } from './fingerprints-data.js';
 import { disasm } from './disasm.js';
 import { assemble } from './asm.js';
 import { segmentsAt } from './exe-segments.js';
@@ -31,12 +33,14 @@ const hx = (v) => '0x' + v.toString(16);
  * Returns { text, ok (assembles back to `bytes`), code (bytes decoded as instructions), data (bytes as db), asDb (instructions
  * written as db) }.
  */
+let builtIn = null; // the matcher of fingerprints-data.js, made when first needed
+
 /** An .EXE with this much behind its program can get that data as a file of its own (dataFile). */
 export const DATA_APART = 64 * 1024;
 
-export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org, dataFile = null } = {}) {
+export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org, dataFile = null, library = null } = {}) {
   if (org === 0 && bytes.length >= 0x1c && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d))) {
-    const exe = disassembleExe(bytes, name, dataFile);
+    const exe = disassembleExe(bytes, name, dataFile, library ?? (builtIn ??= matcher(FINGERPRINTS)));
     if (exe) return exe;
   }
   const end = org + bytes.length;
@@ -327,7 +331,7 @@ function dbList(b) {
  * and far jumps and calls, jump tables); everything else is data. Where DS (ES, CS) is known (exe-segments.js), the data
  * the code uses gets labels: `mov dx, dat_0012_0034 - s_0012`. null if the header doesn't describe the file.
  */
-function disassembleExe(bytes, name, dataFile) {
+function disassembleExe(bytes, name, dataFile, library) {
   const w = (o) => (bytes[o] ?? 0) | ((bytes[o + 1] ?? 0) << 8);
   const cblp = w(2), cp = w(4), nrel = w(6), hp = w(8), ss = w(0x0e), ip0 = w(0x14), cs0 = w(0x16), relOff = w(0x18);
   const H = hp * 16;
@@ -481,6 +485,12 @@ function disassembleExe(bytes, name, dataFile) {
   const labelOf = new Map(); // position -> name
   const nameAt = (p) => { const S = segOf(p); return `loc_${h4(S)}_${h4(p - S * 16)}`; };
   for (const p of targets) if (insns.has(p)) labelOf.set(p, nameAt(p));
+  // routines of a compiler's library, known by their bytes (fingerprints.js), get its name: memcpy_2999_0189
+  const libraryNames = new Map(); // position -> name
+  for (const p of targets) {
+    const found = insns.has(p) && library.match(img, p);
+    if (found) { libraryNames.set(p, found); labelOf.set(p, found + nameAt(p).slice(3)); }
+  }
   for (const tp of tables.keys()) { const S = segOf(tp); labelOf.set(tp, `tab_${h4(S)}_${h4(tp - S * 16)}`); }
   // data the code points at, where the segment is known: position of the instruction -> { lit, S, to }
   const tableAt = ({ d, sg }) => {
@@ -552,7 +562,7 @@ function disassembleExe(bytes, name, dataFile) {
     let mm;
     if ((mm = /^seg_([0-9a-f]{4})$/.exec(n))) return parseInt(mm[1], 16);
     if ((mm = /^s_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16;
-    if ((mm = /^(?:loc|tab|dat)_([0-9a-f]{4})_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16 + parseInt(mm[2], 16);
+    if ((mm = /^\w+_([0-9a-f]{4})_([0-9a-f]{4})$/.exec(n))) return H + parseInt(mm[1], 16) * 16 + parseInt(mm[2], 16); // (loc_, dat_, a library routine's name)
     return 0;
   };
   const cache = new Map();
@@ -562,7 +572,7 @@ function disassembleExe(bytes, name, dataFile) {
     const key = ins.d.target !== undefined || ins.d.far ? null : regs.forms.get(p) + line + '|' + Array.from({ length: ins.d.len }, (_, k) => at(p + k)).join(',');
     let good = key !== null ? cache.get(key) : undefined;
     if (good === undefined) {
-      const used = [...new Set(line.match(/\b(?:seg|s|loc|tab|dat)_[0-9a-f]{4}(?:_[0-9a-f]{4})?\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
+      const used = [...new Set(line.match(/\b(?:(?:seg|s)_[0-9a-f]{4}|\w+_[0-9a-f]{4}_[0-9a-f]{4})\b/g) || [])].map((n) => `${n} equ ${hx(nameValue(n))}`).join('\n');
       const r = assemble(`${REGS[regs.forms.get(p)]}\n${used}\norg ${hx(H + p)}\n${line}\n`, { syntax: 'nasm' });
       good = r.ok && r.bytes.length === ins.d.len && r.bytes.every((x, k) => x === at(p + k));
       if (key !== null) cache.set(key, good);
@@ -636,7 +646,7 @@ function disassembleExe(bytes, name, dataFile) {
     while (p < N) {
       if (regs.lines.has(p)) { if (lines[lines.length - 1] !== '') push(''); push(regs.lines.get(p)); }
       if (segs.has(p / 16) && p % 16 === 0) { push(''); push(`${segLabel(p / 16)}:`); placed.add(p / 16); }
-      if (labelOf.has(p)) { if (lines[lines.length - 1] !== '' && !/^s_/.test(lines[lines.length - 1])) push(''); for (const l of above(does.routines.get(p))) push(l); push(`${labelOf.get(p)}:${guessed.has(p) ? '  ; (nothing visible leads here: found by how it looks)' : ''}`); }
+      if (labelOf.has(p)) { if (lines[lines.length - 1] !== '' && !/^s_/.test(lines[lines.length - 1])) push(''); if (libraryNames.has(p)) push(`; ${libraryNames.get(p)}: a routine of a compiler's library, recognised by its bytes`); for (const l of above(does.routines.get(p))) push(l); push(`${labelOf.get(p)}:${guessed.has(p) ? '  ; (nothing visible leads here: found by how it looks)' : ''}`); }
       const ins = insns.get(p);
       if (ins && !asDb.has(p)) { push(described(lineOf(p, ins), does.lines.get(p)), H + p); p += ins.d.len; continue; }
       if (ins) {
