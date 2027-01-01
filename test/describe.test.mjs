@@ -91,7 +91,7 @@ same: int 21h
  int 21h
  ret
 sub1: ret`);
-    assert.deepEqual(comments(text, /^ +in /), ['VGA: status (retrace)']);
+    assert.deepEqual(comments(text, /^ +in /), ['VGA: status (retrace); probably waits for the vertical retrace']);
     assert.deepEqual(comments(text, /^ +int /), [null, null, null]);
   });
 
@@ -206,4 +206,52 @@ it('the text at an address: up to its end or the end of the line, 40 characters 
   assert.equal(from('\r\nOne\r\nTwo$', 0x24), 'One...');
   assert.equal(from('x'.repeat(60) + '$', 0x24), 'x'.repeat(40) + '...');
   for (const s of ['\0', '\x01ab\0', 'no end']) assert.equal(from(s, 0), null);
+});
+
+describe('describing code: patterns, marked as guesses', () => {
+  const guesses = (src) => comments(made(src).text, /probably|Probably/);
+  it('waiting for the retrace, setting the palette, copying and clearing the screen, the timer', () => {
+    const found = guesses(`call show
+ mov al, 36h
+ out 43h, al
+ mov al, 0
+ out 40h, al
+ out 40h, al
+ ret
+show:
+ mov ax, 0A000h
+ mov es, ax
+ mov dx, 3DAh
+wait1:
+ in al, dx
+ test al, 8
+ jz wait1
+ xor ax, ax
+ mov cx, 32000
+ rep stosw
+ mov si, 200h
+ mov cx, 32000
+ rep movsw
+ mov dx, 3C9h
+ mov cx, 768
+pal:
+ lodsb
+ out dx, al
+ loop pal
+ ret`).join('\n');
+    for (const what of ['waits for the vertical retrace', 'clears the screen', 'copies a block to the screen', 'sets the palette', 'changes how often the timer ticks']) assert.match(found, new RegExp(`probably ${what}`));
+    assert.match(found, /Probably: waits for the vertical retrace, clears the screen, copies a block to the screen, \.\.\./);
+    assert.equal(found.match(/probably changes how often/g).length, 1);
+  });
+  it('none where the pattern is not complete', () => {
+    assert.deepEqual(guesses(`mov dx, 3DAh
+ in al, dx
+ test al, 8
+ mov dx, 3C9h
+ out dx, al
+ mov cx, 10
+ rep movsw
+ rep stosb
+ ret`), []);
+  });
 });

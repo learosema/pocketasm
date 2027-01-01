@@ -95,6 +95,8 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   no comment. "Usually" marks what compilers use an interrupt for by convention (the overlay manager, the floating-point
   emulator). Above a routine: what it does itself, what the routines it calls do (up to three calls deep), and how many
   places call it (calls through pointers aren't counted).
+  A few patterns are guessed, and marked **probably**: waiting for the vertical retrace, setting the palette, copying a
+  block to the screen, clearing or filling screen memory, and changing how often the timer ticks.
 - **Code nothing visible leads to** (called through pointers or tables in the data) is found in an .EXE by how it looks:
   routines that start with `push bp` / `mov bp, sp`, what follows known code, far pointers the loader fixes up. It's
   taken only if it decodes to sensible instructions up to a `ret` or `jmp`, and its label has a comment that says so.
