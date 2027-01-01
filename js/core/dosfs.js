@@ -119,9 +119,18 @@ export class DosFs {
     this.searches = new Map();
     this.searchId = 0;
     this.waiting = null;
+    /** The last file the program looked for and didn't find: { path: 'C:\\DIR\\NAME', cwd: 'C:\\DIR', at: BIOS ticks }, or null. */
+    this.missing = null;
     this.drive = 'C';
     for (const k of Object.keys(this.cwd)) this.cwd[k] = '';
   }
+
+  /** A program asked for the file `p` (of resolve()), which isn't there. */
+  notFound(p) {
+    if (p.letter) this.missing = { path: `${p.letter}:\\${p.path}`, cwd: `${this.drive}:\\${this.cwd[this.drive]}`, at: this.machine?.ticks ?? 0 };
+  }
+  /** It's there after all (or now). */
+  found(letter, path) { if (this.missing?.path === `${letter}:\\${path}`) this.missing = null; }
 
   /** The next program of a batch file starts: its own handles and DTA; the current directories stay. */
   nextProgram(pspSeg) {
@@ -250,6 +259,7 @@ export class DosFs {
     // (the core asks again thousands of times a second: as long as the disk is being read, the answer is the same)
     if (this.waiting?.drive.jobs.size && ah < CHILD_END) return WAIT;
     try {
+      this.machine = m;
       const r = this.call(ah, m);
       this.waiting = null;
       return r;
@@ -325,7 +335,7 @@ export class DosFs {
           if ((action & 0x0f) === 2 && !p.device) { const res = this.create(name, cx, false, ok, fail); set16(1, 3); return res; }
           const res = this.open(name, bx & 7, ok, fail, !!(bx & 0x80)); set16(1, 1); return res;
         }
-        if ((action & 0xf0) === 0) return fail(ERR.NOT_FOUND);
+        if ((action & 0xf0) === 0) { this.notFound(p); return fail(ERR.NOT_FOUND); }
         const res = this.create(name, cx, false, ok, fail); set16(1, 2); return res;
       }
       case 0x3e: { // close
@@ -476,6 +486,7 @@ export class DosFs {
         const p = this.resolve(str(DS, dx));
         if (p.error) return fail(p.error);
         const f = !p.device && p.drive.get(p.path);
+        if (!f && !p.device) this.notFound(p);
         if (!f) return fail(p.device ? ERR.NOT_FOUND : p.drive.dirs.has(p.drive.parent(p.path)) ? ERR.NOT_FOUND : ERR.PATH);
         const word = (seg, off) => rd(seg, off) | (rd(seg, off + 1) << 8);
         const data = p.drive.read(f, 0, MAX_PROGRAM), exe = isExe(data), len = m.toLoadBuf(data);
@@ -529,6 +540,7 @@ export class DosFs {
     const h = this.allocHandle(this.openFile(letter, drive, path, 2));
     if (h < 0) return fail(ERR.TOO_MANY);
     drive.put(path, new Uint8Array(0), (attr & 0x27) | ATTR.ARCHIVE);
+    this.found(letter, path);
     this.changed(letter, path);
     return ok(h);
   }
@@ -542,7 +554,8 @@ export class DosFs {
     const { drive, path, letter } = p;
     if (drive.dirs.has(path)) return fail(ERR.DENIED);
     const f = drive.get(path);
-    if (!f) return fail(drive.dirs.has(drive.parent(path)) ? ERR.NOT_FOUND : ERR.PATH);
+    if (!f) { this.notFound(p); return fail(drive.dirs.has(drive.parent(path)) ? ERR.NOT_FOUND : ERR.PATH); }
+    this.found(letter, path);
     if (mode !== 0 && (f.attr & ATTR.READONLY)) return fail(ERR.DENIED);
     const e = this.openFile(letter, drive, path, mode);
     if (priv) e.priv = true;

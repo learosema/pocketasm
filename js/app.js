@@ -2001,6 +2001,22 @@ function renderLoop() {
 function startRenderLoop() { cancelRaf(); waitShown = false; progressShown = ''; rafId = raf(renderLoop); }
 machine.onStop = (res) => { if (running) handleStop(res); };
 
+/**
+ * For a program that ended: the file it looked for and didn't find, if it ended with an error code (#186). A .cfg file
+ * that is in a folder of the device can't be found, because the browser doesn't even list it (#242): when a program ends
+ * soon after it missed one there, say so, whatever its exit code (some only print "run setup first").
+ */
+const SOON = 5 * 18.2; // BIOS ticks
+function missingHint() {
+  const { missing, exitCode, ticks } = machine;
+  if (!missing) return '';
+  const { path, cwd, at } = missing;
+  const real = [...diskLetters.values()].includes(path[0]) || (project?.kind === 'folder' && driveRoots[path[0]] !== undefined);
+  const hidden = real && path.endsWith('.CFG') && ticks - at < SOON;
+  if (!exitCode && !hidden) return '';
+  return ` · it looked for ${path}, which isn't there (it ran in ${cwd}).${hidden ? ' If it is in the folder: the browser hides .cfg files from web pages. Add it in the explorer (upload it), then programs see it.' : ''}`;
+}
+
 function handleStop(res) {
   setRunning(false);
   midi.panic();
@@ -2009,7 +2025,7 @@ function handleStop(res) {
   switch (res) {
     case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}${batchLine()}`); break;
     case 'until': status('Stepped over'); break;
-    case 'exit': status(withHint(machine.stopReason || 'Program ended'), 'ok'); break;
+    case 'exit': status(withHint((machine.stopReason || 'Program ended') + missingHint()), 'ok'); break;
     case 'halt': status(withHint('CPU halted (HLT)'), 'ok'); break;
     case 'error': status(withHint(cpu.error || 'CPU error'), 'err'); break;
     default: status(res);

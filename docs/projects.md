@@ -155,6 +155,9 @@ when you edit it.
 with its command line; `mouse` as *Mouse driver*; `run.cwd` as *Start folder*; `run.segment` as *Load segment*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
 devices, speed) are not part of a project.
 
+When a program ends with an error code and it looked for a file that isn't there, the status line names the file and the
+folder the program ran in. A wrong *Start folder* is a common reason.
+
 ## Disks
 
 A big folder of your device, such as `C:\dos` with your games and compilers, doesn't have to be a project. Your project can
@@ -202,6 +205,8 @@ PocketASM puts it into `pocketasm-blocked.zip` in the top folder, under its path
 see it in its folder as any other file, also the next time.
 
 - DOS programs outside PocketASM don't see these files until you unpack the .zip over the folder.
+- When a program ends soon after it didn't find a `.cfg` file (games often print "run setup first"), the status line
+  says that the browser may hide it.
 - A file of such a type that's already in the folder stays invisible to PocketASM: the browser doesn't even list it. To
   use it, add it in the explorer (upload it into its folder): it goes into the .zip. The one in the .zip is the one
   programs see, also if you change the other one later.
