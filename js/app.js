@@ -2683,9 +2683,10 @@ for (const [page, keys] of [['p1', PAD], ['p2', PAD_F]]) {
 }
 
 /*
- * Phones: the device's keyboard (#162). It opens for a text field only, so the button focuses a hidden one, and what is typed
- * there goes to the program. While it's open, the run screen takes the height that it leaves (visualViewport), and the
- * on-screen keys hide.
+ * Phones and tablets: the device's keyboard (#162). It opens for a text field only, so the button focuses a hidden one, and what
+ * is typed there goes to the program. While it's open, the run screen takes the height that it leaves (visualViewport), and the
+ * on-screen keys hide. The phone layout has the button above the picture, the desktop layout (a tablet held sideways, #244)
+ * among the on-screen keys; there the whole page gets that height, as for the editor (placeEditing()).
  */
 const typingField = $('typing');
 const typist = new Typist({ send: (code, key, down) => machine.key(code, key, down), shiftHeld, onKey: releaseHeld });
@@ -2703,7 +2704,7 @@ const stopTyping = () => { typingField.blur(); setTyping(false); };
 /** Fits the run screen into the height above the keyboard: without the Step bar when it's low, without both bars sideways. */
 function placeTyping() {
   const vv = visualViewport, panel = $('panel-run'), cls = document.body.classList;
-  if (!typing()) { cls.remove('typing-low', 'typing-side'); for (const p of ['top', 'height']) panel.style.removeProperty(p); return; }
+  if (!typing() || wide()) { cls.remove('typing-low', 'typing-side'); for (const p of ['top', 'height']) panel.style.removeProperty(p); return; }
   // Android's back button closes the keyboard, but the field keeps the focus
   const w = vv.width * vv.scale, h = vv.height * vv.scale;
   if (tallest && placeTyping.width === w && placeTyping.low && h > tallest - 80) { stopTyping(); return; }
@@ -2718,11 +2719,20 @@ function placeTyping() {
 }
 visualViewport.addEventListener('resize', placeTyping);
 visualViewport.addEventListener('scroll', placeTyping);
-$('run-keys').addEventListener('click', () => { if (typing()) stopTyping(); else if (running) { placeTyping.width = 0; typingField.focus({ preventScroll: true }); } else status('Press Continue first, then type'); });
-typingField.addEventListener('focus', () => setTyping(true));
-typingField.addEventListener('blur', () => setTyping(false));
+function toggleTyping() {
+  if (typing()) stopTyping();
+  else if (running) { placeTyping.width = 0; typingField.focus({ preventScroll: true }); } else status('Press Continue first, then type');
+}
+$('run-keys').addEventListener('click', toggleTyping);
+{
+  const b = padButton('', 'type');
+  iconLabel(b, 'keyboard', 'Keyboard');
+  b.addEventListener('click', toggleTyping);
+}
+typingField.addEventListener('focus', () => { setTyping(true); placeEditing(); });
+typingField.addEventListener('blur', () => { setTyping(false); placeEditing(); });
 // (taps on the picture and the buttons keep the keyboard open)
-$('panel-run').addEventListener('mousedown', (e) => { if (typing() && !e.target.closest('select, #typing')) e.preventDefault(); });
+for (const id of ['panel-run', 'screenpane']) $(id).addEventListener('mousedown', (e) => { if (typing() && !e.target.closest('select, #typing')) e.preventDefault(); });
 typingField.addEventListener('input', (e) => {
   const now = typingField.value;
   typist.type(typedText(typed, now));
@@ -2744,12 +2754,12 @@ typingField.addEventListener('keydown', (e) => {
  */
 function placeEditing() {
   const vv = visualViewport, body = document.body, h = vv.height;
-  const on = document.activeElement === editor.ta && touchDevice() && document.documentElement.clientHeight - h * vv.scale > 120;
+  const on = (document.activeElement === editor.ta || (wide() && document.activeElement === typingField)) && touchDevice() && document.documentElement.clientHeight - h * vv.scale > 120;
   body.classList.toggle('editing', on);
   body.classList.toggle('editing-low', on && h < 300); // (a phone sideways)
   body.style.height = on ? h + 'px' : '';
   body.style.top = on ? vv.offsetTop + 'px' : '';
-  if (on && placeEditing.height !== h) editor.follow();
+  if (on && document.activeElement === editor.ta && placeEditing.height !== h) editor.follow();
   placeEditing.height = on ? h : 0;
 }
 visualViewport.addEventListener('resize', placeEditing);

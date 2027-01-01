@@ -753,6 +753,37 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.context().close();
   });
 
+  it('tablet held sideways: a key among the on-screen keys opens the device\'s keyboard, the screen stays above it (#244)', async () => {
+    const page = await openApp(browser, server.url, { width: 1180, height: 820, touch: true, init: () => {
+      let h = 0;
+      const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+      Object.defineProperty(visualViewport, 'height', { get() { return real.call(this) - h; } });
+      window.keyboardHeight = (n) => { h = n; visualViewport.dispatchEvent(new Event('resize')); };
+    } });
+    await setSource(page, 'org 100h\n  mov ah, 0\n  int 16h\n  mov [0FFEh], ax\n  jmp $\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    const key = page.locator('#pad .type');
+    assert.ok(await page.locator('#run-keys').isHidden() && await key.isVisible());
+    assert.equal(await page.locator('#pad [data-code=ArrowUp]').first().evaluate((b) => getComputedStyle(b).userSelect), 'none');
+    await key.tap();
+    await page.evaluate(() => window.keyboardHeight(400));
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'typing');
+    const s = await page.locator('#screen').boundingBox();
+    assert.ok(s.height > 150 && s.y + s.height <= 420, JSON.stringify(s));
+    assert.ok(await page.locator('#pad').isHidden());
+    await page.tap('#screen');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'typing', 'a tap on the picture keeps the keyboard open');
+    await page.keyboard.insertText('x');
+    await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = window.__pocketasm.machine.loadSeg << 4; return m[b + 0xffe] === 0x78; });
+    await page.evaluate(() => { document.activeElement.blur(); window.keyboardHeight(0); });
+    assert.ok(await page.locator('#pad').isVisible());
+    assert.equal(await page.evaluate(() => document.body.style.height), '', 'the page has its height back');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('phone: the device\'s keyboard types into the program; tapped Ctrl holds for one key; F1… has F-keys and Tab (#162)', async () => {
     // (headless Chromium has no on-screen keyboard: the test sets the height it would leave)
     const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true, init: () => {
