@@ -9,7 +9,9 @@ export class Dir {
   items = new Map();
   static clock = 1000;
   looks = 0; // how often its names were read
-  async* entries() { this.looks++; if (this.broken) fail('NotAllowedError'); yield* [...this.items]; }
+  static refused = null; // names the browser doesn't let a page use (a RegExp), as Chrome does with .cfg
+  check(name) { if (Dir.refused?.test(name)) throw new TypeError("Failed to execute on 'FileSystemDirectoryHandle': Name is not allowed."); }
+  async* entries() { this.looks++; if (this.broken) fail('NotAllowedError'); yield* [...this.items].filter(([name]) => !Dir.refused?.test(name)); }
   async getDirectoryHandle(name, { create = false } = {}) {
     const h = this.items.get(name);
     if (h && h.kind !== 'directory') fail('TypeMismatchError');
@@ -18,6 +20,7 @@ export class Dir {
     return this.items.get(name);
   }
   async getFileHandle(name, { create = false } = {}) {
+    this.check(name);
     const h = this.items.get(name);
     if (h && h.kind !== 'file') fail('TypeMismatchError');
     if (!h && !create) fail('NotFoundError');
@@ -25,6 +28,7 @@ export class Dir {
     return this.items.get(name);
   }
   async removeEntry(name, { recursive = false } = {}) {
+    this.check(name);
     const h = this.items.get(name);
     if (!h) fail('NotFoundError');
     if (h.kind === 'directory' && h.items.size && !recursive) fail('InvalidModificationError');
@@ -49,7 +53,7 @@ function fileHandle(data) {
       // now(): the bytes at once, as FileReaderSync reads them; not once the file has changed
       return { size: d.length, lastModified: time, arrayBuffer: async () => d.slice().buffer, now: (from, to) => (h.time === time ? d.slice(from, to) : fail('NotReadableError')) };
     },
-    async createWritable() { let d; return { write: async (x) => { d = x.now ? x.now(0, x.size) : x; }, close: async () => { h.data = d; h.time = ++Dir.clock; h.writes++; } }; },
+    async createWritable() { let d; return { write: async (x) => { d = x.now ? x.now(0, x.size) : x.slice(); }, close: async () => { h.data = d; h.time = ++Dir.clock; h.writes++; } }; },
   };
   return h;
 }

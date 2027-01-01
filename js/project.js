@@ -10,6 +10,7 @@
 // Paths here are the real names, components joined with '/', no leading '/'; '' is the root.
 
 import { isDosName } from './core/dosfs.js';
+import { BLOCKED_ZIP, fileHandle, removeEntry, zippedIn } from './core/blocked.js';
 
 export const CONFIG_FILE = 'pasm.json';
 const DB = 'pocketasm-projects';
@@ -171,7 +172,13 @@ export class FolderBackend {
     const over = () => limited && (count > MAX_FILES || bytes > MAX_BYTES);
     const walk = async (dir, path) => {
       const entries = [];
-      try { for await (const e of dir.entries()) { entries.push(e); if (isFile(...e)) count++; if (over()) return; } } catch (e) {
+      try {
+        for await (const e of dir.entries()) {
+          if (!path && e[0] === BLOCKED_ZIP) continue; // (its files are listed in their folders)
+          entries.push(e); if (isFile(...e)) count++; if (over()) return;
+        }
+        for (const e of await zippedIn(this.handle, path)) { entries.push(e); if (isFile(...e)) count++; }
+      } catch (e) {
         if (!path || !gone(e)) throw e; // (the project's folder itself is gone, or there's no access: that's no empty folder)
         dirs.delete(path); // deleted meanwhile
         return;
@@ -233,9 +240,14 @@ export class FolderBackend {
     for (const part of path ? path.split('/') : []) h = await h.getDirectoryHandle(part, { create });
     return h;
   }
+  /** The handle of a file, also of one the browser refuses (core/blocked.js). */
+  async fileHandle(path, create) {
+    return fileHandle(this.handle, await this.dirHandle(parentOf(path), create), path, baseOf(path), { create });
+  }
+  async removeFile(path) { await removeEntry(this.handle, await this.dirHandle(parentOf(path), false), path, baseOf(path)); }
   /** The file as it is in the folder now (a File), or null. */
   async current(path) {
-    try { return await (await (await this.dirHandle(parentOf(path), false)).getFileHandle(baseOf(path))).getFile(); } catch (e) {
+    try { return await (await this.fileHandle(path, false)).getFile(); } catch (e) {
       if (gone(e)) return null;
       throw e;
     }
@@ -260,7 +272,7 @@ export class FolderBackend {
       try {
         if (p.diskDirs.has(path)) { await this.removeDir(p, path); continue; }
         if (p.conflicts.has(path) || !(await this.unchanged(p, path, undefined)) || !p.disk.has(path)) continue;
-        await (await this.dirHandle(parentOf(path), false)).removeEntry(baseOf(path));
+        await this.removeFile(path);
         p.sawOnDisk(path, null);
       } catch (e) { if (gone(e)) p.sawOnDisk(path, null); else failed(path, e); }
     }
@@ -271,7 +283,7 @@ export class FolderBackend {
         if (p.conflicts.has(path)) { if (sameData(p.disk.get(path)?.data, data)) p.settled(path); continue; }
         if (!(await this.unchanged(p, path, data))) continue;
         if (p.disk.has(path) && sameData(p.disk.get(path).data, data)) continue; // it's there already
-        const fh = await (await this.dirHandle(parentOf(path), true)).getFileHandle(baseOf(path), { create: true });
+        const fh = await this.fileHandle(path, true);
         const w = await fh.createWritable();
         await w.write(data);
         await w.close();
@@ -279,6 +291,7 @@ export class FolderBackend {
         // (another size: somebody wrote after us; the next look reads it)
         p.sawOnDisk(path, { data, mtime: file.size === data.length ? file.lastModified : -1, size: data.length });
         p.sawDir(parentOf(path));
+        if (fh.zipped) p.onZipped?.(path);
       } catch (e) { failed(path, e); }
     }
   }
@@ -338,6 +351,7 @@ export class Project {
     /** Called with (path, source) after a change; source: 'ui' | 'editor' | 'program' | 'disk' (changed in the folder). */
     this.onChange = null;
     this.onError = null;
+    this.onZipped = null; // (path): written into the .zip for names the browser refuses
     // An untrusted folder: what programs change stays in memory (the overlay) until it's applied or discarded.
     this.untrusted = meta.kind === 'folder' && !meta.trusted;
     this.overlay = new Map(); // path -> what was there before: { file } | { dir: true } | null (nothing)

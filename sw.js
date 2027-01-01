@@ -1,7 +1,7 @@
 // Cache-first app shell. Bump VERSION when files change so that clients pick up the update.
-const VERSION = 'pocketasm-v72';
+const VERSION = 'pocketasm-v73';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
-  'js/app.js', 'js/asm.js', 'js/nasm.js', 'js/macros.js', 'js/x86.js', 'js/remote.js', 'js/core/machine.js', 'js/core/worker.js', 'js/core/pace.js', 'js/disks.js', 'js/core/dosfs.js', 'js/core/diskdrive.js', 'js/core/batch.js',
+  'js/app.js', 'js/asm.js', 'js/nasm.js', 'js/macros.js', 'js/x86.js', 'js/remote.js', 'js/core/machine.js', 'js/core/worker.js', 'js/core/pace.js', 'js/disks.js', 'js/core/dosfs.js', 'js/core/diskdrive.js', 'js/core/blocked.js', 'js/core/batch.js',
   'js/core/jit/jit.js', 'js/core/jit/x86.js', 'js/core/jit/codegen.js', 'js/core/jit/wasm.js',
   'js/core/loops/app.js', 'js/core/loops/pool.js', 'js/core/loops/runner.js', 'js/core/loops/helper.js', 'js/core/loops/web-helper.js', 'js/core/loops/state.js', 'js/core/loops/liveness.js',
   'js/core/pocketasm-core.wasm', 'js/audio-worklet.js', 'js/midi.js', 'js/cp437.js', 'js/editor.js', 'js/export.js',
