@@ -334,12 +334,12 @@ function diskById(id) {
   return d;
 }
 const COMMANDS = {
-  async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, collect = false }) {
+  async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, mouse = true, collect = false }) {
     running = false;
     COMMANDS.collectStop();
     loops?.runner.reset();
     debt = 0;
-    await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch, segment });
+    await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch, segment, mouse });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;

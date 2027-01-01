@@ -285,6 +285,11 @@
         </select></div>
         <label for="set-args">Command line</label>
         <input id="set-args" name="set-args" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Arguments for the program (in the PSP at 80h)">
+        <label for="set-mouse">Mouse driver</label>
+        <select id="set-mouse" title="Off: as on a PC without a mouse. Some games ignore the cursor keys while there is one. From the next start of the program.">
+          <option value="">On</option>
+          <option value="off">Off</option>
+        </select>
         <label for="set-stdin">Standard input</label>
         <select id="set-stdin" title="A file the program reads as standard input, like prog &lt; file.txt"></select>
         <label for="set-output">Output file</label>

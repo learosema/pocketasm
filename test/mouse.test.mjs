@@ -21,6 +21,19 @@ describe('INT 33h mouse driver', () => {
     for (const ax of [2, 0x15, 0x24]) assert.equal(used(ax), false, `AX = ${ax}`);
   });
 
+  it('can be left out: the vector is a plain IRET and a reset finds nothing, also after autoexec programs', () => {
+    const r = ok('org 100h\n  mov ax, 3533h\n  int 21h\n  mov al, [es:bx]\n  xor cx, cx\n  mov ds, cx\n  mov [4F0h], al\n  xor ax, ax\n  int 33h\n  mov [4F1h], ax\n  ret');
+    const other = ok('org 100h\n  ret').bytes;
+    for (const autoexec of [[], [{ bytes: other, path: 'C:\\A.COM' }]]) {
+      const m = new Machine();
+      m.load(r.bytes, r.org, { mouse: false, autoexec });
+      m.mem.fill(0xee, 0x4f0, 0x4f3);
+      assert.equal(m.run(10000), 'exit');
+      assert.deepEqual([...m.mem.subarray(0x4f0, 0x4f3)], [0xcf, 0, 0]);
+      assert.equal(m.mouse.installed, false);
+    }
+  });
+
   it('is found (the vector is not an IRET) and resets: AX = FFFFh, 2 buttons, the cursor hidden in the middle', () => {
     const { m, word } = load(`org 100h
   mov ax, 3533h
