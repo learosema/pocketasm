@@ -484,7 +484,7 @@ export const MNEMONICS = new Set([
   ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...SIMD_MNEMONICS, 'pause', 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore', 'repeat', 'while', 'break', 'rept', 'irp', 'irps', 'struc', 'virtual', 'match', 'define', 'incbin', 'file']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore', 'repeat', 'while', 'break', 'rept', 'irp', 'irps', 'struc', 'virtual', 'match', 'define']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -1003,7 +1003,7 @@ class Assembler {
     let split = -1, mm;
     while ((mm = re.exec(text))) {
       const w = mm[1].toLowerCase();
-      if (MNEMONICS.has(w) || DIRECTIVES.has(w) || TIMES_PREFIXES.has(w)) { split = mm.index; break; }
+      if (MNEMONICS.has(w) || DIRECTIVES.has(w) || TIMES_PREFIXES.has(w) || ((w === 'file' || w === 'incbin') && /^\s*['"]/.test(text.slice(re.lastIndex + w.length)))) { split = mm.index; break; }
     }
     if (split < 0) err('times: count and instruction expected');
     const n = this.count(text.slice(0, split));

@@ -20,4 +20,4 @@ if (!(part in PARTS) && part !== 'D') {
 const filter = part === 'D' ? Object.values(PARTS).map((n) => `--test-skip-pattern=${pattern(n)}`) : [`--test-name-pattern=${pattern(PARTS[part])}`];
 const dir = fileURLToPath(new URL('.', import.meta.url));
 const files = readdirSync(dir).filter((f) => f.endsWith('.test.mjs')).map((f) => dir + f);
-process.exit(spawnSync(process.execPath, ['--test', ...filter, ...files], { stdio: 'inherit' }).status ?? 1);
+process.exit(spawnSync(process.execPath, ['--test', '--test-timeout=480000', ...filter, ...files], { stdio: 'inherit' }).status ?? 1);

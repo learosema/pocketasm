@@ -46,6 +46,10 @@ describe('incbin and file', () => {
     assert.match(msg('incbin "d.bin"', { syntax: 'nasm' }), /not available here/);
     assert.match(msg("file 'd.bin':39,5", { syntax: 'fasm', binary }), /outside of the file/);
   });
+  it('leaves file and incbin free as names, as before', () => {
+    for (const syntax of ['fasm', 'nasm']) ok('org 100h\nfile db 5\n  mov al, [file]\n  mov dx, file', { syntax });
+    ok('org 100h\nincbin db 5\n  mov al, [incbin]', { syntax: 'fasm' });
+  });
   it('takes a megabyte', () => {
     const big = new Uint8Array(1 << 20).fill(5);
     const r = ok('incbin "big"\ndb 1', { syntax: 'nasm', binary: () => big });
