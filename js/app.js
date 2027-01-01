@@ -1541,6 +1541,7 @@ async function changeOnDisk(id, what, path, ...args) {
 
 /** Starts a program on a disk. */
 async function runDisk(id, path) {
+  machine.enableAudio();
   pendingResume = null;
   await stopRun();
   loaded = false;
@@ -2028,6 +2029,7 @@ async function go() {
 }
 
 async function runFresh() {
+  machine.enableAudio(); // (first: still in the click)
   if (pendingResume && (await resumeState())) return;
   await stopRun();
   loaded = false;
@@ -2070,6 +2072,8 @@ function applySound(on) {
   iconLabel($('large-sound'), on ? 'sound' : 'mute', 'Sound');
 }
 applySound(store.get('sound', 'on') !== 'off');
+// (a tap or key while a program runs brings the sound back after the browser stopped it)
+for (const type of ['pointerup', 'touchend', 'keydown']) document.addEventListener(type, () => machine.wakeAudio(), { capture: true, passive: true });
 // MIDI: the device lists are filled (and access requested) only when the user opens a list, or a device was chosen before
 const midi = new Midi(machine);
 function fillMidiLists() {
