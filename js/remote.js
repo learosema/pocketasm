@@ -42,7 +42,7 @@ export class RemoteMachine {
     this.cursorShape = 0x0d0e; this.frame = { width: 320, height: 200, pixels: new Uint8Array(64000) };
     this.video = { graphics: false, cell: 9, blink: true, mono: false, cols: 80, start: 0, base: 0xb8000, underline: 31, mode: 3, attrDac: [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63] };
     this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
-    this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = DOS_SEG; this.ticks = 0;
+    this.exited = false; this.exitCode = 0; this.stopReason = ''; this.missing = null; this.loadSeg = DOS_SEG; this.ticks = 0;
     this.output = '';
     this.version = 0; // increases with every snapshot
     this.onStop = null;
@@ -93,7 +93,7 @@ export class RemoteMachine {
       c.r.set(s.r); c.s.set(s.s);
       c.ip = s.ip; c.fl = s.fl; c.icount = s.icount; c.halted = s.halted; c.waiting = s.waiting; c.error = s.error;
       this.pal = s.pal;
-      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
+      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'missing', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
       if (s.frame) this.frame = s.frame;
       if (s.video) this.video = s.video;
       this.batch = s.batch;

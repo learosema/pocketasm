@@ -121,6 +121,12 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await page.waitForTimeout(300);
       });
 
+      it('a program that ends with an error code: the status line names the file it didn\'t find (#186)', async () => {
+        await setSource(page, "org 100h\n  mov dx, f\n  mov ax, 3D00h\n  int 21h\n  mov ax, 4C02h\n  int 21h\nf db 'U2A.00M', 0\n");
+        await run(page);
+        await page.waitForFunction(() => /it looked for C:\\U2A\.00M, which isn't there \(it ran in C:\\\)/.test(document.querySelector('#status').textContent));
+      });
+
       it('lets the editor scroll while the program runs', async () => {
         await page.evaluate(() => { document.querySelector('.ed-scroll').scrollTop = 0; });
         await page.waitForTimeout(800);
@@ -2461,6 +2467,12 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       let text = null;
       for (let i = 0; i < 30 && !/edited/.test(text || ''); i++) { await page.waitForTimeout(100); text = await onHost('game.asm'); }
       assert.match(text, /edited in PocketASM/);
+    });
+
+    it('a program that ends soon after it missed a .cfg file: the status line says the browser may hide it (#242)', async () => {
+      await setSource(page, "org 100h\n  mov dx, f\n  mov ax, 3D00h\n  int 21h\n  ret\nf db 'DUNE.CFG', 0\n");
+      await run(page);
+      await page.waitForFunction(() => /it looked for C:\\DUNE\.CFG.*the browser hides \.cfg files/.test(document.querySelector('#status').textContent));
     });
 
     const writeProgram = (name, text) => `org 100h
