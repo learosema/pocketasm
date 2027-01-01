@@ -121,12 +121,6 @@ describe('UI (browser)', { skip: skipReason }, () => {
         await page.waitForTimeout(300);
       });
 
-      it('a program that ends with an error code: the status line names the file it didn\'t find (#186)', async () => {
-        await setSource(page, "org 100h\n  mov dx, f\n  mov ax, 3D00h\n  int 21h\n  mov ax, 4C02h\n  int 21h\nf db 'U2A.00M', 0\n");
-        await run(page);
-        await page.waitForFunction(() => /it looked for C:\\U2A\.00M, which isn't there \(it ran in C:\\\)/.test(document.querySelector('#status').textContent));
-      });
-
       it('lets the editor scroll while the program runs', async () => {
         await page.evaluate(() => { document.querySelector('.ed-scroll').scrollTop = 0; });
         await page.waitForTimeout(800);
@@ -303,6 +297,14 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.ok(await app(page, (p) => p.machine.muted));
         await page.click('#btn-sound');
         assert.ok(!(await app(page, (p) => p.machine.muted)));
+      });
+
+      it('a program that ends with an error code: the status line names the file it didn\'t find (#186)', async () => {
+        const fresh = await openApp(browser, server.url);
+        await setSource(fresh, "org 100h\n  mov dx, f\n  mov ax, 3D00h\n  int 21h\n  mov ax, 4C02h\n  int 21h\nf db 'U2A.00M', 0\n");
+        await run(fresh);
+        await fresh.waitForFunction(() => /it looked for C:\\U2A\.00M, which isn't there \(it ran in C:\\\)/.test(document.querySelector('#status').textContent));
+        await fresh.context().close();
       });
 
       it('starts the audio output in the click on Run itself, as Safari wants it (#245)', async () => {
