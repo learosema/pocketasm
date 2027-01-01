@@ -138,10 +138,10 @@ export class RemoteMachine {
    * batch (a batch file instead of a program: { path, args, sources }),
    * collect (onProgram(program) gets each program that this one loads and starts itself, see collect.js, until collectStop()).
    */
-  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, collect = false } = {}) {
+  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, mouse = true, collect = false } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch, segment, collect });
+    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch, segment, mouse, collect });
     /** Where the autoexec programs ended up: [{ psp, resident }]. */
     this.autoexecInfo = res?.autoexec || [];
   }

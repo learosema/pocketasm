@@ -1820,7 +1820,7 @@ async function start({ collect = false } = {}) {
   }
   try {
     await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path,
-      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, segment, collect });
+      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, segment, mouse: project.config.mouse !== false, collect });
   } catch (e) { status(e.message, 'err'); return false; }
   batchSources = batch?.assembled ?? new Map();
   // resident autoexec programs made from source: where their code is (for breakpoints and source lines)
@@ -3739,6 +3739,7 @@ function fillProjectSettings() {
   stdin.append(option('', 'The keyboard'));
   for (const f of files.filter((x) => x !== CONFIG_FILE)) stdin.append(option(f, f));
   stdin.value = c.run?.stdin && project.findPath(String(c.run.stdin)) ? project.findPath(String(c.run.stdin)) : '';
+  $('set-mouse').value = c.mouse === false ? 'off' : '';
   renderCwd();
   renderAutoexec();
   renderMemorySettings();
@@ -3960,6 +3961,7 @@ $('set-format').addEventListener('change', () => {
   project.setConfig({ files: { [project.fileKey(main)]: { format: $('set-format').value || undefined } } });
   doAssemble(false);
 });
+$('set-mouse').addEventListener('change', () => project?.setConfig({ mouse: $('set-mouse').value === 'off' ? false : undefined }));
 $('set-stdin').addEventListener('change', () => project?.setConfig({ run: { stdin: $('set-stdin').value || undefined } }));
 $('set-trust').addEventListener('change', async () => { await project?.trust($('set-trust').checked); updateTrustBar(); });
 $('settings').addEventListener('close', flushSettings);

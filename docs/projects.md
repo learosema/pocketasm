@@ -140,6 +140,7 @@ when you edit it.
 | `main` | the file **Run** assembles (or runs, for a `.COM`, `.EXE`, `.IMG` or a [batch file](#batch-files)) |
 | `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use that syntax) |
 | `run.args` | the command line for the program |
+| `mouse` | `false`: no mouse driver, as on a PC without a mouse. Some games, such as Maniac Mansion, ignore the cursor keys while there is one. From the program's next start; a driver that a program installs itself still works |
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |
 | `run.cwd` | the folder the program starts in (its current directory); without it, the program's own folder |
 | `run.segment` | where the program is loaded, as `"1000h"` or `"0x1000"`; only for programs that need a certain place. A `.COM` or `.EXE`: the segment of its PSP, 00A0h to 9000h (without it 01A2h; `autoexec` programs come first and push it up). A boot sector or raw code: its segment (without it 0 for `org 7C00h`, else 1000h), so `"07C0h"` with `org 0` starts a boot sector at `07C0:0000` |
@@ -151,7 +152,7 @@ when you edit it.
 | `drives` | extra drive letters (`D`–`Z`) for folders of the project: `{ "D": "assets" }` makes `assets` drive D: (a folder of your device: see [Disks](#disks)) |
 
 **⚙ Settings** shows the same settings under *Project* (`autoexec` as *Before the program*: the files in order, each
-with its command line; `run.cwd` as *Start folder*; `run.segment` as *Load segment*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
+with its command line; `mouse` as *Mouse driver*; `run.cwd` as *Start folder*; `run.segment` as *Load segment*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
 devices, speed) are not part of a project.
 
 ## Disks
