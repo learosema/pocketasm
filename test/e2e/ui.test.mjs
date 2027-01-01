@@ -1861,6 +1861,24 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('an .EXE with a lot of data behind its program: the source includes it from a .DAT file, and matches (#181)', async () => {
+    const page = await openApp(browser, server.url);
+    const exe = [...assemble('..start:\n  mov ax, 4C00h\n  int 21h', { syntax: 'nasm', format: 'mz' }).bytes];
+    await app(page, `(p) => { const b = new Uint8Array(${exe.length} + 70000).fill(7); b.set(${JSON.stringify(exe)}); p.project.write('DEMO.EXE', b); p.explorer.render(); p.openFile('DEMO.EXE'); }`);
+    await page.click('#pairbar [data-pair=create]');
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'DEMO.ASM');
+    assert.match(await app(page, (p) => p.editor.value), /incbin 'DEMO\.DAT'/);
+    assert.equal(await app(page, (p) => p.project.read('DEMO.DAT').length), 70000);
+    await app(page, (p) => p.openFile('DEMO.EXE'));
+    await page.waitForFunction(() => document.getElementById('pairbar').hidden || /builds exactly this file/.test(document.getElementById('pairbar').textContent));
+    // the data changes: the source builds something else now
+    await app(page, (p) => p.project.write('DEMO.DAT', new Uint8Array(70000)));
+    await app(page, (p) => p.openFile('DEMO.EXE'));
+    await page.waitForFunction(() => /doesn’t build DEMO\.EXE/.test(document.getElementById('pairbar').textContent));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('a big executable: the page stays usable while it is disassembled, and the editor draws only the lines in view', async () => {
     const page = await openApp(browser, server.url);
     let src = 'org 100h\n';

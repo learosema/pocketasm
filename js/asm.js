@@ -484,7 +484,7 @@ export const MNEMONICS = new Set([
   ...OTHER_MNEMONICS, ...FPU_MNEMONICS, ...SIMD_MNEMONICS, 'pause', 'xadd', 'cmpxchg', 'cmpxchg8b', ...Object.keys(SYS_01), ...Object.keys(SYS_00), ...CC_NAMES.map((c) => 'j' + c), ...CC_NAMES.map((c) => 'set' + c), ...CC_NAMES.map((c) => 'cmov' + c),
 ]);
 const TIMES_PREFIXES = new Set(['times', 'rep', 'repe', 'repz', 'repne', 'repnz', 'lock']);
-export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore', 'repeat', 'while', 'break', 'rept', 'irp', 'irps', 'struc', 'virtual', 'match', 'define']);
+export const DIRECTIVES = new Set(['org', 'use16', 'use32', 'format', 'db', 'dw', 'dd', 'dq', 'dt', 'rb', 'rw', 'rd', 'rq', 'rt', 'align', 'label', 'equ', 'macro', 'local', 'dup', 'if', 'else', 'end', 'restore', 'repeat', 'while', 'break', 'rept', 'irp', 'irps', 'struc', 'virtual', 'match', 'define', 'incbin', 'file']);
 export const REGISTER_NAMES = new Set(REGS.keys());
 
 /* ------------------------------------------------------------------ includes */
@@ -520,7 +520,7 @@ export function expandIncludes(src, opts = {}) {
 
 /* ------------------------------------------------------------------ assembler */
 
-const NASM_WORDS = new Set(['org', 'align', 'times', 'db', 'dw', 'dd', 'dq', 'dt']); // the only DIRECTIVES that NASM reserves
+const NASM_WORDS = new Set(['org', 'align', 'times', 'db', 'dw', 'dd', 'dq', 'dt', 'incbin']); // the only DIRECTIVES that NASM reserves
 
 /** .name belongs to the label before it; ..@name (NASM: %$name) and FASM's ..name don't, and no .name belongs to them. */
 const isLocal = (name) => name[0] === '.' && !name.startsWith('..');
@@ -534,6 +534,8 @@ class Assembler {
     this.format = opts.format === 'mz' ? 'mz' : null; // NASM: pasm.json "files"; FASM: `format MZ` (or the same setting)
     fasmPrefixOrder = !this.nasm;
     const inc = expandIncludes(src, opts);
+    const files = new Map(); // (read once, whatever the number of passes)
+    this.binary = opts.binary && ((name, from) => { const key = `${from}\0${name}`; if (!files.has(key)) files.set(key, opts.binary(name, from)); return files.get(key); });
     this.rawLines = inc.lines;
     this.origin = inc.origin;
     if (inc.error) return this.locate(this.fail(inc.error.line, inc.error.msg));
@@ -868,8 +870,8 @@ class Assembler {
       this.syms.set(name, r.big !== undefined ? { v: r.v, big: r.big, size: 0, isConst: true } : { v: r.v, size: 0, isConst: true });
       return;
     }
-    if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|dq|dt|rb|rw|rd|rq|rt)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !(this.nasm ? NASM_WORDS : DIRECTIVES).has(m[1].toLowerCase())) {
-      const size = { db: 1, rb: 1, dw: 2, rw: 2, dd: 4, rd: 4, dq: 8, rq: 8, dt: 10, rt: 10 }[m[2].toLowerCase()];
+    if ((m = new RegExp(`^(${IDENT})\\s+(db|dw|dd|dq|dt|rb|rw|rd|rq|rt|incbin|file)\\b(.*)$`, 'i').exec(s)) && !MNEMONICS.has(m[1].toLowerCase()) && !(this.nasm ? NASM_WORDS : DIRECTIVES).has(m[1].toLowerCase())) {
+      const size = { incbin: 1, file: 1, db: 1, rb: 1, dw: 2, rw: 2, dd: 4, rd: 4, dq: 8, rq: 8, dt: 10, rt: 10 }[m[2].toLowerCase()];
       this.define(m[1], this.pc, size);
       s = m[2] + m[3];
     }
@@ -1142,6 +1144,11 @@ class Assembler {
         this.emit(ln, this.dataItems(size, rest));
         return true;
       }
+      case 'incbin': case 'file': {
+        if (this.nasm !== (word === 'incbin')) return false;
+        this.emit(ln, this.fileBytes(word, rest, ln));
+        return true;
+      }
       case 'rb': case 'rw': case 'rd': case 'rq': case 'rt': {
         const size = { rb: 1, rw: 2, rd: 4, rq: 8, rt: 10 }[word];
         const n = this.count(rest);
@@ -1151,6 +1158,23 @@ class Assembler {
       }
       default: return false;
     }
+  }
+
+  /** NASM `incbin "name"[, start[, length]]`, FASM `file 'name'[:start][, length]`: the bytes of a file. */
+  fileBytes(word, rest, ln) {
+    const parts = splitTop(rest).map((x) => x.trim());
+    let from = null;
+    if (word === 'file') { const colon = splitTop(parts[0], ':'); parts[0] = colon[0].trim(); from = colon[1] ?? null; }
+    else from = parts.splice(1, 1)[0] ?? null;
+    const name = parts[0], length = parts[1] ?? null;
+    if (!name || !'\'"'.includes(name[0]) || !this.isWholeString(name) || parts.length > 2) err(word === 'file' ? "file: a name in quotes, then [:start] [, length]" : 'incbin: a name in quotes, then [, start [, length]]');
+    if (!this.binary) err(`${word} is not available here (open a project to use it)`);
+    const path = lex(name)[0].v, data = this.binary(path, this.origin[ln.no - 1]?.file ?? null);
+    if (!data) err(`${word}: file '${path}' not found`);
+    const start = from === null ? 0 : this.count(from), n = length === null ? Math.max(0, data.length - start) : this.count(length);
+    if (start < 0 || n < 0 || (word === 'file' && start + n > data.length)) err(`${word}: outside of the file (${data.length} bytes)`);
+    if (n > 0x1000000) err(`${word}: at most 16 MB`);
+    return Array.from(data.subarray(start, start + n));
   }
 
   dataItems(size, text, base = this.pc) {
