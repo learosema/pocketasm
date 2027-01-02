@@ -1,4 +1,5 @@
-// Makes js/fingerprints-data.js from compilers' runtime libraries (.LIB) on your computer (#123):
+// Makes js/fingerprints-data.js from compilers' runtime libraries (.LIB, and Turbo Pascal 7's .TPL and .TPU) on your
+// computer (#123):
 //
 //   node tools/gen-fingerprints.mjs "Open Watcom 16-bit" C:/WATCOM/LIB286/DOS/CLIBS.LIB ... "Borland C++ 3" C:/BC3/LIB/CS.LIB ...
 //
@@ -7,17 +8,18 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fingerprints, readLib } from '../js/fingerprints.js';
+import { readTpu } from './tpu.mjs';
 
 const modules = [], from = new Map();
 let label = 'Libraries';
 for (const arg of process.argv.slice(2)) {
   if (!existsSync(arg)) { label = arg; continue; }
-  const read = readLib(readFileSync(arg));
+  const bytes = readFileSync(arg), read = /\.tp[ul]$/i.test(arg) ? readTpu(bytes) : readLib(bytes);
   modules.push(...read);
   from.set(label, [...(from.get(label) ?? []), basename(arg).toUpperCase()]);
   console.log(`${arg}: ${read.length} modules`);
 }
-if (!modules.length) { console.error('usage: node tools/gen-fingerprints.mjs [compiler name] file.lib ...'); process.exit(2); }
+if (!modules.length) { console.error('usage: node tools/gen-fingerprints.mjs [compiler name] file.lib|.tpl|.tpu ...'); process.exit(2); }
 const entries = fingerprints(modules).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[3] < b[3] ? -1 : 1));
 const lines = [...from].map(([name, files]) => `//   ${name}: ${files.join(', ')}`);
 writeFileSync(new URL('../js/fingerprints-data.js', import.meta.url), `// Fingerprints of runtime library routines, made by tools/gen-fingerprints.mjs (names and hashes, no code) from:
