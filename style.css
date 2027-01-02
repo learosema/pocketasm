@@ -347,7 +347,7 @@ body.screenwin { margin: 0; height: 100vh; display: flex; flex-direction: column
 .screenwin-body #screenwrap { flex: none; justify-content: safe center; }
 .screenwin-statusbar { flex: none; display: flex; background: var(--primary); color: var(--on-primary); }
 .screenwin-hint { flex: none; padding: 3px 10px; font: 12px var(--mono); opacity: .85; white-space: nowrap; }
-.screenwin-status { flex: 1; min-width: 0; padding: 3px 10px; font: 12px var(--mono); background: var(--primary); color: var(--on-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.screenwin-status { flex: 1; min-width: 0; padding: 3px 10px; font: 12px var(--mono); background: var(--primary); color: var(--on-primary); overflow-wrap: anywhere; } /* (long messages take another line: the window is narrow) */
 @media (max-width: 899px) { #panel-code:not(.active) { display: none; } }
 
 /* help */

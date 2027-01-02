@@ -2015,7 +2015,7 @@ function missingHint() {
   const real = [...diskLetters.values()].includes(path[0]) || (project?.kind === 'folder' && driveRoots[path[0]] !== undefined);
   const hidden = real && path.endsWith('.CFG') && ticks - at < SOON;
   if (!exitCode && !hidden) return '';
-  return ` · it looked for ${path}, which isn't there (it ran in ${cwd}).${hidden ? ' If it is in the folder: the browser hides .cfg files from web pages. Add it in the explorer (upload it), then programs see it.' : ''}`;
+  return ` · it looked for ${path}, which isn't there (it ran in ${cwd}).${hidden ? ' If it is in the folder: the browser hides .cfg files; upload it in the explorer.' : ''}`;
 }
 
 function handleStop(res) {
