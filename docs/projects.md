@@ -158,6 +158,14 @@ devices, speed) are not part of a project.
 When a program ends with an error code and it looked for a file that isn't there, the status line names the file and the
 folder the program ran in. A wrong *Start folder* is a common reason.
 
+## Opening a file from your system
+
+The installed app can be the program that opens `.asm`, `.inc` and `.s` files. The browser gives PocketASM only the file,
+not its folder, so a dialog offers **Open its folder**: confirm the folder in the picker, and it opens with the file
+selected. Changes are saved there, and **Build** writes the program next to the source. A folder that you've opened
+before opens right away (or after one click, when the browser asks for the permission again). **Only copy it** puts a
+copy into your last project instead.
+
 ## Disks
 
 A big folder of your device, such as `C:\dos` with your games and compilers, doesn't have to be a project. Your project can

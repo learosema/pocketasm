@@ -1280,26 +1280,85 @@ async function openFromUrl(url) {
 }
 $('ld-url').addEventListener('click', () => openFromUrl());
 
-// the installed PWA can be opened with .asm files from the OS (manifest file_handlers): they're copied into the open project
+// the installed PWA can be opened with files from the OS (manifest file_handlers)
+let bootDone;
+const booted = new Promise((resolve) => { bootDone = resolve; });
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
     const handles = params.files || [];
     if (!handles.length) return;
+    await booted; // (or the project of last time would open over what's opened here)
     // a program or a .zip ("Open with PocketASM"): a new project with it
     if (handles.some((h) => /\.(zip|com|exe|img)$/i.test(h.name))) {
       try { await newProjectFrom(await readFiles(await Promise.all(handles.map((h) => h.getFile())))); } catch (err) { status('Could not open it: ' + err.message, 'err'); }
       return;
     }
-    if (!project) { const m = (await listProjects())[0]; if (!m || !(await openProject(m))) return; }
-    for (const h of handles) {
-      const file = await h.getFile();
-      let path = file.name;
-      for (let i = 2; project.exists(path); i++) path = file.name.replace(/(\.[^.]*)?$/, ` (${i})$1`);
-      project.write(path, new Uint8Array(await file.arrayBuffer()), 'ui');
-      openFile(path);
-    }
+    await openSources(handles);
   });
 }
+
+/*
+ * Source files from the OS. A page gets just these files, not their folder, and could not write a program next to them.
+ * So the folder is opened: right away if it's a project already, else the user picks it (the picker starts there).
+ */
+let launched = []; // the files the dialog is about
+async function openSources(handles) {
+  launched = handles;
+  const known = await folderOf(handles[0]);
+  if (known && (!known.meta.handle.queryPermission || (await known.meta.handle.queryPermission({ mode: 'readwrite' })) === 'granted')) { await openLaunched(known.meta); return; }
+  const into = project?.name ?? (await listProjects())[0]?.name;
+  $('openfile-title').textContent = `Open ${handles[0].name}`;
+  $('openfile-folder-name').textContent = known ? `Open the folder ${known.meta.name}` : 'Open its folder';
+  $('openfile-copy').hidden = !into;
+  $('openfile-copy-name').textContent = into ? `Only copy it into “${into}”` : '';
+  $('openfile').dataset.known = known ? known.meta.id : '';
+  if (!$('openfile').open) $('openfile').showModal();
+}
+/** The folder project that has this file, the nearest one: { meta, path } or null. */
+async function folderOf(handle) {
+  let best = null;
+  for (const meta of await listProjects()) {
+    if (meta.kind !== 'folder' || !meta.handle.resolve) continue;
+    let parts = null;
+    try { parts = await meta.handle.resolve(handle); } catch { /* the folder is gone */ }
+    if (parts && (!best || parts.length < best.parts)) best = { meta, path: parts.join('/'), parts: parts.length };
+  }
+  return best;
+}
+/** Opens a folder project (call from a click when it may need the permission) and the files from the OS in it. */
+async function openLaunched(meta) {
+  hideLanding();
+  if (project?.id !== meta.id && !(await openProject(meta))) return;
+  for (const h of launched) {
+    const parts = await meta.handle.resolve(h);
+    const path = parts && project.findPath(parts.join('/'));
+    if (path && project.files.has(path)) openFile(path);
+  }
+}
+$('openfile-close').addEventListener('click', () => $('openfile').close());
+$('openfile-folder').addEventListener('click', async () => {
+  const id = $('openfile').dataset.known;
+  $('openfile').close();
+  if (id) { await openLaunched((await listProjects()).find((m) => m.id === id)); return; }
+  let dir;
+  try { dir = await window.showDirectoryPicker({ mode: 'readwrite', startIn: launched[0] }); } catch { return; } // cancelled
+  try {
+    if (!(await dir.resolve(launched[0]))) { status(`${launched[0].name} isn’t in ${dir.name}`, 'err'); return; }
+    if (await tooBig(dir)) { folderTooBig(dir); return; }
+  } catch (e) { status(`Can't open ${dir.name}: ${e.message}`, 'err'); return; }
+  await openLaunched(await addFolderProject(dir));
+});
+$('openfile-copy').addEventListener('click', async () => {
+  $('openfile').close();
+  if (!project) { const m = (await listProjects())[0]; if (!m || !(await openProject(m))) return; }
+  for (const h of launched) {
+    const file = await h.getFile();
+    let path = file.name;
+    for (let i = 2; project.exists(path); i++) path = file.name.replace(/(\.[^.]*)?$/, ` (${i})$1`);
+    project.write(path, new Uint8Array(await file.arrayBuffer()), 'ui');
+    openFile(path);
+  }
+});
 
 // Android share target (manifest share_target): the service worker keeps the shared files in a cache and opens
 // ./?share-target; they become a new project.
@@ -4392,7 +4451,7 @@ async function startup() {
   if (meta && !(await needsPermission(meta))) { if (await openProject(meta, { ask: false })) return; }
   await showLanding();
 }
-startup().then(openShared).finally(() => { started = true; });
+startup().then(openShared).finally(() => { started = true; bootDone(); });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js')
     .then((reg) => takeWaitingUpdate(reg, navigator.serviceWorker, () => location.reload())) // (a new version: at startup, never mid-session)

@@ -2472,6 +2472,32 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
     await page.context().close();
   });
 
+  it('a source file opened from the system: offers to open its folder, where Build writes next to it; a known folder opens directly', async () => {
+    const page = await openApp(browser, server.url, { init: () => {
+      Object.defineProperty(window, 'launchQueue', { configurable: true, value: { setConsumer: (f) => { window.__launch = f; } } });
+      window.showDirectoryPicker = async (o) => { window.__startIn = o.startIn?.name; return (await navigator.storage.getDirectory()).getDirectoryHandle('asm'); };
+    } });
+    const open = () => page.evaluate(async () => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('asm', { create: true });
+      const file = await dir.getFileHandle('mode13.asm', { create: true });
+      const w = await file.createWritable(); await w.write('org 100h\n  ret\n'); await w.close();
+      await window.__launch({ files: [file] });
+    });
+    await open();
+    assert.ok(await page.locator('#openfile').isVisible());
+    assert.match(await page.textContent('#openfile'), /Open mode13\.asm.*Open its folder.*Only copy it into/s);
+    await page.click('#openfile-folder');
+    await page.waitForFunction(() => window.__pocketasm.project?.name === 'asm' && window.__pocketasm.activePath === 'mode13.asm');
+    assert.equal(await page.evaluate(() => window.__startIn), 'mode13.asm', 'the picker starts in the file\'s folder');
+    // again: the folder is known
+    await app(page, (p) => p.openFile('main.asm'));
+    await open();
+    assert.ok(await page.locator('#openfile').isHidden());
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'mode13.asm');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   describe('a folder of the device as project', () => {
     let page;
     const onHost = (path) => page.evaluate(async (path) => {

@@ -378,6 +378,19 @@
   </div>
 </dialog>
 
+<dialog id="openfile" class="dlg" aria-labelledby="openfile-title">
+  <div class="help-bar">
+    <h2 id="openfile-title"></h2>
+    <span class="grow"></span>
+    <button id="openfile-close" title="Close (Esc)"><span data-icon="close"></span><span class="visually-hidden">Close</span></button>
+  </div>
+  <div class="toobig-body">
+    <p>The browser gave PocketASM only this file. With its folder open, changes are saved to it, and Build writes the program next to it.</p>
+    <button id="openfile-folder" class="primary"><b id="openfile-folder-name"></b><small>Confirm the folder the file is in</small></button>
+    <button id="openfile-copy"><b id="openfile-copy-name"></b><small>The file on your device stays as it is</small></button>
+  </div>
+</dialog>
+
 <dialog id="about" class="dlg" aria-labelledby="about-title">
   <div class="help-bar">
     <h2 id="about-title">About PocketASM</h2>
