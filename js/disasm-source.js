@@ -590,7 +590,7 @@ function disassembleExe(bytes, name, dataFile, library) {
   })), cs0 * 16 + ip0, entries, [...guessed].filter((p) => !jumpedTo.has(p)), (p, dx, stop) => {
     const S = known.get(p)?.ds;
     return typeof S === 'number' ? textFrom((i) => (S * 16 + dx + i < N ? at(S * 16 + dx + i) : undefined), stop) : null;
-  });
+  }, libraryNames);
 
   const imgSegs = segList.filter((v) => v * 16 < N);
   let text = '', ok = false;
