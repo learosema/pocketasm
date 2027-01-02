@@ -645,10 +645,14 @@ export class Project {
     return this.allFiles().find((p) => /\.asm$/i.test(p) && !p.includes('/')) || this.allFiles().find((p) => /\.asm$/i.test(p)) || null;
   }
 
-  /** Syntax for a file: .fasm and .nasm decide, else pasm.json "syntax" (or `fallback`). */
-  syntaxOf(path, fallback = 'nasm') {
+  /**
+   * Syntax for a file: .fasm and .nasm decide, then a `format` line (only FASM has it), else pasm.json "syntax" (or
+   * `fallback`). text: the file's text, where the project doesn't have it as it is now.
+   */
+  syntaxOf(path, fallback = 'nasm', text = this.files.has(path) ? this.readText(path) : '') {
     if (/\.fasm$/i.test(path || '')) return 'fasm';
     if (/\.nasm$/i.test(path || '')) return 'nasm';
+    if (/^[ \t]*format[ \t]+(binary|mz)\b/im.test(text)) return 'fasm';
     const s = String(this.config.syntax || '').toLowerCase();
     return s === 'fasm' || s === 'nasm' ? s : fallback;
   }

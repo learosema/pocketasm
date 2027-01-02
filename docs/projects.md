@@ -138,7 +138,7 @@ when you edit it.
 | Setting | Meaning |
 |---------|---------|
 | `main` | the file **Run** assembles (or runs, for a `.COM`, `.EXE`, `.IMG` or a [batch file](#batch-files)) |
-| `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use that syntax) |
+| `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use theirs; a file with a `format` line is FASM) |
 | `run.args` | the command line for the program |
 | `mouse` | `false`: no mouse driver, as on a PC without a mouse. Some games, such as Maniac Mansion, ignore the cursor keys while there is one. From the program's next start; a driver that a program installs itself still works |
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |

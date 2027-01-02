@@ -120,7 +120,8 @@ CPU, like Second Reality's Sound Blaster detection).
 
 ## Syntax: NASM or FASM
 
-**Syntax** in **⚙ Settings** (Project) chooses the assembler syntax; `.nasm` and `.fasm` files always use theirs. When you switch to FASM, PocketASM offers to convert
+**Syntax** in **⚙ Settings** (Project) chooses the assembler syntax; `.nasm` and `.fasm` files always use theirs, and a file with a
+`format` line (`format binary`, `format MZ`) is FASM. When you switch to FASM, PocketASM offers to convert
 the current program. The built-in examples and snippets are shown in the selected syntax. See [Assembler](assembler.md).
 
 ## Saving your work

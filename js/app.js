@@ -1569,7 +1569,7 @@ function doAssemble(toast = true, refresh = true, own = false) {
       return got;
     };
     const binary = (name, from) => project.resolveBinary(name, from, src.main);
-    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include, binary, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax, src.text), include, binary, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
     r.main = src.main;
   }
   ownResult = r;
@@ -3131,7 +3131,7 @@ function assembleFile(path, used = []) {
   const text = path === activePath ? editor.value : project.readText(path) ?? '';
   const include = (name, from) => { const got = project.resolveInclude(name, from, path); if (got && got.file === activePath) got.text = editor.value; return got; };
   const binary = (name, from) => { const file = project.findIncluded(name, from, path); if (file) used.push([file, project.read(file)]); return file && project.read(file); };
-  try { return assemble(text, { syntax: project.syntaxOf(path, syntax), include, binary, format: project.formatOf(path) }); } catch (e) { return { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0), stmts: [] }; }
+  try { return assemble(text, { syntax: project.syntaxOf(path, syntax, text), include, binary, format: project.formatOf(path) }); } catch (e) { return { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0), stmts: [] }; }
 }
 const pairCache = { key: null, value: null };
 /** { exe, src, state: 'none' | 'match' | 'differs' | 'errors', r (the assembled source), diffs: [offsets], org } */
@@ -4209,7 +4209,7 @@ async function buildOnDisk(key) {
       return got && { file: got.file, text: open && diskTexts.has(open) ? textOf(open) : new TextDecoder().decode(got.data) };
     };
     const binary = (file, from) => find(file, from)?.data ?? null;
-    try { r = assemble(textOf(key), { syntax: p.syntaxOf(key, syntax), include, binary }); } catch (e) { r = { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    try { r = assemble(textOf(key), { syntax: p.syntaxOf(key, syntax, textOf(key)), include, binary }); } catch (e) { r = { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
     for (const at of wanted) {
       let f = null;
       try { f = await machine.readDisk(id, at, TEXT_MAX); } catch { /* not a file, or not readable: not found */ }
