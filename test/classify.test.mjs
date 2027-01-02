@@ -48,6 +48,15 @@ describe('code or data', () => {
     assert.ok(wrong <= 4, `${wrong} bytes of data taken as code`);
     assert.deepEqual([...assemble(out.text, { syntax: 'nasm' }).bytes], [...bytes]);
   });
+  it('finds routines that only a table leads to, also behind data', () => {
+    const between = ROUTINES.map((r, i) => `data${i}:\n${DATA[i % DATA.length]}\nroutine${i}:\n${r}\n`).join('');
+    const built = ok(`..start:\n  mov ax, data\n  mov ds, ax\n  call [table]\n  mov ax, 4C00h\n  int 21h\n${between}segment data\ntable dw ${ROUTINES.map((_, i) => `routine${i}`).join(', ')}`, { syntax: 'nasm', format: 'mz' });
+    const out = disassembleToSource(Uint8Array.from(built.bytes), { org: 0 });
+    assert.ok(out.ok);
+    const starts = new Set(out.instructions.map(([p]) => p));
+    const missed = ROUTINES.map((_, i) => `routine${i}`).filter((n) => !starts.has(built.symbols.get(n).v));
+    assert.deepEqual(missed, []);
+  });
   it('gives code a high probability and text a low one', () => {
     const chance = (code) => {
       const r = region({ at: (p) => code[p] ?? 0, N: code.length, insns: new Map(), owner: new Int32Array(code.length).fill(-1), relocAt: new Set() }, 0, 0);

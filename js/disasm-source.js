@@ -42,10 +42,12 @@ const hx = (v) => '0x' + v.toString(16);
 let builtIn = null, builtInAlike = null; // the matchers of the two data files, made when first needed
 
 /** Is what starts at sg:ip code? The trained model's answer (classify.js). */
-const modelSays = (env, sg, ip, framed) => {
+const modelSays = (env, sg, ip, framed, sure = 0.5) => {
   const r = region(env, sg, ip, framed);
-  return !!r && probability(r.features, MODEL) > 0.5;
+  return !!r && probability(r.features, MODEL) > sure;
 };
+/** For what only a table of words points to: how sure the model must be, and what share of the table must lead to code. */
+const SURE = 0.9, TABLE = 0.75;
 
 /** An .EXE with this much behind its program can get that data as a file of its own (dataFile). */
 export const DATA_APART = 64 * 1024;
@@ -441,19 +443,20 @@ function disassembleExe(bytes, name, dataFile, library, similar, guess, classify
 
   /**
    * Code nothing visible leads to (called through pointers, tables in the data segment, ...), found by how it looks:
-   * far pointers the loader fixes up, routines that start with push bp / mov bp, sp, and what directly follows known
-   * code. Each is taken only if the model (classify.js) finds that what it leads to, up to a ret or jmp, looks like
+   * far pointers the loader fixes up, routines that start with push bp / mov bp, sp, what directly follows known
+   * code, and what tables of words point to. Each is taken only if the model (classify.js) finds that what it leads to, up to a ret or jmp, looks like
    * code. Returns the positions.
    */
   function findMore() {
     const found = new Set();
-    const take = (sg, p, framed) => {
+    const take = (sg, p, framed, sure) => {
       const ip = p - sg * 16;
-      if (ip < 0 || ip > 0xffff || p >= N || owner[p] !== -1 || !classify({ at, N, insns, owner, relocAt }, sg, ip, framed)) return false;
+      if (ip < 0 || ip > 0xffff || p >= N || owner[p] !== -1 || !classify({ at, N, insns, owner, relocAt }, sg, ip, framed, sure)) return false;
       found.add(p); targets.add(p); work.push([sg, ip]); follow();
       return true;
     };
     for (const rp of relocAt) if (rp >= 2 && owner[rp] === -1 && owner[rp - 2] === -1 && word(rp - 2)) { const sg = word(rp); if (sg < paras) take(sg, sg * 16 + word(rp - 2), false); }
+    const looks = () => {
     for (let more = true; more;) {
       more = false;
       const starts = [...segs].sort((a, b) => a - b);
@@ -468,6 +471,26 @@ function disassembleExe(bytes, name, dataFile, library, similar, guess, classify
         let after = p > 0 && owner[p - 1] !== -1; // right after code, or after the padding behind it
         if (!after && at(p)) { let q = p - 1; while (q >= 0 && p - q < 16 && owner[q] === -1 && (at(q) === 0 || at(q) === 0x90 || at(q) === 0xcc)) q--; after = q >= 0 && owner[q] !== -1; }
         if ((framed || after) && take(sg, p, framed)) more = true;
+      }
+    }
+    };
+    // Tables of offsets (routines called through them, wherever they lie): words one after the other that point into a
+    // code segment, most of them to what the model takes for code. What is found there can be followed by more code, so
+    // both take turns.
+    for (let before = -1; before !== found.size;) {
+      looks();
+      before = found.size;
+      for (const sg of new Set([...insns.values()].map((i) => i.sg))) {
+        const into = (o) => { const p = sg * 16 + word(o); return o >= 0 && o + 1 < N && owner[o] < 0 && word(o) && p < N && (owner[p] === -1 || insns.has(p)); };
+        for (let o = 0; o + 1 < N; o++) {
+          if (!into(o) || into(o - 2)) continue; // where a table would start
+          const entries = new Set();
+          for (let e = o; into(e); e += 2) entries.add(sg * 16 + word(e));
+          if (entries.size < 2) continue;
+          const code = [...entries].filter((p) => insns.has(p) || (at(p) !== 0 && at(p) !== 0x90 && at(p) !== 0xcc && p - sg * 16 >= 0 && classify({ at, N, insns, owner, relocAt }, sg, p - sg * 16, false, SURE)));
+          if (code.length < TABLE * entries.size) continue; // numbers that only look like offsets (a sine table, row offsets)
+          for (const p of code) take(sg, p, false, SURE);
+        }
       }
     }
     return found;
