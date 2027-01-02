@@ -438,10 +438,10 @@ function sentence(facts, max) {
 /**
  * insns, entry, roots: see values(); routines: positions where routines start besides the call targets and the entry;
  * textAt(position, dx, end): the text at DS:DX there up to the byte `end`, or null; names:
- * position -> the name of a library routine.
+ * position -> the name of a library routine; watcom: the program has Watcom C's runtime.
  * Returns { lines: Map position -> comment, routines: Map position -> [sentences], states (see values()) }.
  */
-export function describe(insns, entry, roots, routines, textAt, names) {
+export function describe(insns, entry, roots, routines, textAt, names, watcom) {
   const states = values(insns, entry, roots);
   const facts = new Map(), lines = new Map();
   for (const [p, { text }] of insns) {
@@ -479,7 +479,7 @@ export function describe(insns, entry, roots, routines, textAt, names) {
     own.set(start, found); callees.set(start, next);
   }
 
-  const takes = parameters(insns, starts, entry, names);
+  const takes = parameters(insns, starts, entry, names, watcom);
   const out = new Map();
   for (const start of starts) {
     const mine = own.get(start), theirs = new Map(), seen = new Set([start]);

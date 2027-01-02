@@ -7,7 +7,9 @@
 //    number, a real.
 // 3. Meaning: a parameter passed on to a library routine known by name (fingerprints.js) gets that routine's word for
 //    it (ROLES below). Through arithmetic it's marked "probably".
-// Routines that take their parameters in registers (Watcom's default) get nothing.
+// 4. Registers, only in a program with Watcom's runtime: its default convention passes parameters in AX, DX, BX and CX
+//    (a pair, DX:AX or CX:BX, for a far pointer or a 32-bit number), the rest on the stack. They're what a routine, or
+//    one it calls, reads before setting them; pushing a register that's popped again only saves it.
 
 /**
  * What library routines' parameters are, in the order the source gives them. Turbo Pascal's (Unit_Name) are pushed
@@ -48,6 +50,141 @@ const inFrame = (op) => {
   const m = /^(?:(byte|word|dword|qword|tword) )?\[(?:ss:)?bp\+(0x[0-9a-f]+|\d+)\]$/.exec(op ?? '');
   return m && { at: Number(m[2]), size: m[1] ? SIZES[m[1]] : null };
 };
+
+/** Whether the program was made by Watcom C: its runtime library says so. */
+export const isWatcom = (bytes) => {
+  for (let i = bytes.indexOf(0x57), s = 'WATCOM C'; i >= 0; i = bytes.indexOf(0x57, i + 1)) {
+    if ([...s].every((c, k) => (bytes[i + k] ?? 0) === c.charCodeAt(0) || (bytes[i + k] ?? 0) === c.toLowerCase().charCodeAt(0))) return true;
+  }
+  return false;
+};
+
+/* ------------------------------------------------------------------ registers (Watcom) */
+
+const ARGS = ['ax', 'dx', 'bx', 'cx']; // the parameters, in this order
+const BITS = { al: 1, ah: 2, ax: 3, dl: 4, dh: 8, dx: 12, bl: 16, bh: 32, bx: 48, cl: 64, ch: 128, cx: 192 };
+const ALL = 255;
+const bits = (op) => BITS[/^e[abcd]x$/.test(op ?? '') ? op.slice(1) : op] ?? 0;
+/** The registers an operand in memory is addressed with. */
+const addressed = (op) => (/\[[^\]]*\bbx\b/.test(op ?? '') ? BITS.bx : 0);
+
+/** The parts of AX, DX, BX and CX an instruction (not a call) reads and sets: [read, set]. */
+function effects(text) {
+  const [m, a, b] = parse(text);
+  const ab = bits(a), bb = bits(b), mem = addressed(a) | addressed(b), rep = text.startsWith('rep') ? BITS.cx : 0;
+  const byte = /^(byte|[a-d][lh])\b/.test(a ?? '');
+  if (/^(mov|movzx|movsx|lea|les|lds|pop)$/.test(m)) return [bb | mem, ab];
+  if (/^(xor|sub|sbb)$/.test(m) && a === b) return [0, ab];
+  if (/^(push|cmp|test|out)$/.test(m)) return [ab | bb | mem, 0];
+  if (m === 'in') return [bb, ab];
+  if (m === 'xchg') return [ab | bb | mem, ab | bb];
+  if (/^(mul|imul|div|idiv)$/.test(m)) {
+    if (b !== undefined) return [bb | mem, ab];
+    const wide = byte ? BITS.ax : BITS.ax | BITS.dx;
+    return [ab | mem | (/div$/.test(m) ? wide : byte ? BITS.al : BITS.ax), wide];
+  }
+  if (m === 'cbw') return [BITS.al, BITS.ah];
+  if (m === 'cwd') return [BITS.ax, BITS.dx];
+  if (/^lods/.test(m)) return [rep, m === 'lodsb' ? BITS.al : BITS.ax];
+  if (/^(stos|scas)/.test(m)) return [rep | (m.endsWith('b') ? BITS.al : BITS.ax), rep];
+  if (/^(movs|cmps|outs|ins)[bwd]$/.test(m)) return [rep | (/^(outs|ins)/.test(m) ? BITS.dx : 0), rep];
+  if (/^(loop|jcxz)/.test(m)) return [BITS.cx, 0];
+  if (m === 'int') return [0, ALL]; // (what it reads isn't known: nothing after it counts as a parameter)
+  return [ab | bb | mem, a && !a.includes('[') ? ab : 0];
+}
+
+/**
+ * For every routine: Map start -> { live (read before set), clobbers (what a call of it may change) }. A callee's
+ * parameters are read by its caller where it doesn't set them itself, so this goes on until nothing changes.
+ */
+function registers(insns, starts) {
+  const out = new Map(), routines = [];
+  for (const start of starts) {
+    if (!insns.has(start)) continue;
+    const texts = body(insns, start, starts).map((p) => insns.get(p).text);
+    let saved = 0, written = 0;
+    for (const r of ARGS) if (texts.includes('push ' + r) && texts.includes('pop ' + r)) saved |= BITS[r];
+    for (const t of texts) if (!t.startsWith('call')) written |= effects(t)[1];
+    out.set(start, { live: 0, clobbers: (BITS.ax | (written & ~saved)) & ALL, saved });
+    routines.push(start);
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const start of routines) {
+      const me = out.get(start), seen = new Map(), todo = [[start, 0]]; // position -> what's set on every way there
+      let live = 0;
+      while (todo.length) {
+        let [p, set] = todo.pop();
+        while (insns.has(p)) {
+          const before = seen.get(p);
+          if (before !== undefined && (before & set) === before) break;
+          set = before === undefined ? set : before & set;
+          seen.set(p, set);
+          if (p !== start && out.has(p)) { live |= out.get(p).live & ~set; break; } // goes on in another routine
+          const { text, len, to } = insns.get(p);
+          if (text.startsWith('call')) {
+            const callee = out.get(to);
+            live |= (callee?.live ?? 0) & ~set;
+            set |= callee ? callee.clobbers | (callee.live & ~callee.saved) : ALL;
+          } else {
+            let [read, written] = effects(text);
+            const push = /^push (ax|bx|cx|dx)$/.exec(text);
+            if (push && me.saved & BITS[push[1]]) read = 0;
+            live |= read & ~set;
+            set |= written;
+            if (to !== undefined) todo.push([to, set]);
+          }
+          if (/^(jmp|ret|retf|iret\w?|hlt)\b/.test(text)) break;
+          p += len;
+        }
+      }
+      if ((me.live | live) !== me.live) { me.live |= live; changed = true; }
+    }
+  }
+  return out;
+}
+
+/** The register parameters' slots: Map 'ax' (a pair: its low half) -> { name, kind, written }, in the order they're passed. */
+function inRegisters(insns, code, live, names) {
+  const last = ARGS.reduce((n, r, i) => (live & BITS[r] ? i + 1 : n), 0);
+  const slots = new Map(ARGS.slice(0, last).map((r) => {
+    const m = live & BITS[r], low = BITS[r[0] + 'l'], name = m === BITS[r] ? r : m === low ? r[0] + 'l' : m ? r[0] + 'h' : r;
+    return [r, { name: name.toUpperCase(), kind: !m ? 'not read here' : m === BITS[r] ? 'word' : 'byte', written: false }];
+  }));
+  const held = new Map([...slots.keys()].map((r) => [r, r])); // register -> the parameter it holds
+  /** Two halves are one: a far pointer or a 32-bit number. */
+  const join = (lo, hi, kind) => {
+    if (!((lo === 'ax' && hi === 'dx') || (lo === 'bx' && hi === 'cx')) || !slots.has(lo) || !slots.has(hi)) return;
+    Object.assign(slots.get(lo), { name: `${hi}:${lo}`.toUpperCase(), kind });
+    slots.delete(hi);
+  };
+  const segment = {}; // 'es', 'ds' -> the parameter register it was loaded from
+  let previous = null;
+  for (const p of code) {
+    const { text, to } = insns.get(p), [m, a, b] = parse(text);
+    for (const op of [a, b]) {
+      const x = /^(?:(?:byte|word|dword) )?\[(?:(ds|es):)?(bx|si|di)(?:[+-](?:byte [+-])?(?:0x[0-9a-f]{1,2}|\d+))?\]$/.exec(op ?? '');
+      const at = x && held.get(x[2]);
+      if (!at || m === 'lea' || !slots.has(at)) continue;
+      const high = segment[x[1] ?? 'ds'];
+      if (high) join(at, high, 'a far pointer'); else if (slots.get(at).kind === 'word') slots.get(at).kind = 'a near pointer';
+      if (op === a && !/^(cmp|test|push|mul|imul|div|idiv|call|jmp)$/.test(m) && / pointer$/.test(slots.get(at)?.kind)) slots.get(at).written = true;
+    }
+    if (/^(adc|sbb)$/.test(m) && previous && /^(add|sub)$/.test(previous[0])) {
+      join(held.get(previous[1]), held.get(a), 'a 32-bit number');
+      join(held.get(previous[2]), held.get(b), 'a 32-bit number');
+    }
+    if (m === 'call') {
+      if (/^[IU]4[MD]$/.test(names.get(to) ?? '')) for (const [lo, hi] of [['ax', 'dx'], ['bx', 'cx']]) if (held.get(lo) === lo && held.get(hi) === hi) join(lo, hi, 'a 32-bit number');
+      held.clear();
+    } else if (m === 'mov' && (a === 'es' || a === 'ds')) segment[a] = held.get(b) ?? null;
+    else if ((m === 'pop' && (a === 'es' || a === 'ds')) || m === 'les' || m === 'lds') segment[m === 'pop' ? a : m === 'les' ? 'es' : 'ds'] = null;
+    else if (m === 'mov' && /^(ax|bx|cx|dx|si|di)$/.test(a)) { if (held.has(b)) held.set(a, held.get(b)); else held.delete(a); }
+    else if (!/^(add|sub|inc|dec|cmp|test|push)$/.test(m) && R16.test(a ?? '')) held.delete(reg(a));
+    previous = [m, a, b];
+  }
+  return slots;
+}
 
 /** The instructions of the routine at `start`, in address order (up to where other routines begin). */
 function body(insns, start, starts) {
@@ -173,9 +310,16 @@ function accesses(insns, code, first, end) {
  * Follows what's pushed for library routines: Map of the parameter's offset -> [what it is there]. names: position ->
  * the library routine's name; targets: positions jumps go to.
  */
-function meanings(insns, code, names, targets, first, end) {
+function meanings(insns, code, names, targets, first, end, args = null) {
   const out = new Map();
-  let regs = new Map(), stack = []; // what they hold: { at (a parameter's offset), exact } or null
+  // what they hold: { at (a parameter's offset, or its register), exact } or null. args (Watcom): { slots, table }
+  let regs = new Map([...(args?.slots.keys() ?? [])].map((r) => [r, { at: r, exact: true }])), stack = [];
+  const say = (v, name, what) => {
+    if (!v) return;
+    const said = `${v.exact ? '' : 'probably '}${name}'s ${what}`;
+    if (!out.has(v.at)) out.set(v.at, []);
+    if (!out.get(v.at).includes(said)) out.get(v.at).push(said);
+  };
   for (const p of code) {
     if (targets.has(p)) regs = new Map();
     const { text, len, to } = insns.get(p), [m, a, b] = parse(text);
@@ -190,7 +334,9 @@ function meanings(insns, code, names, targets, first, end) {
     else if (m === 'pop') regs.set(reg(a), stack.pop() ?? null);
     else if (m === 'call') {
       const name = names.get(to), pascal = name && own(PASCAL, name), roles = pascal || (name && own(C, name));
-      if (roles) {
+      if (roles && args) {
+        if (!pascal) roles.slice(0, ARGS.length).forEach((what, k) => say(regs.get(ARGS[k]), name, what));
+      } else if (roles) {
         // from the last pushed back: Pascal's last parameter, C's first
         const order = pascal ? [...roles].reverse() : roles;
         let i = stack.length - 1;
@@ -198,13 +344,14 @@ function meanings(insns, code, names, targets, first, end) {
           const [what, words] = Array.isArray(role) ? role : [role, 1];
           const v = stack[i - words + 1];
           i -= words;
-          if (!v) continue;
-          const said = `${v.exact ? '' : 'probably '}${name}'s ${what}`;
-          if (!out.has(v.at)) out.set(v.at, []);
-          if (!out.get(v.at).includes(said)) out.get(v.at).push(said);
+          say(v, name, what);
         }
       }
-      regs = new Map(); stack = [];
+      // (a Watcom routine keeps the registers it doesn't take or return something in)
+      const callee = args?.table.get(to);
+      if (callee) for (const r of ARGS) { if (callee.clobbers & BITS[r]) regs.delete(r); }
+      else regs = new Map();
+      stack = [];
     } else if (/^(mov|movzx|movsx)$/.test(m) && R16.test(a)) {
       // (mov ah, 0 widens AL: it stays what it is)
       if (!(/h$/.test(a) && b && Number(b) === 0)) regs.set(reg(a), value(b));
@@ -223,10 +370,11 @@ function meanings(insns, code, names, targets, first, end) {
  * insns: as in describe(); starts: where routines begin; skip: the program's entry; names: position -> the name of a
  * library routine. Returns Map position -> [sentences].
  */
-export function parameters(insns, starts, skip, names = new Map()) {
+export function parameters(insns, starts, skip, names = new Map(), watcom = false) {
   const calls = new Map(); // routine -> the calls to it
   for (const [p, { text, to }] of insns) if (to !== undefined && text.startsWith('call')) { if (!calls.has(to)) calls.set(to, []); calls.get(to).push(p); }
   const targets = new Set([...insns.values()].filter((i) => i.to !== undefined && !i.text.startsWith('call')).map((i) => i.to));
+  const table = watcom ? registers(insns, starts) : null;
   const out = new Map();
   for (const start of starts) {
     if (start === skip || !insns.has(start)) continue;
@@ -240,8 +388,10 @@ export function parameters(insns, starts, skip, names = new Map()) {
     const name = names.get(start), known = name && (own(PASCAL, name) ?? own(C, name));
     const framed = texts.slice(0, 4).some((t) => t === 'mov bp,sp' || t.startsWith('enter '));
 
+    // Watcom's register parameters; a library routine's are known by name, or of no interest
+    const inRegs = watcom && !name && calls.has(start) ? inRegisters(insns, code, table.get(start).live, names) : new Map();
     // how many bytes, and who removes them
-    let bytes = removed, convention = removed ? "which it removes (Pascal's convention)" : '';
+    let bytes = removed, convention = removed ? `which it removes (${watcom ? 'Watcom' : "Pascal"}'s convention)` : '';
     const end = removed ? first + removed : 0x100;
     const slots = framed ? accesses(insns, code, first, end) : new Map();
     if (!removed) {
@@ -259,13 +409,21 @@ export function parameters(insns, starts, skip, names = new Map()) {
     const results = (calls.get(start) ?? []).map((p) => resultRead(insns, p)).filter(Boolean);
     const sets = texts.some((t) => /^(mov|movzx|xor|add|sub|les|lds|lea|pop|inc|dec|and|or) (e?ax|al)\b|^(mul|imul|div|idiv|cbw|lods)/.test(t));
     const result = sets && results.length ? ['DX:AX', 'AX', 'AL'].find((w) => results.includes(w)) : null;
-    if (bytes) sentences.push(`${far ? 'Far' : 'Near'}, ${bytes} byte${bytes === 1 ? '' : 's'} of parameters${convention ? ', ' + convention : ''}`);
+    const where = inRegs.size ? 'Parameters in registers' + (bytes ? ', and ' : " (Watcom's convention)") : '';
+    const size = bytes ? `${bytes} byte${bytes === 1 ? '' : 's'} ${where ? 'on the stack' : 'of parameters'}${convention ? ', ' + convention : ''}` : '';
+    if (where || size) sentences.push(`${far ? 'Far' : 'Near'}, ${where ? where[0].toLowerCase() + where.slice(1) : ''}${size}`);
     if (result) sentences.push(`Returns a value in ${result}`);
     if (known) sentences.push(`Parameters: ${known.map((r) => (Array.isArray(r) ? r[0] : r)).join(', ')}`);
-    else if (bytes && slots.size) {
-      const means = name ? new Map() : meanings(insns, code, names, targets, first, first + bytes);
-      const pascal = removed > 0, list = [];
-      for (let at = first; at < first + bytes;) {
+    else if ((bytes && slots.size) || inRegs.size) {
+      const means = name ? new Map() : meanings(insns, code, names, targets, first, first + bytes, watcom ? { slots: inRegs, table } : null);
+      const pascal = removed > 0 && !watcom, list = [];
+      const described = (what, s, roles) => {
+        if (s.written) what += pascal ? ', written through (a var parameter, or a result)' : ', written through';
+        const role = [...new Set(roles)];
+        role.sort((a, b) => a.startsWith('probably ') - b.startsWith('probably ')); // (the certain ones first)
+        return role.length ? `${what} (${role.slice(0, 3).join(', ')})` : what;
+      };
+      for (let at = first; slots.size && at < first + bytes;) {
         const s = slots.get(at);
         if (!s) { // nothing reads it here
           let to = at + 2;
@@ -274,17 +432,16 @@ export function parameters(insns, starts, skip, names = new Map()) {
           at = to;
           continue;
         }
-        let what = s.kind ?? (s.size === 1 ? 'byte' : s.size === 2 ? 'word' : `${s.size} bytes`);
-        if (s.written) what += pascal ? ', written through (a var parameter, or a result)' : ', written through';
-        const role = [...new Set(Array.from({ length: s.size }, (_, k) => means.get(at + k) ?? []).flat())];
-        role.sort((a, b) => a.startsWith('probably ') - b.startsWith('probably ')); // (the certain ones first)
-        if (role.length) what += ` (${role.slice(0, 3).join(', ')})`;
-        list.push({ at, what });
+        const what = s.kind ?? (s.size === 1 ? 'byte' : s.size === 2 ? 'word' : `${s.size} bytes`);
+        list.push({ at, what: described(what, s, Array.from({ length: s.size }, (_, k) => means.get(at + k) ?? []).flat()) });
         at += s.size + (s.size & 1);
       }
       if (pascal) list.reverse(); // pushed first to last: the first is the highest
       // in the order of the source; the convention isn't known when nobody cleans up in sight
-      sentences.push(...list.map((x, i) => `${convention ? `Parameter ${i + 1}, ` : ''}[bp+${x.at}]: ${x.what}`));
+      // registers first, then the stack
+      const all = [...[...inRegs].map(([r, s]) => ({ where: s.name, what: described(s.kind, s, means.get(r) ?? []) })),
+        ...list.map((x) => ({ where: `[bp+${x.at}]`, what: x.what }))];
+      sentences.push(...all.map((x, i) => `${convention || inRegs.size ? `Parameter ${i + 1}, ` : ''}${x.where}: ${x.what}`));
     }
     if (sentences.length) out.set(start, sentences);
   }
