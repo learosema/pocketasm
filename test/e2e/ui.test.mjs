@@ -3403,6 +3403,25 @@ buf times 51 db 0`;
         await page.keyboard.press('Control+s');
         await inFolder('games/notes.txt', 'only here');
       });
+      it('Build with a source file of the disk open writes its program next to it, with its includes from there', async () => {
+        await outside('src/msg.inc', "msg db 'Hi$'\n");
+        await outside('src/hello.asm', "org 100h\n  mov dx, msg\n  mov ah, 9\n  int 21h\n  ret\ninclude 'MSG.INC'\n");
+        await look();
+        await row('src').click();
+        await row('hello.asm').click();
+        await page.waitForFunction(() => /\/SRC\/HELLO\.ASM$/.test(window.__pocketasm.activePath ?? ''), null, { timeout: 5000 }).catch(async () => assert.fail(`open: ${await page.evaluate(() => window.__pocketasm.activePath + ' | ' + document.getElementById('status').textContent)}`));
+        await page.click('#btn-build');
+        await says(/HELLO\.COM built, \d+ bytes/).catch(async () => assert.fail(`status: ${await page.textContent('#status')}`));
+        assert.deepEqual(await page.evaluate(async () => {
+          const src = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('src');
+          return [...new Uint8Array(await (await (await src.getFileHandle('HELLO.COM')).getFile()).arrayBuffer())];
+        }), [0xba, 0x08, 0x01, 0xb4, 0x09, 0xcd, 0x21, 0xc3, 0x48, 0x69, 0x24]);
+        await type("org 100h\n  mov ax, nothing\n");
+        await page.click('#btn-build');
+        await says(/HELLO\.ASM not built: line 2:/);
+        await row('src').click();
+      });
+
     });
 
     describe('instead of a project that would be too big', () => {

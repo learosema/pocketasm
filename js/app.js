@@ -4152,6 +4152,7 @@ function buildTarget(src, r) {
 }
 function build() {
   if (!project) return;
+  if ($('codemain').dataset.pane !== 'disasm' && diskTexts.has(activePath) && SOURCE_RE.test(activePath)) { buildOnDisk(activePath); return; }
   commitEditor();
   flushSettings();
   doAssemble(false);
@@ -4177,6 +4178,67 @@ function build() {
   status(`${baseOf(path)} built, ${r.bytes.length.toLocaleString('en')} byte${r.bytes.length === 1 ? '' : 's'}`, 'ok');
 }
 $('btn-build').addEventListener('click', build);
+
+/**
+ * Build for a source file on a disk: its program goes next to it, in the folder. Its include and incbin files are read
+ * from the disk too, relative to the including file, then to the disk's root.
+ */
+async function buildOnDisk(key) {
+  const p = project, entry = diskTexts.get(key), disk = p.meta.disks?.find((d) => d.id === entry.id);
+  if (!disk) return;
+  const may = askFor(disk, 'readwrite'); // (right away: the browser only asks shortly after a key or a click)
+  commitEditor();
+  const name = baseOf(key), { id, path: srcPath } = entry;
+  if (!(await may)) { status(`The browser may not write to ${diskName(disk)}: ${name} isn’t built`, 'err'); return; }
+  const read = new Map(); // DOS path on the disk -> its bytes, or null: there's none
+  const folder = (dos) => dos.slice(0, dos.lastIndexOf('\\') + 1);
+  let r, wanted;
+  do { // (the assembler can't wait: it says which files it needs, they're read, and it starts over)
+    wanted = new Set();
+    const find = (file, from) => {
+      const rel = file.replace(/\//g, '\\').replace(/^\.\\/, '').toUpperCase();
+      for (const at of [folder(from ?? srcPath) + rel, rel.replace(/^\\/, '')]) {
+        if (!read.has(at)) { wanted.add(at); return { file: at, data: new Uint8Array(0) }; }
+        if (read.get(at)) return { file: at, data: read.get(at) };
+      }
+      return null;
+    };
+    const include = (file, from) => {
+      const got = find(file, from), open = got && diskKey(id, got.file);
+      return got && { file: got.file, text: open && diskTexts.has(open) ? textOf(open) : new TextDecoder().decode(got.data) };
+    };
+    const binary = (file, from) => find(file, from)?.data ?? null;
+    try { r = assemble(textOf(key), { syntax: p.syntaxOf(key, syntax), include, binary }); } catch (e) { r = { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    for (const at of wanted) {
+      let f = null;
+      try { f = await machine.readDisk(id, at, TEXT_MAX); } catch { /* not a file, or not readable: not found */ }
+      read.set(at, f?.data ?? null);
+    }
+  } while (wanted.size);
+  if (project !== p) return;
+  if (!r.ok) {
+    const e = r.errors[0];
+    if (!e.file) { showTab('code'); openFile(key, { line: e.line }); }
+    status(`${name} not built: ${e.file ? `${e.file}, ` : ''}line ${e.line}: ${e.msg}`, 'err');
+    return;
+  }
+  if (!r.bytes.length) { status(`${name} makes no bytes: nothing to build`, 'err'); return; }
+  const stem = stemOf(key).toUpperCase().slice(0, 8);
+  const out = `${folder(srcPath)}${stem}.${r.format === 'mz' ? 'EXE' : r.org === 0x100 ? 'COM' : r.org === 0x7c00 ? 'IMG' : 'BIN'}`;
+  const outKey = diskKey(id, out), built = () => builtFiles()[outKey];
+  try {
+    const old = await machine.readDisk(id, out, PROGRAM_MAX);
+    if (old && !sameBytes(old.data, r.bytes) && built() !== checksum(old.data)
+      && !confirm(`There is a ${baseOf(outKey)} already, and Build didn’t write it (${old.size.toLocaleString('en')} bytes). Replace it with the program from ${name}?`)) { status(`${baseOf(outKey)} kept as it is`); return; }
+    saveDiskText(key, { ask: true });
+    if (!old) await machine.editDisk(id, 'make', folder(srcPath).slice(0, -1), baseOf(outKey), { data: r.bytes });
+    else if (!sameBytes(old.data, r.bytes)) await machine.editDisk(id, 'save', out, r.bytes, { force: true });
+  } catch (e) { status(`${dosKey(outKey)} isn’t written: ${e.message}`, 'err'); return; }
+  store.set(builtKey(), JSON.stringify({ ...builtFiles(), [outKey]: checksum(r.bytes) }));
+  diskFiles.delete(outKey);
+  explorer.disksChanged();
+  status(`${dosKey(outKey)} built, ${r.bytes.length.toLocaleString('en')} byte${r.bytes.length === 1 ? '' : 's'}`, 'ok');
+}
 $('btn-build-file').addEventListener('click', build);
 
 /** Ctrl+S: everything is saved automatically; this writes the pending changes right away. */
