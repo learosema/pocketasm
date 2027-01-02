@@ -2756,9 +2756,10 @@ function toggleTyping() {
 }
 $('run-keys').addEventListener('click', toggleTyping);
 {
-  const b = padButton('', 'type');
-  iconLabel(b, 'keyboard', 'Keyboard');
+  const b = padButton('', 'type'); // (first, and with its name: it was looked for after F1…, and taken for the on-screen keys' button)
+  iconLabel(b, 'keyboard', 'Keyboard', true);
   b.addEventListener('click', toggleTyping);
+  $('pad').prepend(b);
 }
 typingField.addEventListener('focus', () => { setTyping(true); placeEditing(); });
 typingField.addEventListener('blur', () => { setTyping(false); placeEditing(); });
