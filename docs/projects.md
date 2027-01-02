@@ -169,6 +169,8 @@ drive `D:`, or the next free letter; the project stays `C:`.
   a program (`.COM`, `.EXE`, `.IMG`) to see its disassembly, **Run** starts it (or a `.BAT`), in its own folder. It doesn't
   become the main file: **Restart** starts it again, **Run** at the top starts your main file. Text files open in the editor,
   others show a preview. **⋯** next to the drive opens its settings.
+- **Build** (Ctrl+Shift+B) with a source file of the disk open writes its `.COM` or `.EXE` next to it, in the folder;
+  `%include` and `incbin` files are found there. **Run** at the top still starts your project's main file.
 - **Editing files there** works as in an opened folder: what you type is saved straight to the folder on your device. New
   files and folders, and files you add, go into the folder that is selected (click the drive's heading for its top folder).
   You can rename files (not folders: browsers can't do that) and delete both. A deleted file is gone from your device.
