@@ -287,7 +287,8 @@ export class Batch {
     m.setProgramPath(path, psp);
     m.setCommandLine(rest, psp);
     m.dos.nextProgram(psp);
-    if (this.out && this.out.dev !== 'CON') { m.dos.handles[1] = this.out; m.x.pa_stdout_redirect(1); }
+    if (this.out && this.out.dev !== 'CON') m.dos.handles[1] = this.out;
+    m.dos.syncStd(m);
     this.s.program = { name, psp, helper, then };
     this.s.programs.push({ psp, key: src?.key ?? null, base: (psp + (src?.exe ? 0x10 : 0)) << 4 });
     m.onProgram?.(); // (before its first instruction)
@@ -307,7 +308,7 @@ export class Batch {
     if (!helper || helper === 'choice') this.s.level = code;
     if (!resident) this.s.programs = this.s.programs.filter((p) => p.psp !== psp);
     this.s.program = null;
-    this.m.x.pa_stdout_redirect(0);
+    this.m.redirect(false, false);
     this.inputBack();
     if (then && code === 1) this.delete(then);
   }

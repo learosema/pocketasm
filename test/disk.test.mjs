@@ -17,7 +17,7 @@ function folder(files) { const dir = new Dir(); for (const [path, data] of Objec
 function dosOn(dir) {
   const fs = new DosFs(), drive = new DiskDrive(dir, { readSync });
   fs.mount('D', drive);
-  const m = { cpu: { r: new Uint32Array(8), s: new Uint16Array([0x2000, 0, 0, 0x2000, 0, 0]) }, mem: new Uint8Array(0x100000), cf: false, setCarry(on) { m.cf = on; } };
+  const m = { cpu: { r: new Uint32Array(8), s: new Uint16Array([0x2000, 0, 0, 0x2000, 0, 0]) }, mem: new Uint8Array(0x100000), cf: false, setCarry(on) { m.cf = on; }, redirect() {} };
   fs.dta = { seg: 0x2000, off: 0x80 };
   const at = (off, n) => m.mem.slice(0x20000 + off, 0x20000 + off + n);
   let waits = 0;

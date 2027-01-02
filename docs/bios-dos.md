@@ -209,6 +209,7 @@ DOS functions read standard input and write standard output: see [Standard input
 | 2Ch | get the time | | CH = hour, CL = minute, DH = second, DL = 1/100 s |
 | 30h | DOS version | | AL = 5, AH = 0 (DOS 5.0) |
 | 35h | get interrupt vector | AL = number | ES:BX = handler |
+| 37h | switch character | AL = 00h get, 01h set | DL = `/`; setting it changes nothing |
 | 31h | end and stay resident (TSR) | AL = exit code, DX = paragraphs to keep (from the PSP) | see [Memory and programs](#memory-and-programs) |
 | 48h | allocate memory | BX = paragraphs | AX = segment; or CF = 1, AX = 8 and BX = the largest free block |
 | 49h | free memory | ES = segment | CF = 1, AX = 9: not a block |
@@ -221,6 +222,7 @@ DOS functions read standard input and write standard output: see [Standard input
 | 50h | set the current PSP | BX = PSP segment | (DOS-level: which program's PSP 51h/62h report and 4Ch ends) |
 | 51h | get the PSP segment | | BX = PSP segment of the running program |
 | 52h | list of lists | | ES:BX; the word at ES:[BX-2] is the first memory block's segment |
+| 58h | allocation strategy for 48h | AL = 00h get, 01h set BX: 0 first fit, 1 best fit, 2 last fit (the end of the last block that fits) | AX = strategy. AL = 02h, 03h (upper memory link): there are no upper memory blocks in DOS's chain (AL = 0; linking them fails) |
 | 55h | create a child PSP | DX = segment for it, SI = its memory top | a copy of the current PSP (parent = the current one), now the current PSP; when that "program" ends (4Ch), DOS goes to the terminate address in it (PSP:0Ah) with the parent current again (program loaders like Second Reality's use this) |
 | 62h | get the PSP segment | | BX = PSP segment of the running program |
 
@@ -262,6 +264,7 @@ output, error, AUX and PRN. Up to 20 handles can be open.
 | 4Fh | find next | | as 4Eh; CF and AX = 12h: no more files |
 | 56h | rename / move | DS:DX = old name, ES:DI = new name (same drive) | CF |
 | 57h | file date and time | BX = handle; AL = 0 get (→ CX time, DX date) / 1 set | CF |
+| 60h | canonical name | DS:SI = path, ES:DI = 128 bytes | the full path with drive, without `.` and `..`, in capitals; `*` becomes `?`s. The file needn't exist |
 | 5Bh | create a new file | as 3Ch, but fails if it exists | AX = handle, or CF (50h) |
 | 6Ch | extended open/create | DS:SI = name, BX = mode, CX = attributes, DX = action (bits 0–3: 0 fail / 1 open / 2 replace if it exists; bits 4–7: 0 fail / 1 create if not) | AX = handle, CX = 1 opened, 2 created, 3 replaced |
 
@@ -272,9 +275,10 @@ Error codes (AX when CF = 1): 1 invalid function, 2 file not found, 3 path not f
 ### Standard input and output
 
 Standard output (handle 1, and functions 02h, 06h, 09h) goes to the screen and to the console box under it.
-Handle 1 can be redirected to a file with 46h; functions 02h and 09h always write to the console.
+A program can point handle 1 somewhere else (46h, or closing it and opening a file): then these functions write there,
+as with `prog > out.txt`. The same goes for handle 0 and the input functions (01h, 06h, 07h, 08h, 0Ah, 0Bh).
 
-Standard input (handle 0, and functions 01h, 06h, 07h, 08h, 0Ah, 0Bh) comes from:
+Unless a program redirected it, standard input (handle 0, and functions 01h, 06h, 07h, 08h, 0Ah, 0Bh) comes from:
 
 - the **Standard input** file chosen in **⚙ Settings** (`pasm.json` `run.stdin`), if there is one: read like a redirected
   file (`prog < input.txt`), with the end of file after the last character (3Fh returns 0 bytes; 01h/07h/08h return 1Ah);

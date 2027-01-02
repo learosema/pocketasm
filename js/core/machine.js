@@ -136,6 +136,8 @@ export class Machine {
 
   /** Sets the carry flag that the current INT returns (for the DOS functions in dosfs.js). */
   setCarry(on) { this.x.pa_set_cf(on ? 1 : 0); }
+  /** Whether a program pointed standard input and output somewhere else than the console (dosfs.js). */
+  redirect(stdin, stdout) { this.x.pa_stdin_redirect(stdin ? 1 : 0); this.x.pa_stdout_redirect(stdout ? 1 : 0); }
 
   /** Standard input for the program: a string or bytes (read like a redirected file, EOF at the end), or null for the keyboard. */
   setStdin(data) {

@@ -765,10 +765,13 @@ void Machine::int10Palette(uint32_t al) {
 bool Machine::int21(uint32_t ah, uint32_t al) {
   uint32_t *r = cpu.r;
   if (int21Process(ah, al)) return true;
+  // a redirected input on a disk has to be read before a function takes from it
+  if (stdinFile && (ah == 0x01 || (ah >= 0x06 && ah <= 0x08) || ah == 0x0a || ah == 0x0b || ah == 0x0c) &&
+      host_dos(EV_STDIN_READY) == HOST_WAIT) { cpu.waiting = 3; return false; }
   switch (ah) {
     case 0x01: case 0x07: case 0x08: { // character input (from stdin: redirected or the keyboard)
       uint32_t k;
-      if (stdinRedirected) { uint8_t c; k = stdinGet(c) ? c : 0x1a; }
+      if (redirectedInput()) { uint8_t c; k = stdinGet(c) ? c : 0x1a; }
       else if (dosScan) { k = dosScan & 0xff; dosScan = 0; } // the second half of an extended key
       else {
         if (!keyLen) { cpu.waiting = 1; return false; }
@@ -783,17 +786,17 @@ bool Machine::int21(uint32_t ah, uint32_t al) {
       uint32_t dl = r[2] & 0xff;
       if (dl == 0xff) {
         uint8_t c;
-        if (!stdinRedirected && dosScan) { cpu.setReg(0, 1, dosScan & 0xff); dosScan = 0; cpu.setStackedFlags(ZF, 0); }
-        else if (stdinRedirected ? stdinGet(c) : keyLen > 0) { cpu.setReg(0, 1, stdinRedirected ? c : dosKey(keyPop())); cpu.setStackedFlags(ZF, 0); }
+        if (!redirectedInput() && dosScan) { cpu.setReg(0, 1, dosScan & 0xff); dosScan = 0; cpu.setStackedFlags(ZF, 0); }
+        else if (redirectedInput() ? stdinGet(c) : keyLen > 0) { cpu.setReg(0, 1, redirectedInput() ? c : dosKey(keyPop())); cpu.setStackedFlags(ZF, 0); }
         else { cpu.setReg(0, 1, 0); cpu.setStackedFlags(ZF, ZF); }
       } else stdoutChar(dl);
       break;
     }
     case 0x09: { uint32_t p = r[2] & 0xffff; for (int i = 0; i < 65536; i++) { uint32_t c = cpu.rb(DS, p++); if (c == 0x24) break; stdoutChar(c); } break; }
     case 0x0a: return bufferedInput();
-    case 0x0b: cpu.setReg(0, 1, (stdinRedirected ? stdinPos < stdinLen : keyLen > 0) ? 0xff : 0); break;
+    case 0x0b: cpu.setReg(0, 1, (stdinFile ? host_dos(EV_STDIN_READY) : stdinRedirected ? stdinPos < stdinLen : keyLen > 0) ? 0xff : 0); break;
     case 0x0c: // flush the keyboard buffer, then run input function AL
-      if (!stdinRedirected) keyLen = 0;
+      if (!redirectedInput()) keyLen = 0;
       if (al == 0x01 || al == 0x06 || al == 0x07 || al == 0x08 || al == 0x0a) { cpu.setReg(0, 2, (al << 8) | (r[2] & 0xff)); return int21(al, r[2] & 0xff); }
       cpu.setReg(0, 1, 0);
       break;
@@ -838,10 +841,10 @@ bool Machine::bufferedInput() {
   const uint32_t max = cpu.rb(DS, buf);
   if (!max) return true;
   uint32_t n = 0;
-  if (stdinRedirected) {
+  if (redirectedInput()) {
     uint8_t c = 0;
     while (n < max - 1 && stdinGet(c) && c != 13) { if (c == 10) continue; cpu.wb(DS, buf + 2 + n++, c); }
-    if (c == 13 && stdinPos < stdinLen && stdinBuf[stdinPos] == 10) stdinPos++;
+    if (!stdinFile && c == 13 && stdinPos < stdinLen && stdinBuf[stdinPos] == 10) stdinPos++;
   } else {
     const int len = lineEdit(max - 1);
     if (len < 0) return false;
@@ -892,7 +895,19 @@ bool Machine::deviceIo(uint32_t ah, int dev) {
   return true;
 }
 
-/** A character for standard output: the screen, or the file that a batch file redirected it to (dosfs.js writes it). */
+bool Machine::stdinGet(uint8_t &c) {
+  if (stdinFile) {
+    const int32_t r = host_dos(EV_STDIN);
+    if (r < 0 || r > 0xff) return false;
+    c = uint8_t(r);
+    return true;
+  }
+  if (stdinPos >= stdinLen) return false;
+  c = stdinBuf[stdinPos++];
+  return true;
+}
+
+/** A character for standard output: the screen, or where handle 1 points to (dosfs.js writes it). */
 void Machine::stdoutChar(uint32_t c) {
   if (!stdoutRedirected || !host_dos(EV_STDOUT | int32_t(c & 0xff))) dosChar(c);
 }
