@@ -477,6 +477,7 @@ function disassembleExe(bytes, name, dataFile, library, similar, guess, classify
     // Tables of offsets (routines called through them, wherever they lie): words one after the other that point into a
     // code segment, most of them to what the model takes for code. What is found there can be followed by more code, so
     // both take turns.
+    const said = new Map(); // (asking takes time, and many words point to the same places)
     for (let before = -1; before !== found.size;) {
       looks();
       before = found.size;
@@ -487,7 +488,15 @@ function disassembleExe(bytes, name, dataFile, library, similar, guess, classify
           const entries = new Set();
           for (let e = o; into(e); e += 2) entries.add(sg * 16 + word(e));
           if (entries.size < 2) continue;
-          const code = [...entries].filter((p) => insns.has(p) || (at(p) !== 0 && at(p) !== 0x90 && at(p) !== 0xcc && p - sg * 16 >= 0 && classify({ at, N, insns, owner, relocAt }, sg, p - sg * 16, false, SURE)));
+          const looksRight = (p) => {
+            if (insns.has(p)) return true;
+            const ip = p - sg * 16, key = sg * N + p;
+            if (ip < 0 || at(p) === 0 || at(p) === 0x90 || at(p) === 0xcc) return false;
+            let yes = said.get(key);
+            if (yes === undefined) said.set(key, (yes = classify({ at, N, insns, owner, relocAt }, sg, ip, false, SURE)));
+            return yes;
+          };
+          const code = [...entries].filter(looksRight);
           if (code.length < TABLE * entries.size) continue; // numbers that only look like offsets (a sine table, row offsets)
           for (const p of code) take(sg, p, false, SURE);
         }
