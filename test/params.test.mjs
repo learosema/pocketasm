@@ -1,13 +1,13 @@
 // params.js: what parameters a disassembled program's routines take (#262).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { parameters } from '../js/params.js';
+import { parameters, isWatcom } from '../js/params.js';
 import { disassembleToSource } from '../js/disasm-source.js';
 import { disasm } from '../js/disasm.js';
 import { ok } from './helpers.mjs';
 
 /** What parameters() says about the routine at label `r` of a program: `main` calls it, names: label -> library name. */
-function told(src, names = {}, label = 'r') {
+function told(src, names = {}, label = 'r', watcom = false) {
   const r = ok('org 100h\n' + src);
   const insns = new Map(), at = (l) => r.symbols.get(l).v;
   for (let p = 0x100; p < 0x100 + r.bytes.length;) {
@@ -16,7 +16,7 @@ function told(src, names = {}, label = 'r') {
     p += d.len;
   }
   const starts = new Set([0x100, ...[...insns.values()].filter((i) => i.text.startsWith('call')).map((i) => i.to)]);
-  return (parameters(insns, starts, 0x100, new Map(Object.entries(names).map(([l, n]) => [at(l), n]))).get(at(label)) ?? []).join('\n');
+  return (parameters(insns, starts, 0x100, new Map(Object.entries(names).map(([l, n]) => [at(l), n])), watcom).get(at(label)) ?? []).join('\n');
 }
 const frame = (body, ret = 'ret') => `r:\n push bp\n mov bp, sp\n ${body}\n pop bp\n ${ret}\n`;
 
@@ -73,6 +73,33 @@ describe("routines' parameters: meaning, from library routines they're passed to
   });
   it("a library routine's own parameters are listed by name", () => {
     assert.match(told(src('', 'ret 4').replace('goto:', 'x:'), { r: 'Crt_GotoXY' }), /\nParameters: column, row$/);
+  });
+});
+
+describe("routines' parameters: Watcom's registers", () => {
+  const regs = (routine, names) => told(` call r\n ret\nr:\n ${routine}\nf:\n mov bx, ax\n ret\n`, names, 'r', true).split('\n');
+  it('what is read before it is set; a pushed register that is popped again is only saved', () => {
+    assert.deepEqual(regs('push bx\n push si\n mov si, ax\n mov [si], dl\n pop si\n pop bx\n ret'),
+      ["Near, parameters in registers (Watcom's convention)", 'Parameter 1, AX: a near pointer, written through', 'Parameter 2, DL: byte']);
+  });
+  it('pairs: far pointers (through ES or DS) and 32-bit numbers', () => {
+    assert.deepEqual(regs('mov ds, cx\n mov cl, [bx]\n mov es, dx\n mov si, ax\n mov byte [es:si], 0\n ret').slice(1),
+      ['Parameter 1, DX:AX: a far pointer, written through', 'Parameter 2, CX:BX: a far pointer']);
+    assert.deepEqual(regs('add ax, bx\n adc dx, cx\n ret').slice(1), ['Parameter 1, DX:AX: a 32-bit number', 'Parameter 2, CX:BX: a 32-bit number']);
+  });
+  it('the rest on the stack, after the registers, in ascending order', () => {
+    assert.deepEqual(regs('push bp\n mov bp, sp\n add ax, dx\n add ax, bx\n add ax, cx\n add ax, [bp+4]\n pop bp\n ret 2').slice(0, 2),
+      ["Near, parameters in registers, and 2 bytes on the stack, which it removes (Watcom's convention)", 'Parameter 1, AX: word']);
+  });
+  it('through the routines it calls, with their names for the parameters', () => {
+    assert.deepEqual(regs('jmp f').slice(1), ['Parameter 1, AX: word']);
+    assert.deepEqual(regs('call delay\n ret\ndelay:\n push ax\n pop ax\n mov cx, ax\n ret', { delay: 'delay' }).slice(1), []);
+    assert.deepEqual(regs('mov si, ax\n call delay\n ret\ndelay:\n mov cx, ax\n ret', { delay: 'delay' }).slice(1), ["Parameter 1, AX: word (delay's milliseconds)"]);
+  });
+  it('only in a program with Watcom\'s runtime', () => {
+    assert.equal(told(' call r\n ret\nr:\n mov bx, ax\n ret\n'), '');
+    assert.ok(isWatcom(new TextEncoder().encode('..Open Watcom C/C++16 Run-Time system')));
+    assert.ok(!isWatcom(new TextEncoder().encode('Borland C++ - Copyright 1991')));
   });
 });
 

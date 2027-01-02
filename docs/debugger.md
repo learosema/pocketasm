@@ -105,8 +105,9 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   real, an FPU number. Pascal's parameters are numbered first to last as in the source (the first is at the highest
   `[bp+…]`), C's the other way round. A parameter passed on to a library routine known by name gets that routine's word
   for it (`byte (Crt_GotoXY's column)`), marked **probably** when it's changed on the way. Names can't be recovered,
-  types of the same size (`integer`, `word`) can't be told apart, and parameters in registers (Watcom's default) aren't
-  described.
+  and types of the same size (`integer`, `word`) can't be told apart. In a program made by Watcom C (its runtime says
+  so), parameters in registers are described too, Watcom's default: `Parameter 1, DX:AX: a far pointer`, from what a
+  routine reads before setting it.
 - **Library routines** in an `.EXE` are recognised by their bytes and get their names (`memcpy_2999_0189`), with a
   comment above them: those of the runtime libraries of Borland Pascal 7.01 (Crt, Dos, Graph and the other units; those of
   System are all just named `System`), Borland C++ 3 (also its class libraries and Turbo Vision), Microsoft QuickC 2 and QuickBASIC 4.5,

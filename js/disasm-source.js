@@ -19,6 +19,7 @@ import { disasm } from './disasm.js';
 import { assemble } from './asm.js';
 import { segmentsAt } from './exe-segments.js';
 import { describe, textFrom } from './describe.js';
+import { isWatcom } from './params.js';
 
 const PREFIX = new Set([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf2, 0xf3]);
 const h4 = (v) => v.toString(16).padStart(4, '0');
@@ -153,7 +154,8 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
     if (!good) asDb.add(a);
   }
   const does = describe(new Map([...insns].map(([a, d]) => [a, { text: d.text, len: d.len, to: d.target }])),
-    entry, [...handlers, ...[...tables.values()].flat()], handlers, (a, dx, stop) => textFrom((i) => (inFile(dx + i) ? at(dx + i) : undefined), stop)); // (DS is CS)
+    entry, [...handlers, ...[...tables.values()].flat()], handlers, (a, dx, stop) => textFrom((i) => (inFile(dx + i) ? at(dx + i) : undefined), stop), // (DS is CS)
+    undefined, isWatcom(bytes));
   let text = '', ok = false;
   for (let pass = 0; pass < 40; pass++) {
     const lines = [], lineAddr = []; // the source lines, and the file address of each statement line
@@ -590,7 +592,7 @@ function disassembleExe(bytes, name, dataFile, library) {
   })), cs0 * 16 + ip0, entries, [...guessed].filter((p) => !jumpedTo.has(p)), (p, dx, stop) => {
     const S = known.get(p)?.ds;
     return typeof S === 'number' ? textFrom((i) => (S * 16 + dx + i < N ? at(S * 16 + dx + i) : undefined), stop) : null;
-  }, libraryNames);
+  }, libraryNames, isWatcom(bytes));
 
   const imgSegs = segList.filter((v) => v * 16 < N);
   let text = '', ok = false;
