@@ -369,7 +369,7 @@ dialog.dlg::backdrop { background: var(--backdrop); }
 
 /* settings */
 #settings { height: fit-content; max-height: 90vh; }
-#settings h2, #about h2, #toobig h2 { margin: 0; font-size: 16px; }
+#settings h2, #about h2, #toobig h2, #openfile h2 { margin: 0; font-size: 16px; }
 .settings-body { overflow: auto; padding: 4px 18px 20px; }
 .settings-body h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 16px 0 8px; }
 fieldset.choice { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 8px 12px 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
@@ -619,8 +619,8 @@ dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, ca
 #speed, #sw-speed { min-width: 10em; font-variant-numeric: tabular-nums; }
 
 /* Help → About; on phones, the last line of the settings opens it */
-dialog#toobig { height: fit-content; max-height: 90vh; width: min(560px, calc(100vw - 16px)); }
-#toobig h2 { min-width: 0; overflow-wrap: anywhere; }
+dialog#toobig, dialog#openfile { height: fit-content; max-height: 90vh; width: min(560px, calc(100vw - 16px)); }
+#toobig h2, #openfile h2 { min-width: 0; overflow-wrap: anywhere; }
 .toobig-body { overflow: auto; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 10px; }
 .toobig-body p { margin: 0; }
 .toobig-body button { flex: none; }
