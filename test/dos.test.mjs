@@ -645,4 +645,14 @@ hit db 0`);
     assert.equal(own.m.mem[(own.m.loadSeg << 4) + own.r.symbols.get('hit').v], 1);
     assert.equal(run('org 100h\n  int3\n  ret').res, 'breakpoint');
   });
+
+  it('remembers the last file a program looked for and didn\'t find (#186)', () => {
+    const src = (body) => `org 100h\n${body}\n  mov ax, 4C02h\n  int 21h\na db 'data\\u2a.00m', 0\nb db 'made.txt', 0`;
+    const open = (name) => `  mov dx, ${name}\n  mov ax, 3D00h\n  int 21h`;
+    const { m } = run(src(open('a')), { setup: (m) => m.dos.mount('C', new Drive()) });
+    assert.deepEqual([m.dos.missing.path, m.dos.missing.cwd], ['C:\\DATA\\U2A.00M', 'C:\\']);
+    // one that's created afterwards isn't missing
+    const made = run(src(`${open('b')}\n  xor cx, cx\n  mov ah, 3Ch\n  int 21h`), { setup: (m) => m.dos.mount('C', new Drive()) });
+    assert.equal(made.m.dos.missing, null);
+  });
 });

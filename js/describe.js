@@ -1,10 +1,14 @@
 // describe.js - what a disassembled program does, as comments for its source (disasm-source.js).
 //
-// Facts only: an interrupt or a port gets a comment where the register that selects the function (AH, DX, ...) is known.
+// Facts: an interrupt or a port gets a comment where the register that selects the function (AH, DX, ...) is known.
+// Guesses, marked "probably": a few patterns, such as a loop that waits for the vertical retrace.
 // 1. Values: AX, BX, CX, DX, DS and ES are followed through the program. Where paths meet, a value stays only if all of
 //    them agree; after a call nothing is known.
 // 2. Lines: `int 0x21` with AH = 3Dh is "DOS: open a file".
-// 3. Routines: what their own lines do, what the routines they call do, and how many places call them.
+// 3. Routines: what their own lines do, what the routines they call do, and how many places call them; and the
+//    parameters they take (params.js).
+
+import { parameters } from './params.js';
 
 const h2 = (v) => v.toString(16).toUpperCase().padStart(2, '0') + 'h';
 const list = (text) => new Map(text.trim().split('\n').map((l) => { const m = /^\s*([0-9A-F]+) (.*)$/.exec(l); return [parseInt(m[1], 16), m[2]]; }));
@@ -390,6 +394,35 @@ function line(text, s, textAt) {
   return null;
 }
 
+/* ------------------------------------------------------------------ patterns (guesses) */
+
+const SCREEN = new Set([0xa000, 0xb800, 0xb000]);
+
+/** Map position -> what the instructions there probably do, from how they're used together. */
+function patterns(insns, states) {
+  const found = new Map();
+  const jumps = [...insns].filter(([p, { text, to }]) => to !== undefined && to <= p && !text.startsWith('call'));
+  const inLoop = (p) => jumps.some(([q, { to }]) => to <= p && p < q);
+  let timer = false;
+  for (const [p, { text, len }] of [...insns].sort((a, b) => a[0] - b[0])) {
+    const s = states.get(p), m = /^(?:rep )?(movs|stos|outs)[bwd]$|^(in|out) (\w+),(\w+)$/.exec(text);
+    if (!m) continue;
+    const port = m[2] === 'in' ? m[4] : m[3], n = port === 'dx' ? word(s, 6) : Number(port);
+    if (m[2] === 'in' && n === 0x3da) {
+      // in al,dx / test al,8 / jz back
+      const test = insns.get(p + len), jump = test && insns.get(p + len + test.len);
+      const bit = /^(?:test|and) al,(\w+)$/.exec(test?.text ?? '');
+      if (bit && Number(bit[1]) === 8 && jump && jump.to === p) found.set(p, 'waits for the vertical retrace');
+    } else if (m[2] === 'out' && n === 0x3c9 && inLoop(p)) found.set(p, 'sets the palette');
+    else if (m[2] === 'out' && n === 0x40 && !timer) { timer = true; found.set(p, 'changes how often the timer ticks'); }
+    else if (!text.startsWith('rep ')) continue;
+    else if (m[1] === 'outs' && word(s, 6) === 0x3c9) found.set(p, 'sets the palette');
+    else if (m[1] === 'movs' && SCREEN.has(s[ES]) && s[DS] !== s[ES]) found.set(p, 'copies a block to the screen');
+    else if (m[1] === 'stos' && SCREEN.has(s[ES])) found.set(p, word(s, 0) === 0 && s[ES] === 0xa000 ? 'clears the screen' : 'fills screen memory');
+  }
+  return found;
+}
+
 /* ------------------------------------------------------------------ routines */
 
 const MAX = 6, MAX_CALLED = 4; // what a summary lists at most: of the routine itself, and of those it calls
@@ -398,24 +431,29 @@ const MAX = 6, MAX_CALLED = 4; // what a summary lists at most: of the routine i
 function sentence(facts, max) {
   const groups = new Map();
   for (const { group, what } of facts.slice(0, max)) groups.set(group, [...(groups.get(group) ?? []), what]);
-  const verb = { uses: 'Uses', usually: 'Uses (usually)' };
+  const verb = { uses: 'Uses', usually: 'Uses (usually)', probably: 'Probably:' };
   return [...groups].map(([g, w]) => `${verb[g] ?? g + ':'} ${w.join(', ')}`).join('. ') + (facts.length > max ? ', ...' : '');
 }
 
 /**
  * insns, entry, roots: see values(); routines: positions where routines start besides the call targets and the entry;
- * textAt(position, dx, end): the text at DS:DX there up to the byte `end`, or null.
+ * textAt(position, dx, end): the text at DS:DX there up to the byte `end`, or null; names:
+ * position -> the name of a library routine; watcom: the program has Watcom C's runtime.
  * Returns { lines: Map position -> comment, routines: Map position -> [sentences], states (see values()) }.
  */
-export function describe(insns, entry, roots, routines, textAt) {
+export function describe(insns, entry, roots, routines, textAt, names, watcom) {
   const states = values(insns, entry, roots);
   const facts = new Map(), lines = new Map();
   for (const [p, { text }] of insns) {
     if (!/^(int|in|out|mov [de]s,)/.test(text)) continue;
     const f = line(text, states.get(p), (dx, end) => textAt(p, dx, end));
     if (!f) continue;
-    facts.set(p, f);
+    facts.set(p, [f]);
     lines.set(p, f.line ?? `${f.group}: ${f.what}${f.more ?? ''}`);
+  }
+  for (const [p, what] of patterns(insns, states)) {
+    facts.set(p, [...(facts.get(p) ?? []), { group: 'probably', what }]);
+    lines.set(p, `${lines.has(p) ? lines.get(p) + '; ' : ''}probably ${what}`);
   }
 
   const calls = new Map(); // routine -> number of calls
@@ -437,10 +475,11 @@ export function describe(insns, entry, roots, routines, textAt) {
       }
     }
     const found = new Map();
-    for (const p of at.sort((a, b) => a - b)) { const f = facts.get(p); found.set(f.group + f.what, f); }
+    for (const p of at.sort((a, b) => a - b)) for (const f of facts.get(p)) found.set(f.group + f.what, f);
     own.set(start, found); callees.set(start, next);
   }
 
+  const takes = parameters(insns, starts, entry, names, watcom);
   const out = new Map();
   for (const start of starts) {
     const mine = own.get(start), theirs = new Map(), seen = new Set([start]);
@@ -460,6 +499,7 @@ export function describe(insns, entry, roots, routines, textAt) {
     if (mine.size) text.push(sentence([...mine.values()], MAX));
     if (theirs.size) text.push('Through routines it calls: ' + sentence([...theirs.values()], MAX_CALLED));
     if (n) text.push(`Called from ${n === 1 ? '1 place' : n + ' places'}`);
+    text.push(...(takes.get(start) ?? []));
     if (text.length) out.set(start, text);
   }
   return { lines, routines: out, states };

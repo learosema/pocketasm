@@ -299,6 +299,26 @@ describe('UI (browser)', { skip: skipReason }, () => {
         assert.ok(!(await app(page, (p) => p.machine.muted)));
       });
 
+      it('a program that ends with an error code: the status line names the file it didn\'t find (#186)', async () => {
+        const fresh = await openApp(browser, server.url);
+        await setSource(fresh, "org 100h\n  mov dx, f\n  mov ax, 3D00h\n  int 21h\n  mov ax, 4C02h\n  int 21h\nf db 'U2A.00M', 0\n");
+        await run(fresh);
+        await fresh.waitForFunction(() => /it looked for C:\\U2A\.00M, which isn't there \(it ran in C:\\\)/.test(document.querySelector('#status').textContent));
+        await fresh.context().close();
+      });
+
+      it('starts the audio output in the click on Run itself, as Safari wants it (#245)', async () => {
+        const fresh = await openApp(browser, server.url, { init: () => {
+          window.AudioContext = class extends AudioContext { constructor(...a) { super(...a); window.__audioMadeIn = window.event?.type ?? 'later'; } };
+        } });
+        await setSource(fresh, 'org 100h\n  ret\n');
+        await fresh.waitForFunction(() => window.__pocketasm.result?.ok);
+        await fresh.click('#btn-pause');
+        assert.equal(await fresh.evaluate(() => window.__audioMadeIn), 'click');
+        assert.deepEqual(fresh.errors, []);
+        await fresh.context().close();
+      });
+
       it('sends the PC speaker samples to the audio worklet while the melody plays', async () => {
         await setSource(page, EXAMPLES.find((e) => e.id === 'music').code);
         await run(page);
@@ -470,6 +490,9 @@ describe('UI (browser)', { skip: skipReason }, () => {
       await page.click('#about-copy');
       await page.waitForFunction(() => document.querySelector('#about-copied').textContent === 'Copied');
       assert.match(await page.evaluate(() => window.copied), /^PocketASM \(local copy\)\nMozilla/);
+      // (the tests block service workers, so there's nothing to look with)
+      await page.click('#about-update');
+      await page.waitForFunction(() => /Reloading the page|Couldn't check/.test(document.querySelector('#about-updated').textContent));
       await page.keyboard.press('Escape');
       assert.ok(await page.locator('#about').isHidden());
       await page.click('#btn-settings');
@@ -749,6 +772,42 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await inView(340, 'tablet');
     await page.evaluate(() => document.activeElement.blur());
     assert.ok((await cursor()).to > 600, 'without the focus, the page has its height back');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  it('tablet held sideways: a key among the on-screen keys opens the device\'s keyboard, the screen stays above it (#244)', async () => {
+    const page = await openApp(browser, server.url, { width: 1180, height: 820, touch: true, init: () => {
+      let h = 0;
+      const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+      Object.defineProperty(visualViewport, 'height', { get() { return real.call(this) - h; } });
+      window.keyboardHeight = (n) => { h = n; visualViewport.dispatchEvent(new Event('resize')); };
+    } });
+    await setSource(page, 'org 100h\n  mov ah, 0\n  int 16h\n  mov [0FFEh], ax\n  jmp $\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
+    const key = page.locator('#pad .type');
+    assert.ok(await page.locator('#run-keys').isHidden() && await key.isVisible());
+    // it's the first of the keys, with its name; a long press on the picture selects nothing; no Build button here
+    assert.equal(await key.textContent(), ' Keyboard');
+    assert.ok(await key.evaluate((b) => b === document.querySelector('#pad').firstElementChild));
+    assert.equal(await page.locator('#screen').evaluate((c) => getComputedStyle(c).userSelect), 'none');
+    assert.ok(await page.locator('#btn-build').isHidden());
+    assert.equal(await page.locator('#pad [data-code=ArrowUp]').first().evaluate((b) => getComputedStyle(b).userSelect), 'none');
+    await key.tap();
+    await page.evaluate(() => window.keyboardHeight(400));
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'typing');
+    const s = await page.locator('#screen').boundingBox();
+    assert.ok(s.height > 150 && s.y + s.height <= 420, JSON.stringify(s));
+    assert.ok(await page.locator('#pad').isHidden());
+    await page.tap('#screen');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'typing', 'a tap on the picture keeps the keyboard open');
+    await page.keyboard.insertText('x');
+    await page.waitForFunction(() => { const m = window.__pocketasm.machine.mem, b = window.__pocketasm.machine.loadSeg << 4; return m[b + 0xffe] === 0x78; });
+    await page.evaluate(() => { document.activeElement.blur(); window.keyboardHeight(0); });
+    assert.ok(await page.locator('#pad').isVisible());
+    assert.equal(await page.evaluate(() => document.body.style.height), '', 'the page has its height back');
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });
@@ -1235,6 +1294,27 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await cursor('none');
     await page.click('#btn-pause');
     await cursor('');
+    await page.context().close();
+  });
+
+  it('touch mouse: a key below the screen switches Touchpad and Direct while a program uses the mouse (#194)', async () => {
+    const page = await openApp(browser, server.url, { width: 390, height: 844, touch: true });
+    const key = page.locator('#pad .mousemode');
+    await setSource(page, 'org 100h\n  xor ax, ax\n  int 33h\n  jmp $\n');
+    await page.waitForFunction(() => window.__pocketasm.result?.ok);
+    await run(page);
+    await key.waitFor();
+    assert.equal(await key.textContent(), 'Mouse: Touchpad');
+    await key.tap();
+    assert.equal(await key.textContent(), 'Mouse: Direct');
+    assert.equal(await app(page, (p) => p.touchMode), 'direct');
+    assert.equal(await page.evaluate(() => localStorage.getItem('pocketasm.touchmouse')), 'direct');
+    assert.equal(await page.inputValue('#set-touch'), 'direct');
+    // it stays when a connected keyboard hides the other keys
+    await page.locator('#screen').focus();
+    await page.keyboard.press('q');
+    assert.ok(await key.isVisible() && await page.locator('#pad [data-code=Enter]').isHidden());
+    assert.deepEqual(page.errors, []);
     await page.context().close();
   });
 
@@ -1807,6 +1887,24 @@ idtr:   dw idt_end - idt - 1
     await page.context().close();
   });
 
+  it('an .EXE with a lot of data behind its program: the source includes it from a .DAT file, and matches (#181)', async () => {
+    const page = await openApp(browser, server.url);
+    const exe = [...assemble('..start:\n  mov ax, 4C00h\n  int 21h', { syntax: 'nasm', format: 'mz' }).bytes];
+    await app(page, `(p) => { const b = new Uint8Array(${exe.length} + 70000).fill(7); b.set(${JSON.stringify(exe)}); p.project.write('DEMO.EXE', b); p.explorer.render(); p.openFile('DEMO.EXE'); }`);
+    await page.click('#pairbar [data-pair=create]');
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'DEMO.ASM');
+    assert.match(await app(page, (p) => p.editor.value), /incbin 'DEMO\.DAT'/);
+    assert.equal(await app(page, (p) => p.project.read('DEMO.DAT').length), 70000);
+    await app(page, (p) => p.openFile('DEMO.EXE'));
+    await page.waitForFunction(() => document.getElementById('pairbar').hidden || /builds exactly this file/.test(document.getElementById('pairbar').textContent));
+    // the data changes: the source builds something else now
+    await app(page, (p) => p.project.write('DEMO.DAT', new Uint8Array(70000)));
+    await app(page, (p) => p.openFile('DEMO.EXE'));
+    await page.waitForFunction(() => /doesn’t build DEMO\.EXE/.test(document.getElementById('pairbar').textContent));
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   it('a big executable: the page stays usable while it is disassembled, and the editor draws only the lines in view', async () => {
     const page = await openApp(browser, server.url);
     let src = 'org 100h\n';
@@ -2374,6 +2472,32 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
     await page.context().close();
   });
 
+  it('a source file opened from the system: offers to open its folder, where Build writes next to it; a known folder opens directly', async () => {
+    const page = await openApp(browser, server.url, { init: () => {
+      Object.defineProperty(window, 'launchQueue', { configurable: true, value: { setConsumer: (f) => { window.__launch = f; } } });
+      window.showDirectoryPicker = async (o) => { window.__startIn = o.startIn?.name; return (await navigator.storage.getDirectory()).getDirectoryHandle('asm'); };
+    } });
+    const open = () => page.evaluate(async () => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('asm', { create: true });
+      const file = await dir.getFileHandle('mode13.asm', { create: true });
+      const w = await file.createWritable(); await w.write('org 100h\n  ret\n'); await w.close();
+      await window.__launch({ files: [file] });
+    });
+    await open();
+    assert.ok(await page.locator('#openfile').isVisible());
+    assert.match(await page.textContent('#openfile'), /Open mode13\.asm.*Open its folder.*Only copy it into/s);
+    await page.click('#openfile-folder');
+    await page.waitForFunction(() => window.__pocketasm.project?.name === 'asm' && window.__pocketasm.activePath === 'mode13.asm');
+    assert.equal(await page.evaluate(() => window.__startIn), 'mode13.asm', 'the picker starts in the file\'s folder');
+    // again: the folder is known
+    await app(page, (p) => p.openFile('main.asm'));
+    await open();
+    assert.ok(await page.locator('#openfile').isHidden());
+    await page.waitForFunction(() => window.__pocketasm.activePath === 'mode13.asm');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   describe('a folder of the device as project', () => {
     let page;
     const onHost = (path) => page.evaluate(async (path) => {
@@ -2418,6 +2542,12 @@ msg db 'Hi from an EXE$'`, { syntax: 'fasm' });
       let text = null;
       for (let i = 0; i < 30 && !/edited/.test(text || ''); i++) { await page.waitForTimeout(100); text = await onHost('game.asm'); }
       assert.match(text, /edited in PocketASM/);
+    });
+
+    it('a program that ends soon after it missed a .cfg file: the status line says the browser may hide it (#242)', async () => {
+      await setSource(page, "org 100h\n  mov dx, f\n  mov ax, 3D00h\n  int 21h\n  ret\nf db 'DUNE.CFG', 0\n");
+      await run(page);
+      await page.waitForFunction(() => /it looked for C:\\DUNE\.CFG.*the browser hides \.cfg files/.test(document.querySelector('#status').textContent));
     });
 
     const writeProgram = (name, text) => `org 100h
@@ -3304,6 +3434,25 @@ buf times 51 db 0`;
         await page.keyboard.press('Control+s');
         await inFolder('games/notes.txt', 'only here');
       });
+      it('Build with a source file of the disk open writes its program next to it, with its includes from there', async () => {
+        await outside('src/msg.inc', "msg db 'Hi$'\n");
+        await outside('src/hello.asm', "org 100h\n  mov dx, msg\n  mov ah, 9\n  int 21h\n  ret\ninclude 'MSG.INC'\n");
+        await look();
+        await row('src').click();
+        await row('hello.asm').click();
+        await page.waitForFunction(() => /\/SRC\/HELLO\.ASM$/.test(window.__pocketasm.activePath ?? ''), null, { timeout: 5000 }).catch(async () => assert.fail(`open: ${await page.evaluate(() => window.__pocketasm.activePath + ' | ' + document.getElementById('status').textContent)}`));
+        await page.click('#btn-build');
+        await says(/HELLO\.COM built, \d+ bytes/).catch(async () => assert.fail(`status: ${await page.textContent('#status')}`));
+        assert.deepEqual(await page.evaluate(async () => {
+          const src = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('dos')).getDirectoryHandle('src');
+          return [...new Uint8Array(await (await (await src.getFileHandle('HELLO.COM')).getFile()).arrayBuffer())];
+        }), [0xba, 0x08, 0x01, 0xb4, 0x09, 0xcd, 0x21, 0xc3, 0x48, 0x69, 0x24]);
+        await type("org 100h\n  mov ax, nothing\n");
+        await page.click('#btn-build');
+        await says(/HELLO\.ASM not built: line 2:/);
+        await row('src').click();
+      });
+
     });
 
     describe('instead of a project that would be too big', () => {

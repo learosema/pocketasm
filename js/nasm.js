@@ -99,6 +99,11 @@ function callArgs(text, at) {
   return { args: null, end: text.length };
 }
 
+// incbin "name"[, start[, length]] -> file "name"[:start][, length]
+const included = (s) => s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?(?:times\\s+.+?\\s+)?)incbin\\s+('[^']*'|"[^"]*")\\s*(.*)$`, 'i'), (_, pre, name, rest) => {
+  const [start, length] = rest.trim().startsWith(',') ? splitTop(rest.trim().slice(1)).map((x) => x.trim()) : [];
+  return `${pre}file ${name}${start ? `:${start}` : ''}${length ? `, ${length}` : ''}`;
+});
 // resb/resw/resd/resq/rest -> rb/rw/rd/rq/rt
 const reserve = (s) => s.replace(new RegExp(`^(\\s*(?:${IDENT}\\s*:?\\s+)?(?:times\\s+.+?\\s+)?)res([bwdqt])\\b`, 'i'), (_, pre, k) => `${pre}r${k.toLowerCase()}`);
 
@@ -396,7 +401,7 @@ export class NasmLines {
     if ((m = new RegExp(`^(${IDENT})\\s+(istruc\\s.*)$`, 'i').exec(t))) return `${m[1]}: ${m[2]}`;
     if ((m = new RegExp(`^((?:${IDENT}\\s*:\\s*)?at\\s+[^,]+,)(.+)$`, 'i').exec(t))) return m[1] + this.translate(m[2], no);
 
-    return reserve(s);
+    return this.fasm ? included(reserve(s)) : reserve(s);
   }
 }
 
@@ -650,7 +655,7 @@ function toFasmLines(lines, known = null, hard = hardBlocks(lines)) {
     if (params || loops || loop) {
       if (/^%endmacro\b/i.test(t)) { out.push('}'); params = null; return; }
       const brackets = /^\[\s*((?:bits|org|section|segment|absolute|global|extern|cpu|default)\b.*?)\s*\]$/i.exec(t);
-      const named = outsideText(brackets ? brackets[1] : params ? reserve(s) : s, (code) => code.replace(LOCAL, (_, n) => '..' + n)
+      const named = outsideText(brackets ? brackets[1] : params ? included(reserve(s)) : s, (code) => code.replace(LOCAL, (_, n) => '..' + n)
         // (a parameter next to a word needs FASM's # between them; there's nothing for %0 and lists)
         .replace(PARAMETER, (all, n, from, to, at) => {
           const k = n ?? from, word = /[\w.@$?]/;

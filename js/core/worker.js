@@ -138,7 +138,7 @@ function snapshot() {
     snap: {
       r: [...c.r], s: [...c.s], ip: c.ip, fl: c.fl, icount: c.icount, halted: c.halted, waiting: c.waitingForKey, error: c.error,
       mode: m.mode, cursorX: m.cursorX, cursorY: m.cursorY, paletteVersion: m.paletteVersion, pelMask: m.pelMask,
-      pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg,
+      pal: m.pal.slice(), exited: m.exited, exitCode: m.exitCode, stopReason: m.stopReason, loadSeg: m.loadSeg, missing: m.dos.missing,
       ipf: m.ipf, ticks: m.ticks, out, running, audioSent, fsVersion,
       font, fontVersion, textRows: m.textRows, charHeight: m.charHeight, charMapSel: m.charMapSel, cursorShape: m.cursorShape, frame, video,
       batch: m.batch?.info ?? null,
@@ -334,12 +334,12 @@ function diskById(id) {
   return d;
 }
 const COMMANDS = {
-  async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, collect = false }) {
+  async load({ bytes, org, cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, mouse = true, collect = false }) {
     running = false;
     COMMANDS.collectStop();
     loops?.runner.reset();
     debt = 0;
-    await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch, segment });
+    await m.loadFromDisks(bytes, org, { cmdline, exe, cwd, path, autoexec, memory, batch, segment, mouse });
     setBreakpoints();
     m.setStdin(stdin === '' ? null : stdin); // an empty stdin box: the keyboard
     outSent = 0;

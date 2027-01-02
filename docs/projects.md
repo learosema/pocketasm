@@ -138,8 +138,9 @@ when you edit it.
 | Setting | Meaning |
 |---------|---------|
 | `main` | the file **Run** assembles (or runs, for a `.COM`, `.EXE`, `.IMG` or a [batch file](#batch-files)) |
-| `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use that syntax) |
+| `syntax` | `"nasm"` or `"fasm"` for the project's files (`.nasm` and `.fasm` files always use theirs; a file with a `format` line is FASM) |
 | `run.args` | the command line for the program |
+| `mouse` | `false`: no mouse driver, as on a PC without a mouse. Some games, such as Maniac Mansion, ignore the cursor keys while there is one. From the program's next start; a driver that a program installs itself still works |
 | `run.stdin` | a file the program reads as standard input (`prog < file`); without it, the keyboard |
 | `run.cwd` | the folder the program starts in (its current directory); without it, the program's own folder |
 | `run.segment` | where the program is loaded, as `"1000h"` or `"0x1000"`; only for programs that need a certain place. A `.COM` or `.EXE`: the segment of its PSP, 00A0h to 9000h (without it 01A2h; `autoexec` programs come first and push it up). A boot sector or raw code: its segment (without it 0 for `org 7C00h`, else 1000h), so `"07C0h"` with `org 0` starts a boot sector at `07C0:0000` |
@@ -151,8 +152,19 @@ when you edit it.
 | `drives` | extra drive letters (`D`–`Z`) for folders of the project: `{ "D": "assets" }` makes `assets` drive D: (a folder of your device: see [Disks](#disks)) |
 
 **⚙ Settings** shows the same settings under *Project* (`autoexec` as *Before the program*: the files in order, each
-with its command line; `run.cwd` as *Start folder*; `run.segment` as *Load segment*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
+with its command line; `mouse` as *Mouse driver*; `run.cwd` as *Start folder*; `run.segment` as *Load segment*; `memory` as *Memory above 1 MB*). Settings of this device (theme, editor font, sound, MIDI
 devices, speed) are not part of a project.
+
+When a program ends with an error code and it looked for a file that isn't there, the status line names the file and the
+folder the program ran in. A wrong *Start folder* is a common reason.
+
+## Opening a file from your system
+
+The installed app can be the program that opens `.asm`, `.inc` and `.s` files. The browser gives PocketASM only the file,
+not its folder, so a dialog offers **Open its folder**: confirm the folder in the picker, and it opens with the file
+selected. Changes are saved there, and **Build** writes the program next to the source. A folder that you've opened
+before opens right away (or after one click, when the browser asks for the permission again). **Only copy it** puts a
+copy into your last project instead.
 
 ## Disks
 
@@ -165,6 +177,8 @@ drive `D:`, or the next free letter; the project stays `C:`.
   a program (`.COM`, `.EXE`, `.IMG`) to see its disassembly, **Run** starts it (or a `.BAT`), in its own folder. It doesn't
   become the main file: **Restart** starts it again, **Run** at the top starts your main file. Text files open in the editor,
   others show a preview. **⋯** next to the drive opens its settings.
+- **Build** (Ctrl+Shift+B) with a source file of the disk open writes its `.COM` or `.EXE` next to it, in the folder;
+  `%include` and `incbin` files are found there. **Run** at the top still starts your project's main file.
 - **Editing files there** works as in an opened folder: what you type is saved straight to the folder on your device. New
   files and folders, and files you add, go into the folder that is selected (click the drive's heading for its top folder).
   You can rename files (not folders: browsers can't do that) and delete both. A deleted file is gone from your device.
@@ -184,12 +198,28 @@ drive `D:`, or the next free letter; the project stays `C:`.
 - A program can't rename a folder that is already on the disk (*access denied*): browsers can't do that. Files, and folders
   that the program made itself, work.
 - Files need DOS 8.3 names, as in the project.
+- Some files the browser doesn't let a page read or write, such as `.cfg` files (games keep their settings there): see
+  [Files the browser refuses](#files-the-browser-refuses).
 - The disk belongs to this project in this browser. It isn't in `pasm.json`, so it's not there on another device.
 - After a restart, the browser wants your permission again: a bar asks for it. Until then the project runs without the disk.
 - If `pasm.json` uses the same letter, the disk moves to the next free one.
 - [Batch files](#batch-files) can use disks: start programs there (`d:\tools\make`, or with `path d:\tools`), copy files, or go
   there with `d:`. The programs in `autoexec` have to be files of the project, but they can use files on a disk.
 - The browser doesn't open some folders, such as those of the system. Then pick a folder inside or somewhere else.
+
+## Files the browser refuses
+
+Chrome and Edge don't let a web page read or write files of some types, because they can be dangerous: `.cfg`, which many
+DOS games use for their settings, is one. When a program (or you) writes such a file to a disk or an opened folder,
+PocketASM puts it into `pocketasm-blocked.zip` in the top folder, under its path, and says so. Programs and the explorer
+see it in its folder as any other file, also the next time.
+
+- DOS programs outside PocketASM don't see these files until you unpack the .zip over the folder.
+- When a program ends soon after it didn't find a `.cfg` file (games often print "run setup first"), the status line
+  says that the browser may hide it.
+- A file of such a type that's already in the folder stays invisible to PocketASM: the browser doesn't even list it. To
+  use it, add it in the explorer (upload it into its folder): it goes into the .zip. The one in the .zip is the one
+  programs see, also if you change the other one later.
 
 ## Changes from other programs
 

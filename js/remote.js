@@ -42,7 +42,7 @@ export class RemoteMachine {
     this.cursorShape = 0x0d0e; this.frame = { width: 320, height: 200, pixels: new Uint8Array(64000) };
     this.video = { graphics: false, cell: 9, blink: true, mono: false, cols: 80, start: 0, base: 0xb8000, underline: 31, mode: 3, attrDac: [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63] };
     this.mode = 3; this.cursorX = 0; this.cursorY = 0; this.paletteVersion = 0; this.pelMask = 0xff;
-    this.exited = false; this.exitCode = 0; this.stopReason = ''; this.loadSeg = DOS_SEG; this.ticks = 0;
+    this.exited = false; this.exitCode = 0; this.stopReason = ''; this.missing = null; this.loadSeg = DOS_SEG; this.ticks = 0;
     this.output = '';
     this.version = 0; // increases with every snapshot
     this.onStop = null;
@@ -93,7 +93,7 @@ export class RemoteMachine {
       c.r.set(s.r); c.s.set(s.s);
       c.ip = s.ip; c.fl = s.fl; c.icount = s.icount; c.halted = s.halted; c.waiting = s.waiting; c.error = s.error;
       this.pal = s.pal;
-      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
+      for (const k of ['mode', 'cursorX', 'cursorY', 'paletteVersion', 'pelMask', 'exited', 'exitCode', 'stopReason', 'missing', 'loadSeg', 'ticks', 'fontVersion', 'textRows', 'charHeight', 'charMapSel', 'cursorShape']) this[k] = s[k];
       if (s.frame) this.frame = s.frame;
       if (s.video) this.video = s.video;
       this.batch = s.batch;
@@ -138,10 +138,10 @@ export class RemoteMachine {
    * batch (a batch file instead of a program: { path, args, sources }),
    * collect (onProgram(program) gets each program that this one loads and starts itself, see collect.js, until collectStop()).
    */
-  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, collect = false } = {}) {
+  async load(bytes, org, { cmdline = '', stdin = null, exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, mouse = true, collect = false } = {}) {
     this.output = '';
     const copy = new Uint8Array(bytes);
-    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch, segment, collect });
+    const res = await this._call('load', { bytes: copy, org, cmdline, stdin, exe, cwd, path, autoexec, memory, batch, segment, mouse, collect });
     /** Where the autoexec programs ended up: [{ psp, resident }]. */
     this.autoexecInfo = res?.autoexec || [];
   }
@@ -204,15 +204,19 @@ export class RemoteMachine {
 
   /**
    * Starts the audio output (PC speaker). Browsers allow this only after a user gesture, so the UI calls it when the
-   * user runs or steps a program. Safe to call repeatedly.
+   * user runs or steps a program: right in the click, before anything is awaited, or Safari keeps it silent (#245).
+   * Safe to call repeatedly.
    */
   async enableAudio() {
-    if (this.audioCtx) { if (!this._muted && this.audioCtx.state === 'suspended') await this.audioCtx.resume().catch(() => {}); return; }
+    if (this.audioCtx) { await this.wakeAudio(); return; }
     const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Ctx || this._audioFailed) return;
     try {
+      // (iPhone and iPad: without this, web audio is silent in silent mode)
+      if (navigator.audioSession) navigator.audioSession.type = 'playback';
       const ctx = new Ctx();
       this.audioCtx = ctx;
+      if (!this._muted) ctx.resume().catch(() => {});
       await ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
       const node = new AudioWorkletNode(ctx, 'pc-speaker', { numberOfInputs: 0, outputChannelCount: [1] });
       node.connect(ctx.destination);
@@ -227,10 +231,17 @@ export class RemoteMachine {
     }
   }
 
+  /** Resumes the audio output if the browser has stopped it (iOS does when the app is left). Call from a user gesture. */
+  async wakeAudio() {
+    const ctx = this.audioCtx;
+    if (ctx && !this._muted && ctx.state !== 'running') await ctx.resume().catch(() => {}); // ('suspended', Safari: also 'interrupted')
+  }
+
   /** Playback statistics from the audio worklet: { underruns, queued } (for tests and diagnostics). */
   audioStats() {
     if (!this._audioNode) return Promise.resolve(null);
     return new Promise((resolve) => {
+      setTimeout(() => resolve(null), 5000); // (a worklet of a stopped audio output may never answer)
       this._audioNode.port.onmessage = (e) => resolve(e.data);
       this._audioNode.port.postMessage({ stats: true });
     });

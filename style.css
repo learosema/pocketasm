@@ -135,9 +135,22 @@ code { font-family: var(--mono); }
 #screen.smooth { image-rendering: auto; }
 #screen:not(.fallback2d) { image-rendering: auto; }
 #pad { display: none; flex: none; gap: 4px; flex-wrap: wrap; justify-content: center; } /* (never lower than its keys: what is below would cover them) */
-#pad button { min-width: 44px; min-height: 40px; touch-action: none; user-select: none; }
+/* (a long press on a key doesn't select text; Safari knows the property with its prefix only) */
+#pad, #pad button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#pad button { min-width: 44px; min-height: 40px; touch-action: none; }
+/* nor on the picture or around it, which Safari highlights on a long press */
+#screenwrap, #screen, .screenpane, .large { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.screenpane :is(#console, #srcpane) { -webkit-user-select: text; user-select: text; }
+/* Build is for the editor: on the Screen tab and in full screen its message can't be seen */
+body:has(#codemain[data-pane=screen]) #btn-build, .large #btn-build { display: none; }
 @media (pointer: coarse) { #pad { display: flex; } }
-#pad .p2, #pad.fkeys .p1 { display: none; }
+#pad .p2, #pad.fkeys .p1, #pad .type, #pad .mousemode { display: none; }
+/* Touchpad or Direct, on a row of its own, while the program uses the mouse; it stays when the other keys are hidden */
+#pad.mouse .mousemode { display: block; flex-basis: 100%; max-width: 220px; grid-column: 1 / -1; }
+@media (pointer: coarse) { .nopad #pad.mouse { display: flex; } .nopad #pad.mouse > :not(.mousemode) { display: none; } }
+/* the desktop layout on a tablet: a key for the device's keyboard (phones have the button above the picture) */
+@media (min-width: 900px) and (pointer: coarse) { .screenpane #pad .type { display: inline-flex; align-items: center; justify-content: center; gap: 6px; } }
+body.typing .screenpane :is(#pad, #console) { display: none; }
 #pad.fkeys { grid-template-columns: repeat(6, minmax(44px, 62px)); align-content: start; }
 #pad.fkeys .p2 { display: block; padding-inline: 2px; }
 @media (pointer: coarse) { #pad.fkeys { display: grid; } }
@@ -334,7 +347,7 @@ body.screenwin { margin: 0; height: 100vh; display: flex; flex-direction: column
 .screenwin-body #screenwrap { flex: none; justify-content: safe center; }
 .screenwin-statusbar { flex: none; display: flex; background: var(--primary); color: var(--on-primary); }
 .screenwin-hint { flex: none; padding: 3px 10px; font: 12px var(--mono); opacity: .85; white-space: nowrap; }
-.screenwin-status { flex: 1; min-width: 0; padding: 3px 10px; font: 12px var(--mono); background: var(--primary); color: var(--on-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.screenwin-status { flex: 1; min-width: 0; padding: 3px 10px; font: 12px var(--mono); background: var(--primary); color: var(--on-primary); overflow-wrap: anywhere; } /* (long messages take another line: the window is narrow) */
 @media (max-width: 899px) { #panel-code:not(.active) { display: none; } }
 
 /* help */
@@ -356,7 +369,7 @@ dialog.dlg::backdrop { background: var(--backdrop); }
 
 /* settings */
 #settings { height: fit-content; max-height: 90vh; }
-#settings h2, #about h2, #toobig h2 { margin: 0; font-size: 16px; }
+#settings h2, #about h2, #toobig h2, #openfile h2 { margin: 0; font-size: 16px; }
 .settings-body { overflow: auto; padding: 4px 18px 20px; }
 .settings-body h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 16px 0 8px; }
 fieldset.choice { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 8px 12px 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
@@ -606,8 +619,8 @@ dialog#states { height: auto; max-height: min(90vh, 760px); width: min(560px, ca
 #speed, #sw-speed { min-width: 10em; font-variant-numeric: tabular-nums; }
 
 /* Help → About; on phones, the last line of the settings opens it */
-dialog#toobig { height: fit-content; max-height: 90vh; width: min(560px, calc(100vw - 16px)); }
-#toobig h2 { min-width: 0; overflow-wrap: anywhere; }
+dialog#toobig, dialog#openfile { height: fit-content; max-height: 90vh; width: min(560px, calc(100vw - 16px)); }
+#toobig h2, #openfile h2 { min-width: 0; overflow-wrap: anywhere; }
 .toobig-body { overflow: auto; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 10px; }
 .toobig-body p { margin: 0; }
 .toobig-body button { flex: none; }
@@ -617,6 +630,7 @@ dialog#toobig { height: fit-content; max-height: 90vh; width: min(560px, calc(10
 dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100vw - 16px)); }
 .about-body { overflow: auto; padding: 14px 18px 18px; }
 .about-body h3 { margin: 0; font-size: 20px; }
+.about-update { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }
 .about-body dl { margin: 16px 0 0; display: grid; gap: 6px; }
 .about-body dl > div { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .about-body dl > div[hidden] { display: none; }
@@ -654,6 +668,7 @@ dialog#about { height: fit-content; max-height: 90vh; width: min(440px, calc(100
     display: grid; grid-template: 1fr repeat(5, minmax(40px, min(var(--k), 15cqh))) / repeat(3, var(--k)) 1fr repeat(3, var(--k)); }
   .large-main #pad button { pointer-events: auto; min-width: 0; padding: 0 2px; }
   .large-main #pad .p1:not([data-code]), .large-main #pad .p2:not([data-code]) { grid-area: 2 / 7; }
+  body:not(.nopad) .large-main #pad .mousemode { grid-area: 2 / 1 / 3 / 4; }
   .large-main .p1[data-code=ArrowUp] { grid-area: 3 / 2; } .large-main .p1[data-code=ArrowLeft] { grid-area: 4 / 1; }
   .large-main .p1[data-code=ArrowRight] { grid-area: 4 / 3; } .large-main .p1[data-code=ArrowDown] { grid-area: 5 / 2; }
   .large-main [data-code=ShiftLeft] { grid-area: 6 / 1; } .large-main [data-code=ControlLeft] { grid-area: 6 / 2; }

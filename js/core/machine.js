@@ -281,7 +281,7 @@ export class Machine {
     }
   }
   /** load(), step by step: it stops where a disk has to be read first. */
-  *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null } = {}) {
+  *_load(bytes, org, { cmdline = '', exe = false, cwd = '', path = '', autoexec = [], memory = {}, batch = null, segment = null, mouse = true } = {}) {
     const dosProgram = org === 0x100 || exe;
     if (segment !== null && (dosProgram || batch) && !(segment >= DOS_SEG_MIN && segment <= DOS_SEG_MAX)) throw new Error('Load segment: a DOS program can be loaded from 00A0h to 9000h');
     if (this._loop) this.setLoop(null); // (the loop belonged to the program before)
@@ -291,6 +291,7 @@ export class Machine {
     if (batch) {
       this.setExtMemory(memory.xms ?? DEFAULT_XMS, memory.ems ?? DEFAULT_EMS);
       this.x.pa_reset();
+      if (!mouse) this._removeMouse();
       this.dos.reset(0);
       this.autoexecInfo = [];
       for (const a of autoexec) this.autoexecInfo.push(yield* this._runFirst(a));
@@ -307,6 +308,7 @@ export class Machine {
     this.autoexecInfo = [];
     if (dosProgram && autoexec.length) {
       this.x.pa_reset();
+      if (!mouse) this._removeMouse();
       this.dos.reset(0);
       for (const a of autoexec) this.autoexecInfo.push(yield* this._runFirst(a));
       this.dos.chdir('C:\\');
@@ -317,6 +319,7 @@ export class Machine {
       const n = this.toLoadBuf(bytes);
       if (exe) { if (!this.x.pa_load_exe(n)) throw new Error('Not a valid .exe file, or it does not fit into conventional memory'); }
       else if (!this.x.pa_load(n, org, segment ?? -1)) throw new Error('Program does not fit into conventional memory');
+      if (!mouse) this._removeMouse();
       this.dos.reset(this.loadSeg);
     }
     if (cwd) this.dos.chdir(cwd);
@@ -325,6 +328,13 @@ export class Machine {
       this.setCommandLine(cmdline);
     }
   }
+
+  /**
+   * No mouse driver: INT 33h points at a plain IRET (F000:FF60, the handler of an unused interrupt), which is how a PC
+   * without one looks. For games that ignore the keyboard's cursor keys while there is a mouse (#243). A driver that a
+   * program installs itself still works.
+   */
+  _removeMouse() { this.mem.set([0x60, 0xff, 0x00, 0xf0], 0x33 * 4); }
 
   /** XMS and EMS sizes in KB (0 = none), from the next load on. Together at most 16 MB (EMS in steps of 16 KB). */
   setExtMemory(xms, ems) {

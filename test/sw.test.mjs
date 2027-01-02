@@ -94,3 +94,25 @@ describe('app updates (sw-update.js)', async () => {
     assert.equal(reloads, 0);
   });
 });
+
+describe('Check for updates (sw-update.js)', async () => {
+  const { checkForUpdate } = await import('../js/sw-update.js');
+  const container = (reg, controller = {}) => ({ controller, getRegistration: async () => reg });
+  const installing = (end) => {
+    const w = { state: 'installing', addEventListener: (t, f) => { setTimeout(() => { w.state = end; f(); }); } };
+    return w;
+  };
+  it('says whether a new version is there, after waiting for it to download', async () => {
+    assert.equal(await checkForUpdate(container({ update: async () => {}, waiting: null })), 'current');
+    const reg = { waiting: null, async update() { this.installing = installing('installed'); this.waiting = this.installing; } };
+    assert.equal(await checkForUpdate(container(reg)), 'ready');
+    const bad = { waiting: null, async update() { this.installing = installing('redundant'); } };
+    await assert.rejects(checkForUpdate(container(bad)), /couldn’t be downloaded/);
+  });
+  it('without a service worker, offline, and when another window has switched already', async () => {
+    assert.equal(await checkForUpdate(undefined), 'unavailable');
+    assert.equal(await checkForUpdate(container(undefined)), 'unavailable');
+    await assert.rejects(checkForUpdate(container({ update: async () => { throw new Error('offline'); } })), /offline/);
+    assert.equal(await checkForUpdate(container({ update: async () => {} }), { stale: true }), 'ready');
+  });
+});

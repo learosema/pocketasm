@@ -154,7 +154,6 @@
     </div>
     <div id="screenwrap"><canvas id="screen" width="320" height="200" tabindex="0" aria-label="Emulated screen"></canvas><div id="capturehint" class="capturehint" role="status" hidden></div></div>
     <div id="pad" aria-label="On-screen keys"></div>
-    <textarea id="typing" aria-label="Type into the program" tabindex="-1" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
     <pre id="console" hidden></pre>
     <div id="srcpane" class="srcpane" role="region" aria-label="Source around the current line" hidden></div>
     <div id="debugview" class="debugview">
@@ -286,6 +285,11 @@
         </select></div>
         <label for="set-args">Command line</label>
         <input id="set-args" name="set-args" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Arguments for the program (in the PSP at 80h)">
+        <label for="set-mouse">Mouse driver</label>
+        <select id="set-mouse" title="Off: as on a PC without a mouse. Some games ignore the cursor keys while there is one. From the next start of the program.">
+          <option value="">On</option>
+          <option value="off">Off</option>
+        </select>
         <label for="set-stdin">Standard input</label>
         <select id="set-stdin" title="A file the program reads as standard input, like prog &lt; file.txt"></select>
         <label for="set-output">Output file</label>
@@ -374,6 +378,19 @@
   </div>
 </dialog>
 
+<dialog id="openfile" class="dlg" aria-labelledby="openfile-title">
+  <div class="help-bar">
+    <h2 id="openfile-title"></h2>
+    <span class="grow"></span>
+    <button id="openfile-close" title="Close (Esc)"><span data-icon="close"></span><span class="visually-hidden">Close</span></button>
+  </div>
+  <div class="toobig-body">
+    <p>The browser gave PocketASM only this file. With its folder open, changes are saved to it, and Build writes the program next to it.</p>
+    <button id="openfile-folder" class="primary"><b id="openfile-folder-name"></b><small>Confirm the folder the file is in</small></button>
+    <button id="openfile-copy"><b id="openfile-copy-name"></b><small>The file on your device stays as it is</small></button>
+  </div>
+</dialog>
+
 <dialog id="about" class="dlg" aria-labelledby="about-title">
   <div class="help-bar">
     <h2 id="about-title">About PocketASM</h2>
@@ -388,6 +405,7 @@
       <div id="about-date-row"><dt id="about-date-label"></dt><dd id="about-date"></dd></div>
     </dl>
     <div class="about-copy"><span id="about-copied" class="hint" role="status"></span><button id="about-copy" title="Copies the version and the browser, for bug reports">Copy</button></div>
+    <div class="about-update"><button id="about-update">Check for updates</button><span id="about-updated" class="hint" role="status"></span></div>
     <p class="about-links">
       <a id="about-news" target="_blank" rel="noopener">What's new</a>
       <a id="about-source" target="_blank" rel="noopener">Source code</a>
@@ -409,6 +427,9 @@
 
 <!-- desktop: the screen and the output wait here while the screen window is closed -->
 <div id="screenpark" hidden></div>
+
+<!-- the device's keyboard opens for this field and what is typed goes to the program (both layouts) -->
+<textarea id="typing" aria-label="Type into the program" tabindex="-1" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
 
 <footer id="statusbar" class="statusbar">
   <span id="sb-status"></span>

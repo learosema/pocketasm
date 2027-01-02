@@ -82,7 +82,9 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
 
 - **No source:** **Create HELLO.ASM from it** disassembles the file into source that assembles back to exactly the same
   bytes (checked before it's written). Code PocketASM can follow from the entry point becomes instructions, with labels
-  for jump targets (`loc_0123`) and for data the code points at (`dat_0456`); jump tables (`jmp [bx+table]`, a
+  for jump targets (`loc_0123`) and for data the code points at (`dat_0456`). When an `.EXE` has 64 KB or more behind
+  its program (a demo's data, for example), that goes into a file of its own (`DEMO.DAT`), which the source includes
+  with `incbin`; jump tables (`jmp [bx+table]`, a
   `cmp` before it gives their size) become `dw` lists of labels (`tab_0130`), and the code they point at is followed
   too. Everything else stays `db` (data, or code reached in ways it can't see). An instruction that assembles to other
   bytes than the file has (the same instruction can often be encoded in two ways) is written as `db` with the
@@ -95,6 +97,22 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   no comment. "Usually" marks what compilers use an interrupt for by convention (the overlay manager, the floating-point
   emulator). Above a routine: what it does itself, what the routines it calls do (up to three calls deep), and how many
   places call it (calls through pointers aren't counted).
+  A few patterns are guessed, and marked **probably**: waiting for the vertical retrace, setting the palette, copying a
+  block to the screen, clearing or filling screen memory, and changing how often the timer ticks.
+- **Routines' parameters** are described above each routine: `Near, 6 bytes of parameters, which it removes (Pascal's
+  convention)`, whether it returns a value (a caller reads AX, AL or DX:AX), and what each one is: a byte, a word, a
+  near or far pointer (and whether the routine writes through it, as with a Pascal `var` parameter), a 32-bit number, a
+  real, an FPU number. Pascal's parameters are numbered first to last as in the source (the first is at the highest
+  `[bp+…]`), C's the other way round. A parameter passed on to a library routine known by name gets that routine's word
+  for it (`byte (Crt_GotoXY's column)`), marked **probably** when it's changed on the way. Names can't be recovered,
+  and types of the same size (`integer`, `word`) can't be told apart. In a program made by Watcom C (its runtime says
+  so), parameters in registers are described too, Watcom's default: `Parameter 1, DX:AX: a far pointer`, from what a
+  routine reads before setting it.
+- **Library routines** in an `.EXE` are recognised by their bytes and get their names (`memcpy_2999_0189`), with a
+  comment above them: those of the runtime libraries of Borland Pascal 7.01 (Crt, Dos, Graph and the other units; those of
+  System are all just named `System`), Borland C++ 3 (also its class libraries and Turbo Vision), Microsoft QuickC 2 and QuickBASIC 4.5,
+  and Open Watcom (16-bit), as far as they are the same byte for byte
+  (apart from the addresses the linker fills in). Short routines, and ones that look alike, keep `loc_…`.
 - **Code nothing visible leads to** (called through pointers or tables in the data) is found in an .EXE by how it looks:
   routines that start with `push bp` / `mov bp, sp`, what follows known code, far pointers the loader fixes up. It's
   taken only if it decodes to sensible instructions up to a `ret` or `jmp`, and its label has a comment that says so.

@@ -32,7 +32,8 @@ import { Project, tooBig, openFolderAccess, CONFIG_FILE, listProjects, createBro
 import { Explorer } from './explorer.js';
 import { renderLanding } from './landing.js';
 import { makeZip, readZip, projectEntries } from './zip.js';
-import { takeWaitingUpdate } from './sw-update.js';
+import { BLOCKED_ZIP } from './core/blocked.js';
+import { checkForUpdate, takeWaitingUpdate } from './sw-update.js';
 import { VERSION } from './version.js';
 import { aboutVersion, REPO } from './about.js';
 
@@ -879,6 +880,11 @@ machine.onDiskChanges = (changed) => {
   updateTrustBar();
   if (diskTexts.size) { clearTimeout(textsTimer); textsTimer = setTimeout(updateDiskTexts, 200); }
 };
+/** Says which files went into the .zip, as the browser refuses their names (core/blocked.js). */
+function sayZipped(where, paths) {
+  const list = paths.slice(0, 3).join(', ') + (paths.length > 3 ? ', …' : '');
+  status(`${where}: ${list} saved in ${BLOCKED_ZIP} (the browser doesn't let pages write ${paths.length === 1 ? 'this file' : 'these files'})`, 'ok');
+}
 /** Writes what programs changed on a disk to its folder. ask: after a click, so it may ask for the permission and about newer files. */
 async function applyDisk(disk, { ask = true } = {}) {
   const name = diskName(disk), stuck = () => { if (disk.trusted) diskStuck.add(disk.id); updateTrustBar(); return false; };
@@ -889,18 +895,21 @@ async function applyDisk(disk, { ask = true } = {}) {
   let r = await machine.applyDisk(disk.id);
   if (!r) return false;
   let { written } = r;
+  const zipped = new Set(r.zipped);
   if (ask && r.conflicts.length) {
     const n = r.conflicts.length;
     if (confirm(`${n === 1 ? `${r.conflicts[0]} was` : `${n} files (${r.conflicts.slice(0, 3).join(', ')}${n > 3 ? ', …' : ''}) were`} changed on ${name} by something else meanwhile. Replace ${n === 1 ? 'it' : 'them'} with what your programs wrote?`)) {
       r = await machine.applyDisk(disk.id, true);
       written += r.written;
+      for (const p of r.zipped) zipped.add(p);
     }
   }
   const left = r.conflicts.length + r.errors.length;
   if (r.denied) status(`The browser may not write to ${name}`, 'err');
   else if (r.errors.length) status(`${name}: couldn't write ${r.errors[0]}${r.errors.length > 1 ? ` (${r.errors.length - 1} more)` : ''}`, 'err');
   else if (r.conflicts.length) status(`${name}: ${written} written, ${r.conflicts.length} left (changed in the folder, too)`);
-  else if (ask) status(`Changes written to ${name}`, 'ok');
+  else if (ask && !zipped.size) status(`Changes written to ${name}`, 'ok');
+  if (zipped.size && !r.denied && !left) sayZipped(name, [...zipped]);
   if (r.denied || left) return stuck();
   diskStuck.delete(disk.id);
   updateTrustBar();
@@ -1033,6 +1042,11 @@ async function openProjectNow(meta, { ask = true } = {}) {
   project = p;
   project.onChange = projectChanged;
   project.onError = (msg) => status(msg, 'err');
+  const zipped = new Set(), opened = project;
+  project.onZipped = (path) => {
+    if (!zipped.size) setTimeout(() => { sayZipped(opened.meta.name, [...zipped]); zipped.clear(); });
+    zipped.add(path);
+  };
   project.onConflict = updateConflictBar;
   project.beforeSync = commitEditor;
   project.watch(() => { if (project === p) syncSoon(300); }); // (several changes in a row: one look)
@@ -1266,26 +1280,85 @@ async function openFromUrl(url) {
 }
 $('ld-url').addEventListener('click', () => openFromUrl());
 
-// the installed PWA can be opened with .asm files from the OS (manifest file_handlers): they're copied into the open project
+// the installed PWA can be opened with files from the OS (manifest file_handlers)
+let bootDone;
+const booted = new Promise((resolve) => { bootDone = resolve; });
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
     const handles = params.files || [];
     if (!handles.length) return;
+    await booted; // (or the project of last time would open over what's opened here)
     // a program or a .zip ("Open with PocketASM"): a new project with it
     if (handles.some((h) => /\.(zip|com|exe|img)$/i.test(h.name))) {
       try { await newProjectFrom(await readFiles(await Promise.all(handles.map((h) => h.getFile())))); } catch (err) { status('Could not open it: ' + err.message, 'err'); }
       return;
     }
-    if (!project) { const m = (await listProjects())[0]; if (!m || !(await openProject(m))) return; }
-    for (const h of handles) {
-      const file = await h.getFile();
-      let path = file.name;
-      for (let i = 2; project.exists(path); i++) path = file.name.replace(/(\.[^.]*)?$/, ` (${i})$1`);
-      project.write(path, new Uint8Array(await file.arrayBuffer()), 'ui');
-      openFile(path);
-    }
+    await openSources(handles);
   });
 }
+
+/*
+ * Source files from the OS. A page gets just these files, not their folder, and could not write a program next to them.
+ * So the folder is opened: right away if it's a project already, else the user picks it (the picker starts there).
+ */
+let launched = []; // the files the dialog is about
+async function openSources(handles) {
+  launched = handles;
+  const known = await folderOf(handles[0]);
+  if (known && (!known.meta.handle.queryPermission || (await known.meta.handle.queryPermission({ mode: 'readwrite' })) === 'granted')) { await openLaunched(known.meta); return; }
+  const into = project?.name ?? (await listProjects())[0]?.name;
+  $('openfile-title').textContent = `Open ${handles[0].name}`;
+  $('openfile-folder-name').textContent = known ? `Open the folder ${known.meta.name}` : 'Open its folder';
+  $('openfile-copy').hidden = !into;
+  $('openfile-copy-name').textContent = into ? `Only copy it into “${into}”` : '';
+  $('openfile').dataset.known = known ? known.meta.id : '';
+  if (!$('openfile').open) $('openfile').showModal();
+}
+/** The folder project that has this file, the nearest one: { meta, path } or null. */
+async function folderOf(handle) {
+  let best = null;
+  for (const meta of await listProjects()) {
+    if (meta.kind !== 'folder' || !meta.handle.resolve) continue;
+    let parts = null;
+    try { parts = await meta.handle.resolve(handle); } catch { /* the folder is gone */ }
+    if (parts && (!best || parts.length < best.parts)) best = { meta, path: parts.join('/'), parts: parts.length };
+  }
+  return best;
+}
+/** Opens a folder project (call from a click when it may need the permission) and the files from the OS in it. */
+async function openLaunched(meta) {
+  hideLanding();
+  if (project?.id !== meta.id && !(await openProject(meta))) return;
+  for (const h of launched) {
+    const parts = await meta.handle.resolve(h);
+    const path = parts && project.findPath(parts.join('/'));
+    if (path && project.files.has(path)) openFile(path);
+  }
+}
+$('openfile-close').addEventListener('click', () => $('openfile').close());
+$('openfile-folder').addEventListener('click', async () => {
+  const id = $('openfile').dataset.known;
+  $('openfile').close();
+  if (id) { await openLaunched((await listProjects()).find((m) => m.id === id)); return; }
+  let dir;
+  try { dir = await window.showDirectoryPicker({ mode: 'readwrite', startIn: launched[0] }); } catch { return; } // cancelled
+  try {
+    if (!(await dir.resolve(launched[0]))) { status(`${launched[0].name} isn’t in ${dir.name}`, 'err'); return; }
+    if (await tooBig(dir)) { folderTooBig(dir); return; }
+  } catch (e) { status(`Can't open ${dir.name}: ${e.message}`, 'err'); return; }
+  await openLaunched(await addFolderProject(dir));
+});
+$('openfile-copy').addEventListener('click', async () => {
+  $('openfile').close();
+  if (!project) { const m = (await listProjects())[0]; if (!m || !(await openProject(m))) return; }
+  for (const h of launched) {
+    const file = await h.getFile();
+    let path = file.name;
+    for (let i = 2; project.exists(path); i++) path = file.name.replace(/(\.[^.]*)?$/, ` (${i})$1`);
+    project.write(path, new Uint8Array(await file.arrayBuffer()), 'ui');
+    openFile(path);
+  }
+});
 
 // Android share target (manifest share_target): the service worker keeps the shared files in a cache and opens
 // ./?share-target; they become a new project.
@@ -1527,6 +1600,7 @@ async function changeOnDisk(id, what, path, ...args) {
 
 /** Starts a program on a disk. */
 async function runDisk(id, path) {
+  machine.enableAudio();
   pendingResume = null;
   await stopRun();
   loaded = false;
@@ -1553,7 +1627,8 @@ function doAssemble(toast = true, refresh = true, own = false) {
       if (got && got.file === activePath) got.text = editor.value; // the editor's text, even before it's saved
       return got;
     };
-    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax), include, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    const binary = (name, from) => project.resolveBinary(name, from, src.main);
+    try { r = assemble(src.text, { syntax: project.syntaxOf(src.main, syntax, src.text), include, binary, format: project.formatOf(src.main) }); } catch (e) { r = { ...EMPTY, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
     r.main = src.main;
   }
   ownResult = r;
@@ -1805,7 +1880,7 @@ async function start({ collect = false } = {}) {
   }
   try {
     await machine.load(r.bytes, r.org, { cmdline: String(run.args ?? ''), stdin, exe: r.format === 'mz', cwd: where.cwd, path: where.path,
-      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, segment, collect });
+      autoexec: autoexec.list.map(({ src, ...a }) => a), memory: extMemory(), batch: batch?.load ?? null, segment, mouse: project.config.mouse !== false, collect });
   } catch (e) { status(e.message, 'err'); return false; }
   batchSources = batch?.assembled ?? new Map();
   // resident autoexec programs made from source: where their code is (for breakpoints and source lines)
@@ -1986,6 +2061,22 @@ function renderLoop() {
 function startRenderLoop() { cancelRaf(); waitShown = false; progressShown = ''; rafId = raf(renderLoop); }
 machine.onStop = (res) => { if (running) handleStop(res); };
 
+/**
+ * For a program that ended: the file it looked for and didn't find, if it ended with an error code (#186). A .cfg file
+ * that is in a folder of the device can't be found, because the browser doesn't even list it (#242): when a program ends
+ * soon after it missed one there, say so, whatever its exit code (some only print "run setup first").
+ */
+const SOON = 5 * 18.2; // BIOS ticks
+function missingHint() {
+  const { missing, exitCode, ticks } = machine;
+  if (!missing) return '';
+  const { path, cwd, at } = missing;
+  const real = [...diskLetters.values()].includes(path[0]) || (project?.kind === 'folder' && driveRoots[path[0]] !== undefined);
+  const hidden = real && path.endsWith('.CFG') && ticks - at < SOON;
+  if (!exitCode && !hidden) return '';
+  return ` · it looked for ${path}, which isn't there (it ran in ${cwd}).${hidden ? ' If it is in the folder: the browser hides .cfg files; upload it in the explorer.' : ''}`;
+}
+
 function handleStop(res) {
   setRunning(false);
   midi.panic();
@@ -1994,7 +2085,7 @@ function handleStop(res) {
   switch (res) {
     case 'breakpoint': status(`Paused at ${hex4(cpu.s[CS])}:${hex4(cpu.ip)}${batchLine()}`); break;
     case 'until': status('Stepped over'); break;
-    case 'exit': status(withHint(machine.stopReason || 'Program ended'), 'ok'); break;
+    case 'exit': status(withHint((machine.stopReason || 'Program ended') + missingHint()), 'ok'); break;
     case 'halt': status(withHint('CPU halted (HLT)'), 'ok'); break;
     case 'error': status(withHint(cpu.error || 'CPU error'), 'err'); break;
     default: status(res);
@@ -2014,6 +2105,7 @@ async function go() {
 }
 
 async function runFresh() {
+  machine.enableAudio(); // (first: still in the click)
   if (pendingResume && (await resumeState())) return;
   await stopRun();
   loaded = false;
@@ -2056,6 +2148,8 @@ function applySound(on) {
   iconLabel($('large-sound'), on ? 'sound' : 'mute', 'Sound');
 }
 applySound(store.get('sound', 'on') !== 'off');
+// (a tap or key while a program runs brings the sound back after the browser stopped it)
+for (const type of ['pointerup', 'touchend', 'keydown']) document.addEventListener(type, () => machine.wakeAudio(), { capture: true, passive: true });
 // MIDI: the device lists are filled (and access requested) only when the user opens a list, or a device was chosen before
 const midi = new Midi(machine);
 function fillMidiLists() {
@@ -2309,7 +2403,7 @@ function updatePointer() {
 function render() {
   const video = machine.video;
   const mouseIn = !!machine.mouse?.installed;
-  if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
+  if (mouseIn !== mouseWasInstalled) { mouseWasInstalled = mouseIn; $('pad').classList.toggle('mouse', mouseIn); if (!hintTimer) updateCaptureHint(); } // the hints mention the mouse
   updatePointer();
   if (video.graphics) {
     const { width, height } = machine.size();
@@ -2472,7 +2566,17 @@ watchCapture(window);
  * a second finger makes it the right button.
  */
 const TAP_MS = 250, TAP_MOVE = 10, CLICK_HOLD = 80, DRAG_GAP = 300; // a tap: shorter than TAP_MS, moved < TAP_MOVE px
-let touchMode = store.get('touchmouse', 'trackpad') === 'direct' ? 'direct' : 'trackpad';
+let touchMode = 'trackpad';
+// also a key among the on-screen keys, while the program uses the mouse (#194)
+const mouseKey = padButton('', 'mousemode');
+function setTouchMode(mode) {
+  touchMode = mode === 'direct' ? 'direct' : 'trackpad';
+  mouseKey.textContent = `Mouse: ${touchMode === 'direct' ? 'Direct' : 'Touchpad'}`;
+  mouseKey.title = touchMode === 'direct' ? 'The finger is the cursor. Tap for Touchpad' : 'The finger moves the cursor, as on a laptop. Tap for Direct';
+  $('set-touch').value = touchMode;
+}
+setTouchMode(store.get('touchmouse', 'trackpad'));
+mouseKey.addEventListener('click', () => { setTouchMode(touchMode === 'direct' ? 'trackpad' : 'direct'); store.set('touchmouse', touchMode); });
 const touches = new Map(); // pointerId -> { x, y, x0, y0, t0 }
 let touchTimer = 0, mouseHeld = 0;
 let gesture = null; // trackpad: { t0, fingers (most at once), moved, drag }
@@ -2669,9 +2773,10 @@ for (const [page, keys] of [['p1', PAD], ['p2', PAD_F]]) {
 }
 
 /*
- * Phones: the device's keyboard (#162). It opens for a text field only, so the button focuses a hidden one, and what is typed
- * there goes to the program. While it's open, the run screen takes the height that it leaves (visualViewport), and the
- * on-screen keys hide.
+ * Phones and tablets: the device's keyboard (#162). It opens for a text field only, so the button focuses a hidden one, and what
+ * is typed there goes to the program. While it's open, the run screen takes the height that it leaves (visualViewport), and the
+ * on-screen keys hide. The phone layout has the button above the picture, the desktop layout (a tablet held sideways, #244)
+ * among the on-screen keys; there the whole page gets that height, as for the editor (placeEditing()).
  */
 const typingField = $('typing');
 const typist = new Typist({ send: (code, key, down) => machine.key(code, key, down), shiftHeld, onKey: releaseHeld });
@@ -2689,7 +2794,7 @@ const stopTyping = () => { typingField.blur(); setTyping(false); };
 /** Fits the run screen into the height above the keyboard: without the Step bar when it's low, without both bars sideways. */
 function placeTyping() {
   const vv = visualViewport, panel = $('panel-run'), cls = document.body.classList;
-  if (!typing()) { cls.remove('typing-low', 'typing-side'); for (const p of ['top', 'height']) panel.style.removeProperty(p); return; }
+  if (!typing() || wide()) { cls.remove('typing-low', 'typing-side'); for (const p of ['top', 'height']) panel.style.removeProperty(p); return; }
   // Android's back button closes the keyboard, but the field keeps the focus
   const w = vv.width * vv.scale, h = vv.height * vv.scale;
   if (tallest && placeTyping.width === w && placeTyping.low && h > tallest - 80) { stopTyping(); return; }
@@ -2704,11 +2809,21 @@ function placeTyping() {
 }
 visualViewport.addEventListener('resize', placeTyping);
 visualViewport.addEventListener('scroll', placeTyping);
-$('run-keys').addEventListener('click', () => { if (typing()) stopTyping(); else if (running) { placeTyping.width = 0; typingField.focus({ preventScroll: true }); } else status('Press Continue first, then type'); });
-typingField.addEventListener('focus', () => setTyping(true));
-typingField.addEventListener('blur', () => setTyping(false));
+function toggleTyping() {
+  if (typing()) stopTyping();
+  else if (running) { placeTyping.width = 0; typingField.focus({ preventScroll: true }); } else status('Press Continue first, then type');
+}
+$('run-keys').addEventListener('click', toggleTyping);
+{
+  const b = padButton('', 'type'); // (first, and with its name: it was looked for after F1…, and taken for the on-screen keys' button)
+  iconLabel(b, 'keyboard', 'Keyboard', true);
+  b.addEventListener('click', toggleTyping);
+  $('pad').prepend(b);
+}
+typingField.addEventListener('focus', () => { setTyping(true); placeEditing(); });
+typingField.addEventListener('blur', () => { setTyping(false); placeEditing(); });
 // (taps on the picture and the buttons keep the keyboard open)
-$('panel-run').addEventListener('mousedown', (e) => { if (typing() && !e.target.closest('select, #typing')) e.preventDefault(); });
+for (const id of ['panel-run', 'screenpane']) $(id).addEventListener('mousedown', (e) => { if (typing() && !e.target.closest('select, #typing')) e.preventDefault(); });
 typingField.addEventListener('input', (e) => {
   const now = typingField.value;
   typist.type(typedText(typed, now));
@@ -2730,12 +2845,12 @@ typingField.addEventListener('keydown', (e) => {
  */
 function placeEditing() {
   const vv = visualViewport, body = document.body, h = vv.height;
-  const on = document.activeElement === editor.ta && touchDevice() && document.documentElement.clientHeight - h * vv.scale > 120;
+  const on = (document.activeElement === editor.ta || (wide() && document.activeElement === typingField)) && touchDevice() && document.documentElement.clientHeight - h * vv.scale > 120;
   body.classList.toggle('editing', on);
   body.classList.toggle('editing-low', on && h < 300); // (a phone sideways)
   body.style.height = on ? h + 'px' : '';
   body.style.top = on ? vv.offsetTop + 'px' : '';
-  if (on && placeEditing.height !== h) editor.follow();
+  if (on && document.activeElement === editor.ta && placeEditing.height !== h) editor.follow();
   placeEditing.height = on ? h : 0;
 }
 visualViewport.addEventListener('resize', placeEditing);
@@ -3071,10 +3186,11 @@ function exeFor(src) {
   return project?.allFiles().find((f) => parentOf(f) === dir && stemOf(f) === stem && pairable(f)) || null;
 }
 /** Assembles a source file of the project (the editor's text if it's open). */
-function assembleFile(path) {
+function assembleFile(path, used = []) {
   const text = path === activePath ? editor.value : project.readText(path) ?? '';
   const include = (name, from) => { const got = project.resolveInclude(name, from, path); if (got && got.file === activePath) got.text = editor.value; return got; };
-  try { return assemble(text, { syntax: project.syntaxOf(path, syntax), include, format: project.formatOf(path) }); } catch (e) { return { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0), stmts: [] }; }
+  const binary = (name, from) => { const file = project.findIncluded(name, from, path); if (file) used.push([file, project.read(file)]); return file && project.read(file); };
+  try { return assemble(text, { syntax: project.syntaxOf(path, syntax, text), include, binary, format: project.formatOf(path) }); } catch (e) { return { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }], bytes: new Uint8Array(0), stmts: [] }; }
 }
 const pairCache = { key: null, value: null };
 /** { exe, src, state: 'none' | 'match' | 'differs' | 'errors', r (the assembled source), diffs: [offsets], org } */
@@ -3084,8 +3200,10 @@ function pairCheck(exe) {
   const org = isExe ? 0 : /\.img$/i.test(exe) ? 0x7c00 : /\.bin$/i.test(exe) ? 0 : 0x100;
   if (!src) return { exe, src, state: 'none', isExe, org, data };
   const text = src === activePath ? editor.value : project.readText(src);
-  if (pairCache.key && pairCache.key.exe === exe && pairCache.key.data === data && pairCache.key.text === text && pairCache.key.src === src) return pairCache.value;
-  const r = assembleFile(src);
+  if (pairCache.key && pairCache.key.exe === exe && pairCache.key.data === data && pairCache.key.text === text && pairCache.key.src === src
+    && pairCache.key.files.every(([file, was]) => project.read(file) === was)) return pairCache.value;
+  const files = [];
+  const r = assembleFile(src, files);
   let state = 'errors';
   const diffs = [];
   if (r.ok) {
@@ -3094,7 +3212,7 @@ function pairCheck(exe) {
     state = diffs.length ? 'differs' : 'match';
   }
   const value = { exe, src, state, r, diffs, isExe, org, data };
-  pairCache.key = { exe, data, text, src }; pairCache.value = value;
+  pairCache.key = { exe, data, text, src, files }; pairCache.value = value;
   return value;
 }
 let pairShowDiffs = false, pairConfirm = null, pairExe = null; // the list of differences is open; 'replace' asks before replacing the source
@@ -3170,6 +3288,21 @@ function newSourceName(exe) {
   const base = baseOf(exe), stem = base.replace(/\.[^.]*$/, ''), upper = /\.[A-Z]+$/.test(base);
   const ext = project.syntaxOf('', syntax) === 'fasm' ? 'nasm' : 'asm';
   return stem + '.' + (upper ? ext.toUpperCase() : ext);
+}
+/**
+ * Where the data behind an .EXE's program goes (DEMO.EXE -> DEMO.DAT, next to the source): a name that is free, or that
+ * has just this data already.
+ */
+function dataFileName(exe, src, data) {
+  const base = baseOf(exe), stem = base.replace(/\.[^.]*$/, '').slice(0, 8), upper = /\.[A-Z]+$/.test(base);
+  const behind = data.subarray(data.length - dataBehind(data));
+  for (let i = 0; ; i++) {
+    const ext = i ? `d${String(i).padStart(2, '0')}` : 'dat';
+    const path = joinPath(parentOf(src), `${stem}.${upper ? ext.toUpperCase() : ext}`), old = project.findPath(path);
+    if (!old) return path;
+    const b = project.read(old);
+    if (b && b.length === behind.length && b.every((x, k) => x === behind[k])) return old;
+  }
 }
 /** disassembleToSource() in a worker of its own (js/disasm-worker.js), so the page stays usable meanwhile. */
 function disassemble(bytes, options) {
@@ -3308,15 +3441,17 @@ async function writeDisassembly(exe, path) {
   status(`Disassembling ${baseOf(exe)}…`);
   renderPairBar();
   let out;
-  try { out = await disassemble(c.data, { org: c.org, name: baseOf(exe) }); } catch (e) { out = { ok: false, error: e.message }; }
+  const dataFile = dataFileName(exe, path, c.data);
+  try { out = await disassemble(c.data, { org: c.org, name: baseOf(exe), dataFile: baseOf(dataFile) }); } catch (e) { out = { ok: false, error: e.message }; }
   disassembling = null;
   if (project !== p) return; // another project is open now
   renderPairBar();
   if (!out.ok) { status(`Couldn’t disassemble ${baseOf(exe)} into source that builds the same bytes${out.error ? `: ${out.error}` : ''}`, 'err'); return; }
   if (textNow() !== before) { status(`${baseOf(path)} changed while ${baseOf(exe)} was disassembled: kept as it is`, 'err'); return; }
+  if (out.dataBytes) p.write(dataFile, out.dataBytes, 'ui');
   p.write(path, out.text, 'ui');
   // (the disassembler has compared it: no need to assemble a big source again just to say that it matches)
-  pairCache.key = { exe, data: c.data, text: out.text, src: path };
+  pairCache.key = { exe, data: c.data, text: out.text, src: path, files: out.dataBytes ? [[dataFile, p.read(dataFile)]] : [] };
   pairCache.value = { exe, src: path, state: 'match', r: null, diffs: [], isExe: c.isExe, org: c.org, data: c.data };
   if (path === activePath) { editor.value = out.text; editor.setErrors([]); doAssemble(false); } // open already: show the new text
   explorer.render();
@@ -3711,6 +3846,7 @@ function fillProjectSettings() {
   stdin.append(option('', 'The keyboard'));
   for (const f of files.filter((x) => x !== CONFIG_FILE)) stdin.append(option(f, f));
   stdin.value = c.run?.stdin && project.findPath(String(c.run.stdin)) ? project.findPath(String(c.run.stdin)) : '';
+  $('set-mouse').value = c.mouse === false ? 'off' : '';
   renderCwd();
   renderAutoexec();
   renderMemorySettings();
@@ -3932,6 +4068,7 @@ $('set-format').addEventListener('change', () => {
   project.setConfig({ files: { [project.fileKey(main)]: { format: $('set-format').value || undefined } } });
   doAssemble(false);
 });
+$('set-mouse').addEventListener('change', () => project?.setConfig({ mouse: $('set-mouse').value === 'off' ? false : undefined }));
 $('set-stdin').addEventListener('change', () => project?.setConfig({ run: { stdin: $('set-stdin').value || undefined } }));
 $('set-trust').addEventListener('change', async () => { await project?.trust($('set-trust').checked); updateTrustBar(); });
 $('settings').addEventListener('close', flushSettings);
@@ -3946,7 +4083,7 @@ function applyEditorFont(px) {
 }
 applyEditorFont(store.get('edfont', '14'));
 $('set-font').addEventListener('change', () => { store.set('edfont', $('set-font').value); applyEditorFont($('set-font').value); });
-$('set-touch').addEventListener('change', () => { touchMode = $('set-touch').value === 'direct' ? 'direct' : 'trackpad'; store.set('touchmouse', touchMode); });
+$('set-touch').addEventListener('change', () => { setTouchMode($('set-touch').value); store.set('touchmouse', touchMode); });
 for (const [id, key] of [['set-scaling', 'scaling'], ['set-effect', 'effect']]) {
   $(id).addEventListener('change', () => { store.set(key, $(id).value); display.setOptions({ [key]: $(id).value }); });
 }
@@ -3972,7 +4109,30 @@ $('about-name').textContent = about.name;
 $('about-date-row').hidden = !about.date;
 $('about-date-label').textContent = about.dateLabel; $('about-date').textContent = about.date;
 $('about-news').href = REPO + '/releases'; $('about-source').href = REPO; $('about-bug').href = REPO + '/issues/new';
-function openAbout() { $('about-copied').textContent = ''; $('about').showModal(); }
+function openAbout() { $('about-copied').textContent = ''; showUpdate(updateReady ? 'ready' : ''); $('about').showModal(); }
+
+// Check for updates: only when asked, never by itself (#193)
+let updateReady = false, staleApp = false;
+if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { staleApp = true; });
+function showUpdate(state, text = '') {
+  updateReady = state === 'ready';
+  $('about-update').textContent = updateReady ? 'Reload to update' : 'Check for updates';
+  $('about-updated').textContent = text || { current: 'You have the latest version', ready: 'A new version is ready', unavailable: 'Reloading the page brings the latest version' }[state] || '';
+}
+$('about-update').addEventListener('click', async () => {
+  if (updateReady) {
+    commitEditor(); saveSession();
+    await project?.flush();
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!takeWaitingUpdate(reg, navigator.serviceWorker, () => location.reload())) location.reload();
+    return;
+  }
+  showUpdate('', 'Looking…');
+  $('about-update').disabled = true;
+  try { showUpdate(await checkForUpdate(navigator.serviceWorker, { stale: staleApp })); }
+  catch (e) { showUpdate('', `Couldn't check${navigator.onLine === false ? ': you’re offline' : `: ${e.message}`}`); }
+  finally { $('about-update').disabled = false; }
+});
 $('set-about').addEventListener('click', openAbout);
 $('about-close').addEventListener('click', () => $('about').close());
 $('about').addEventListener('click', (e) => { if (e.target === $('about')) $('about').close(); });
@@ -4052,6 +4212,7 @@ function buildTarget(src, r) {
 }
 function build() {
   if (!project) return;
+  if ($('codemain').dataset.pane !== 'disasm' && diskTexts.has(activePath) && SOURCE_RE.test(activePath)) { buildOnDisk(activePath); return; }
   commitEditor();
   flushSettings();
   doAssemble(false);
@@ -4077,6 +4238,67 @@ function build() {
   status(`${baseOf(path)} built, ${r.bytes.length.toLocaleString('en')} byte${r.bytes.length === 1 ? '' : 's'}`, 'ok');
 }
 $('btn-build').addEventListener('click', build);
+
+/**
+ * Build for a source file on a disk: its program goes next to it, in the folder. Its include and incbin files are read
+ * from the disk too, relative to the including file, then to the disk's root.
+ */
+async function buildOnDisk(key) {
+  const p = project, entry = diskTexts.get(key), disk = p.meta.disks?.find((d) => d.id === entry.id);
+  if (!disk) return;
+  const may = askFor(disk, 'readwrite'); // (right away: the browser only asks shortly after a key or a click)
+  commitEditor();
+  const name = baseOf(key), { id, path: srcPath } = entry;
+  if (!(await may)) { status(`The browser may not write to ${diskName(disk)}: ${name} isn’t built`, 'err'); return; }
+  const read = new Map(); // DOS path on the disk -> its bytes, or null: there's none
+  const folder = (dos) => dos.slice(0, dos.lastIndexOf('\\') + 1);
+  let r, wanted;
+  do { // (the assembler can't wait: it says which files it needs, they're read, and it starts over)
+    wanted = new Set();
+    const find = (file, from) => {
+      const rel = file.replace(/\//g, '\\').replace(/^\.\\/, '').toUpperCase();
+      for (const at of [folder(from ?? srcPath) + rel, rel.replace(/^\\/, '')]) {
+        if (!read.has(at)) { wanted.add(at); return { file: at, data: new Uint8Array(0) }; }
+        if (read.get(at)) return { file: at, data: read.get(at) };
+      }
+      return null;
+    };
+    const include = (file, from) => {
+      const got = find(file, from), open = got && diskKey(id, got.file);
+      return got && { file: got.file, text: open && diskTexts.has(open) ? textOf(open) : new TextDecoder().decode(got.data) };
+    };
+    const binary = (file, from) => find(file, from)?.data ?? null;
+    try { r = assemble(textOf(key), { syntax: p.syntaxOf(key, syntax, textOf(key)), include, binary }); } catch (e) { r = { ok: false, errors: [{ line: 1, msg: 'internal error: ' + e.message }] }; }
+    for (const at of wanted) {
+      let f = null;
+      try { f = await machine.readDisk(id, at, TEXT_MAX); } catch { /* not a file, or not readable: not found */ }
+      read.set(at, f?.data ?? null);
+    }
+  } while (wanted.size);
+  if (project !== p) return;
+  if (!r.ok) {
+    const e = r.errors[0];
+    if (!e.file) { showTab('code'); openFile(key, { line: e.line }); }
+    status(`${name} not built: ${e.file ? `${e.file}, ` : ''}line ${e.line}: ${e.msg}`, 'err');
+    return;
+  }
+  if (!r.bytes.length) { status(`${name} makes no bytes: nothing to build`, 'err'); return; }
+  const stem = stemOf(key).toUpperCase().slice(0, 8);
+  const out = `${folder(srcPath)}${stem}.${r.format === 'mz' ? 'EXE' : r.org === 0x100 ? 'COM' : r.org === 0x7c00 ? 'IMG' : 'BIN'}`;
+  const outKey = diskKey(id, out), built = () => builtFiles()[outKey];
+  try {
+    const old = await machine.readDisk(id, out, PROGRAM_MAX);
+    if (old && !sameBytes(old.data, r.bytes) && built() !== checksum(old.data)
+      && !confirm(`There is a ${baseOf(outKey)} already, and Build didn’t write it (${old.size.toLocaleString('en')} bytes). Replace it with the program from ${name}?`)) { status(`${baseOf(outKey)} kept as it is`); return; }
+    saveDiskText(key, { ask: true });
+    if (!old) await machine.editDisk(id, 'make', folder(srcPath).slice(0, -1), baseOf(outKey), { data: r.bytes });
+    else if (!sameBytes(old.data, r.bytes)) await machine.editDisk(id, 'save', out, r.bytes, { force: true });
+  } catch (e) { status(`${dosKey(outKey)} isn’t written: ${e.message}`, 'err'); return; }
+  store.set(builtKey(), JSON.stringify({ ...builtFiles(), [outKey]: checksum(r.bytes) }));
+  diskFiles.delete(outKey);
+  explorer.disksChanged();
+  status(`${dosKey(outKey)} built, ${r.bytes.length.toLocaleString('en')} byte${r.bytes.length === 1 ? '' : 's'}`, 'ok');
+}
 $('btn-build-file').addEventListener('click', build);
 
 /** Ctrl+S: everything is saved automatically; this writes the pending changes right away. */
@@ -4229,7 +4451,7 @@ async function startup() {
   if (meta && !(await needsPermission(meta))) { if (await openProject(meta, { ask: false })) return; }
   await showLanding();
 }
-startup().then(openShared).finally(() => { started = true; });
+startup().then(openShared).finally(() => { started = true; bootDone(); });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js')
     .then((reg) => takeWaitingUpdate(reg, navigator.serviceWorker, () => location.reload())) // (a new version: at startup, never mid-session)
