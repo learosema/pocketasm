@@ -18,6 +18,8 @@ import { matcher } from './fingerprints.js';
 import { FINGERPRINTS } from './fingerprints-data.js';
 import { alike, features, similarIndex } from './similar.js';
 import { SIMILAR } from './similar-data.js';
+import { probability, region } from './classify.js';
+import { MODEL } from './classify-model.js';
 import { disasm } from './disasm.js';
 import { assemble } from './asm.js';
 import { segmentsAt } from './exe-segments.js';
@@ -39,13 +41,19 @@ const hx = (v) => '0x' + v.toString(16);
  */
 let builtIn = null, builtInAlike = null; // the matchers of the two data files, made when first needed
 
+/** Is what starts at sg:ip code? The trained model's answer (classify.js). */
+const modelSays = (env, sg, ip, framed) => {
+  const r = region(env, sg, ip, framed);
+  return !!r && probability(r.features, MODEL) > 0.5;
+};
+
 /** An .EXE with this much behind its program can get that data as a file of its own (dataFile). */
 export const DATA_APART = 64 * 1024;
 
-export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org, dataFile = null, library = null, similar = null } = {}) {
+export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org, dataFile = null, library = null, similar = null, guess = true, classify = modelSays } = {}) {
   const likes = similar ?? (builtInAlike ??= similarIndex(SIMILAR));
   if (org === 0 && bytes.length >= 0x1c && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d))) {
-    const exe = disassembleExe(bytes, name, dataFile, library ?? (builtIn ??= matcher(FINGERPRINTS)), likes);
+    const exe = disassembleExe(bytes, name, dataFile, library ?? (builtIn ??= matcher(FINGERPRINTS)), likes, guess, classify);
     if (exe) return exe;
   }
   const end = org + bytes.length;
@@ -350,7 +358,7 @@ function dbList(b) {
  * and far jumps and calls, jump tables); everything else is data. Where DS (ES, CS) is known (exe-segments.js), the data
  * the code uses gets labels: `mov dx, dat_0012_0034 - s_0012`. null if the header doesn't describe the file.
  */
-function disassembleExe(bytes, name, dataFile, library, similar) {
+function disassembleExe(bytes, name, dataFile, library, similar, guess, classify) {
   const w = (o) => (bytes[o] ?? 0) | ((bytes[o + 1] ?? 0) << 8);
   const cblp = w(2), cp = w(4), nrel = w(6), hp = w(8), ss = w(0x0e), ip0 = w(0x14), cs0 = w(0x16), relOff = w(0x18);
   const H = hp * 16;
@@ -412,7 +420,7 @@ function disassembleExe(bytes, name, dataFile, library, similar) {
     }
   } };
   follow();
-  const guessed = findMore();
+  const guessed = guess ? findMore() : new Set();
   function jumpTable(sg, tp, bound) {
     if (tables.has(tp) || tp < 0 || tp >= N || owner[tp] !== -1) return;
     const max = bound >= 0 && bound < 256 ? bound + 1 : 64, entries = [];
@@ -434,47 +442,14 @@ function disassembleExe(bytes, name, dataFile, library, similar) {
   /**
    * Code nothing visible leads to (called through pointers, tables in the data segment, ...), found by how it looks:
    * far pointers the loader fixes up, routines that start with push bp / mov bp, sp, and what directly follows known
-   * code. Each is taken only if everything it leads to decodes to sensible instructions up to a ret or jmp. Returns
-   * the positions.
+   * code. Each is taken only if the model (classify.js) finds that what it leads to, up to a ret or jmp, looks like
+   * code. Returns the positions.
    */
   function findMore() {
     const found = new Set();
-    const isText = (c) => c >= 0x20 && c < 0x7f;
-    const sound = (sg, ip0, framed) => {
-      const seen = new Map(), todo = [ip0], used = new Set();
-      let text = 0, ends = 0;
-      while (todo.length) {
-        let ip = todo.pop(), ah = -1;
-        for (;;) {
-          const p = sg * 16 + ip;
-          if (p >= N) return false;
-          if (seen.has(p) || insns.has(p)) { ends++; break; }
-          if (owner[p] !== -1 || used.has(p) || relocAt.has(p) || seen.size > 4000) return false;
-          const d = disasm((k) => at(p + k), ip), t = d.text;
-          if (d.bad || p + d.len > N || ip + d.len > 0xffff) return false;
-          for (let k = 0; k < d.len; k++) { if (owner[p + k] !== -1 || used.has(p + k)) return false; used.add(p + k); if (isText(at(p + k))) text++; }
-          seen.set(p, d);
-          // what compilers and people hardly write, but data decodes to
-          if ((at(p) === 0 && at(p + 1) === 0) || /^(hlt|into|salc|aa[adms]|da[as]|arpl|bound|lock|int3|icebp|in[sw]|outs|o32 |a32 |(?:fs|gs|ss|ds|es|cs) )/.test(t) || (/^int 0x/.test(t) && at(p + 1) > 0x7f)) return false;
-          if (/^(ret|retf|iretw?|iretd)\b/.test(t)) { if (/ 0x/.test(t) && (at(p + 1) & 1 || at(p + 2))) return false; ends++; break; }
-          if (d.target !== undefined) {
-            const tp = sg * 16 + d.target;
-            if (tp >= N || (!insns.has(tp) && !seen.has(tp) && owner[tp] !== -1)) return false;
-            if (!/^call/.test(t)) todo.push(d.target);
-          }
-          if (/^jmp/.test(t)) { ends++; break; }
-          const m = /^mov a([hx]),(0x[0-9a-f]+)$/.exec(t);
-          if (m) ah = m[1] === 'h' ? Number(m[2]) : Number(m[2]) >> 8;
-          else if (t === 'int 0x20' || (t === 'int 0x21' && (ah === 0x4c || ah === 0x31 || ah === 0))) { ends++; break; }
-          else if (/\b(ah|ax|eax)\b|^(int|call)/.test(t)) ah = -1;
-          ip += d.len;
-        }
-      }
-      return ends > 0 && (framed || (used.size >= 3 && text < used.size * 0.6));
-    };
     const take = (sg, p, framed) => {
       const ip = p - sg * 16;
-      if (ip < 0 || ip > 0xffff || p >= N || owner[p] !== -1 || !sound(sg, ip, framed)) return false;
+      if (ip < 0 || ip > 0xffff || p >= N || owner[p] !== -1 || !classify({ at, N, insns, owner, relocAt }, sg, ip, framed)) return false;
       found.add(p); targets.add(p); work.push([sg, ip]); follow();
       return true;
     };
@@ -487,6 +462,8 @@ function disassembleExe(bytes, name, dataFile, library, similar) {
         while (si < starts.length && starts[si] * 16 <= p) { if (starts[si] * 16 === p) sg = starts[si]; si++; }
         if (owner[p] >= 0) { sg = insns.get(owner[p]).sg; continue; }
         if (owner[p] !== -1 || sg < 0) continue;
+        // padding before a routine's frame: the routine is what's tried (taken from the padding, it would get no name)
+        if ((at(p) === 0 || at(p) === 0x90 || at(p) === 0xcc) && at(p + 1) === 0x55 && ((at(p + 2) === 0x8b && at(p + 3) === 0xec) || (at(p + 2) === 0x89 && at(p + 3) === 0xe5))) continue;
         const framed = at(p) === 0x55 && ((at(p + 1) === 0x8b && at(p + 2) === 0xec) || (at(p + 1) === 0x89 && at(p + 2) === 0xe5));
         let after = p > 0 && owner[p - 1] !== -1; // right after code, or after the padding behind it
         if (!after && at(p)) { let q = p - 1; while (q >= 0 && p - q < 16 && owner[q] === -1 && (at(q) === 0 || at(q) === 0x90 || at(q) === 0xcc)) q--; after = q >= 0 && owner[q] !== -1; }
@@ -743,6 +720,6 @@ function disassembleExe(bytes, name, dataFile, library, similar) {
   }
   let code = 0;
   for (const [p, ins] of insns) if (!asDb.has(p)) code += ins.d.len;
-  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel, guessed: guessed.size, segmentsAt: known, states: does.states,
+  return { text, ok, code, data: bytes.length - code, asDb: asDb.size, segments: imgSegs.length, relocations: nrel, guessed: guessed.size, instructions: [...insns].map(([p, { d }]) => [p, d.len]), segmentsAt: known, states: does.states,
     ...(text.includes(`incbin '${dataFile}'`) ? { dataBytes: bytes.slice(imgEnd) } : {}) };
 }
