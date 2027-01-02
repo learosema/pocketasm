@@ -138,13 +138,18 @@ code { font-family: var(--mono); }
 /* (a long press on a key doesn't select text; Safari knows the property with its prefix only) */
 #pad, #pad button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 #pad button { min-width: 44px; min-height: 40px; touch-action: none; }
+/* nor on the picture or around it, which Safari highlights on a long press */
+#screenwrap, #screen, .screenpane, .large { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.screenpane :is(#console, #srcpane) { -webkit-user-select: text; user-select: text; }
+/* Build is for the editor: on the Screen tab and in full screen its message can't be seen */
+body:has(#codemain[data-pane=screen]) #btn-build, .large #btn-build { display: none; }
 @media (pointer: coarse) { #pad { display: flex; } }
 #pad .p2, #pad.fkeys .p1, #pad .type, #pad .mousemode { display: none; }
 /* Touchpad or Direct, on a row of its own, while the program uses the mouse; it stays when the other keys are hidden */
 #pad.mouse .mousemode { display: block; flex-basis: 100%; max-width: 220px; grid-column: 1 / -1; }
 @media (pointer: coarse) { .nopad #pad.mouse { display: flex; } .nopad #pad.mouse > :not(.mousemode) { display: none; } }
 /* the desktop layout on a tablet: a key for the device's keyboard (phones have the button above the picture) */
-@media (min-width: 900px) and (pointer: coarse) { .screenpane #pad .type { display: inline-flex; align-items: center; justify-content: center; } }
+@media (min-width: 900px) and (pointer: coarse) { .screenpane #pad .type { display: inline-flex; align-items: center; justify-content: center; gap: 6px; } }
 body.typing .screenpane :is(#pad, #console) { display: none; }
 #pad.fkeys { grid-template-columns: repeat(6, minmax(44px, 62px)); align-content: start; }
 #pad.fkeys .p2 { display: block; padding-inline: 2px; }

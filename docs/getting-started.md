@@ -68,7 +68,7 @@ connected keyboard hides the keys here too, and the keyboard button brings them 
 the program. The on-screen keys hide until you close it, with the same button or your device's own way. For a combination such as Ctrl+C,
 tap **Ctrl** (it stays down until the next key; a second tap releases it), then open the keyboard and type C.
 
-**Typing on a tablet held sideways:** the keyboard key among the on-screen keys opens your device's keyboard. The picture moves above it,
+**Typing on a tablet held sideways:** the **Keyboard** key at the start of the on-screen keys opens your device's keyboard. The picture moves above it,
 and the on-screen keys hide until you close it with your device's own way.
 
 **Editing on phones and tablets:** while your device's keyboard is open, the editor uses the height above it, so the line you type in stays in view.

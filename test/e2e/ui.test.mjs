@@ -789,6 +789,11 @@ describe('UI (browser)', { skip: skipReason }, () => {
     await page.waitForFunction(() => window.__pocketasm.machine.coreRunning);
     const key = page.locator('#pad .type');
     assert.ok(await page.locator('#run-keys').isHidden() && await key.isVisible());
+    // it's the first of the keys, with its name; a long press on the picture selects nothing; no Build button here
+    assert.equal(await key.textContent(), ' Keyboard');
+    assert.ok(await key.evaluate((b) => b === document.querySelector('#pad').firstElementChild));
+    assert.equal(await page.locator('#screen').evaluate((c) => getComputedStyle(c).userSelect), 'none');
+    assert.ok(await page.locator('#btn-build').isHidden());
     assert.equal(await page.locator('#pad [data-code=ArrowUp]').first().evaluate((b) => getComputedStyle(b).userSelect), 'none');
     await key.tap();
     await page.evaluate(() => window.keyboardHeight(400));
