@@ -5,7 +5,10 @@
 // 1. Values: AX, BX, CX, DX, DS and ES are followed through the program. Where paths meet, a value stays only if all of
 //    them agree; after a call nothing is known.
 // 2. Lines: `int 0x21` with AH = 3Dh is "DOS: open a file".
-// 3. Routines: what their own lines do, what the routines they call do, and how many places call them.
+// 3. Routines: what their own lines do, what the routines they call do, and how many places call them; and the
+//    parameters they take (params.js).
+
+import { parameters } from './params.js';
 
 const h2 = (v) => v.toString(16).toUpperCase().padStart(2, '0') + 'h';
 const list = (text) => new Map(text.trim().split('\n').map((l) => { const m = /^\s*([0-9A-F]+) (.*)$/.exec(l); return [parseInt(m[1], 16), m[2]]; }));
@@ -434,10 +437,11 @@ function sentence(facts, max) {
 
 /**
  * insns, entry, roots: see values(); routines: positions where routines start besides the call targets and the entry;
- * textAt(position, dx, end): the text at DS:DX there up to the byte `end`, or null.
+ * textAt(position, dx, end): the text at DS:DX there up to the byte `end`, or null; names:
+ * position -> the name of a library routine.
  * Returns { lines: Map position -> comment, routines: Map position -> [sentences], states (see values()) }.
  */
-export function describe(insns, entry, roots, routines, textAt) {
+export function describe(insns, entry, roots, routines, textAt, names) {
   const states = values(insns, entry, roots);
   const facts = new Map(), lines = new Map();
   for (const [p, { text }] of insns) {
@@ -475,6 +479,7 @@ export function describe(insns, entry, roots, routines, textAt) {
     own.set(start, found); callees.set(start, next);
   }
 
+  const takes = parameters(insns, starts, entry, names);
   const out = new Map();
   for (const start of starts) {
     const mine = own.get(start), theirs = new Map(), seen = new Set([start]);
@@ -494,6 +499,7 @@ export function describe(insns, entry, roots, routines, textAt) {
     if (mine.size) text.push(sentence([...mine.values()], MAX));
     if (theirs.size) text.push('Through routines it calls: ' + sentence([...theirs.values()], MAX_CALLED));
     if (n) text.push(`Called from ${n === 1 ? '1 place' : n + ' places'}`);
+    text.push(...(takes.get(start) ?? []));
     if (text.length) out.set(start, text);
   }
   return { lines, routines: out, states };
