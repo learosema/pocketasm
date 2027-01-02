@@ -113,9 +113,16 @@ also `.nasm`, `.fasm`, `.s`). A bar above the executable's tab says how they rel
   System are all just named `System`), Borland C++ 3 (also its class libraries and Turbo Vision), Microsoft QuickC 2 and QuickBASIC 4.5,
   and Open Watcom (16-bit), as far as they are the same byte for byte
   (apart from the addresses the linker fills in). Short routines, and ones that look alike, keep `loc_…`.
-- **Code nothing visible leads to** (called through pointers or tables in the data) is found in an .EXE by how it looks:
-  routines that start with `push bp` / `mov bp, sp`, what follows known code, far pointers the loader fixes up. It's
-  taken only if it decodes to sensible instructions up to a `ret` or `jmp`, and its label has a comment that says so.
+- **Similar routines** get a comment with a score: `; similar to fclose (85%), a routine of a compiler's library` for a
+  library routine built by another compiler version or for another memory model, and `; nearly the same as
+  loc_0000_208e (100%)` for two of the program itself. Compared are runs of instructions without their addresses and
+  register numbers, so 100% doesn't mean the same bytes. It's a guess: the label keeps its `loc_…` name.
+- **Code nothing visible leads to** (called through pointers or tables in the data) is found in an .EXE by how it looks, also where tables of
+  words point (routines called through them).
+  A small model trained on compiled programs (logistic regression, about 500 weights) weighs what the bytes decode to:
+  which instructions, how much is text or zeros, where the jumps go. It runs on your device, and no language model is
+  involved. What it takes has a comment at its label that says it was found this way. It's a guess and can be wrong;
+  the source assembles to the same bytes either way.
 - **An .EXE** becomes a flat source that writes the whole file: the MZ header (sizes, header length, entry point and
   stack computed from labels where they match), the relocation table, the program's segments and whatever follows the
   program in the file. Segments start where the program's segment values point (`s_0012:`); `seg_0012` is that

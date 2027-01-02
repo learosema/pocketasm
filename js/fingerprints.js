@@ -92,39 +92,49 @@ function hash(bytes, from, length, masked) {
 }
 
 /**
+ * The routines of library modules: { name, data (their code segment), at, length, masked: the positions in data that
+ * the linker fills in }.
+ */
+export function* libraryRoutines(modules) {
+  for (const { segments, publics } of modules) {
+    for (const [i, seg] of segments.entries()) {
+      if (seg.bad || !/CODE$/i.test(seg.class ?? '')) continue;
+      // a far call (9A) may be linked as `nop / push cs / call near`: the opcode isn't fixed either
+      const masked = new Set(seg.masked);
+      for (const p of seg.masked) if (seg.data[p - 1] === 0x9a && [0, 1, 2, 3].every((k) => seg.masked.has(p + k))) masked.add(p - 1);
+      const starts = publics.filter((x) => x.seg === i && x.offset < seg.data.length).sort((a, b) => a.offset - b.offset);
+      for (const [n, s] of starts.entries()) {
+        if (n && starts[n - 1].offset === s.offset) continue;
+        let end = starts.slice(n + 1).find((x) => x.offset > s.offset)?.offset ?? seg.data.length;
+        while (end > s.offset && !masked.has(end - 1) && (seg.data[end - 1] === 0 || seg.data[end - 1] === 0x90)) end--; // padding
+        const name = routineName(s.name);
+        if (name) yield { name, data: seg.data, at: s.offset, length: end - s.offset, masked };
+      }
+    }
+  }
+}
+
+/**
  * The routines of library modules as fingerprints: [[name, length, [start, length, ...] of the masked bytes, hash,
  * where to look it up (see keysAt), hash of the first MIN_LENGTH bytes]].
  */
 export function fingerprints(modules) {
   const found = new Map(); // what is hashed -> entry, or null: routines of different names look the same
-  for (const { segments, publics } of modules) {
-    segments.forEach((seg, i) => {
-      if (seg.bad || !/CODE$/i.test(seg.class ?? '')) return;
-      // a far call (9A) may be linked as `nop / push cs / call near`: the opcode isn't fixed either
-      const masked = new Set(seg.masked);
-      for (const p of seg.masked) if (seg.data[p - 1] === 0x9a && [0, 1, 2, 3].every((k) => seg.masked.has(p + k))) masked.add(p - 1);
-      const starts = publics.filter((x) => x.seg === i && x.offset < seg.data.length).sort((a, b) => a.offset - b.offset);
-      starts.forEach((s, n) => {
-        if (n && starts[n - 1].offset === s.offset) return;
-        let end = starts.slice(n + 1).find((x) => x.offset > s.offset)?.offset ?? seg.data.length;
-        while (end > s.offset && !masked.has(end - 1) && (seg.data[end - 1] === 0 || seg.data[end - 1] === 0x90)) end--; // padding
-        const length = end - s.offset, ranges = [];
-        let fixed = 0;
-        for (let k = 0; k < length; k++) {
-          if (!masked.has(s.offset + k)) fixed++;
-          else if (ranges.length && ranges.at(-2) + ranges.at(-1) === k) ranges[ranges.length - 1]++;
-          else ranges.push(k, 1);
-        }
-        const name = routineName(s.name);
-        if (!name || length < MIN_LENGTH || fixed < MIN_FIXED) return;
-        const h = hash(seg.data, s.offset, length, (k) => masked.has(s.offset + k)), key = `${length} ${ranges} ${h}`;
-        const old = found.get(key);
-        const [three, one, none] = keysAt(seg.data, s.offset);
-        const first = masked.has(s.offset) ? none : masked.has(s.offset + 1) || masked.has(s.offset + 2) ? one : three;
-        if (old === undefined) found.set(key, [name, length, ranges, h, first, hash(seg.data, s.offset, MIN_LENGTH, (k) => masked.has(s.offset + k))]);
-        else if (old && old[0] !== name) found.set(key, null);
-      });
-    });
+  for (const { name, data, at, length, masked } of libraryRoutines(modules)) {
+    const ranges = [];
+    let fixed = 0;
+    for (let k = 0; k < length; k++) {
+      if (!masked.has(at + k)) fixed++;
+      else if (ranges.length && ranges.at(-2) + ranges.at(-1) === k) ranges[ranges.length - 1]++;
+      else ranges.push(k, 1);
+    }
+    if (length < MIN_LENGTH || fixed < MIN_FIXED) continue;
+    const h = hash(data, at, length, (k) => masked.has(at + k)), key = `${length} ${ranges} ${h}`;
+    const old = found.get(key);
+    const [three, one, none] = keysAt(data, at);
+    const first = masked.has(at) ? none : masked.has(at + 1) || masked.has(at + 2) ? one : three;
+    if (old === undefined) found.set(key, [name, length, ranges, h, first, hash(data, at, MIN_LENGTH, (k) => masked.has(at + k))]);
+    else if (old && old[0] !== name) found.set(key, null);
   }
   return [...found.values()].filter(Boolean);
 }
