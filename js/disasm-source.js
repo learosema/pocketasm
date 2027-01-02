@@ -11,10 +11,13 @@
 //    encodes differently (`mov ax, bx` has two encodings, a long jump where a short one fits, ...) becomes `db` with the
 //    instruction in a comment; repeated until the whole file is identical. The result says whether it is (always,
 //    unless the assembler fails).
-// 5. Comments: what interrupts, ports and routines do (describe.js).
+// 5. Comments: what interrupts, ports and routines do (describe.js), and which routines are nearly the same as a
+//    library's or another of the program (similar.js).
 
 import { matcher } from './fingerprints.js';
 import { FINGERPRINTS } from './fingerprints-data.js';
+import { alike, features, similarIndex } from './similar.js';
+import { SIMILAR } from './similar-data.js';
 import { disasm } from './disasm.js';
 import { assemble } from './asm.js';
 import { segmentsAt } from './exe-segments.js';
@@ -34,14 +37,15 @@ const hx = (v) => '0x' + v.toString(16);
  * Returns { text, ok (assembles back to `bytes`), code (bytes decoded as instructions), data (bytes as db), asDb (instructions
  * written as db) }.
  */
-let builtIn = null; // the matcher of fingerprints-data.js, made when first needed
+let builtIn = null, builtInAlike = null; // the matchers of the two data files, made when first needed
 
 /** An .EXE with this much behind its program can get that data as a file of its own (dataFile). */
 export const DATA_APART = 64 * 1024;
 
-export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org, dataFile = null, library = null } = {}) {
+export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', entry = org, dataFile = null, library = null, similar = null } = {}) {
+  const likes = similar ?? (builtInAlike ??= similarIndex(SIMILAR));
   if (org === 0 && bytes.length >= 0x1c && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d))) {
-    const exe = disassembleExe(bytes, name, dataFile, library ?? (builtIn ??= matcher(FINGERPRINTS)));
+    const exe = disassembleExe(bytes, name, dataFile, library ?? (builtIn ??= matcher(FINGERPRINTS)), likes);
     if (exe) return exe;
   }
   const end = org + bytes.length;
@@ -156,6 +160,8 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
   const does = describe(new Map([...insns].map(([a, d]) => [a, { text: d.text, len: d.len, to: d.target }])),
     entry, [...handlers, ...[...tables.values()].flat()], handlers, (a, dx, stop) => textFrom((i) => (inFile(dx + i) ? at(dx + i) : undefined), stop), // (DS is CS)
     undefined, isWatcom(bytes));
+  const calls = [...insns.values()].filter((d) => d.target !== undefined && /^call/.test(d.text)).map((d) => d.target);
+  const same = alike(routineFeatures([entry, ...handlers, ...calls], (a) => insns.get(a)), labelOf, likes);
   let text = '', ok = false;
   for (let pass = 0; pass < 40; pass++) {
     const lines = [], lineAddr = []; // the source lines, and the file address of each statement line
@@ -171,7 +177,7 @@ export function disassembleToSource(bytes, { org = 0x100, name = 'PROGRAM.COM', 
     let a = org;
     while (a < end) {
       if (regs.lines.has(a)) { if (lines[lines.length - 1] !== '') push(''); push(regs.lines.get(a)); }
-      if (labelOf.has(a)) { if (lines[lines.length - 1] !== '') push(''); for (const l of above(does.routines.get(a))) push(l); push(`${labelOf.get(a)}:`); }
+      if (labelOf.has(a)) { if (lines[lines.length - 1] !== '') push(''); if (same.has(a)) push(`; ${same.get(a)}`); for (const l of above(does.routines.get(a))) push(l); push(`${labelOf.get(a)}:`); }
       const d = insns.get(a);
       if (d && !asDb.has(a)) {
         push(described(sourceOf(a, d, labelOf, refs, at), does.lines.get(a)), a);
@@ -297,6 +303,17 @@ function sourceOf(a, d, labelOf, refs, at) {
   return sp < 0 ? t : t.slice(0, sp).padEnd(7) + ' ' + t.slice(sp + 1).replace(/,/g, ', ');
 }
 
+/** Each routine's instructions, from its start to the next one's or the end of the code there -> features(). */
+function routineFeatures(starts, insnAt) {
+  const all = new Set(starts), out = new Map();
+  for (const start of all) {
+    const texts = [];
+    for (let p = start, d; (d = insnAt(p)) && (p === start || !all.has(p)); p += d.len) texts.push(d.text);
+    out.set(start, features(texts));
+  }
+  return out;
+}
+
 /** An instruction's line, with what it does as a comment. */
 const described = (line, what) => (what ? `        ${line}`.padEnd(38) + '  ; ' + what : '        ' + line);
 /** A routine's description as comment lines: its sentences, as many on a line as fit. */
@@ -333,7 +350,7 @@ function dbList(b) {
  * and far jumps and calls, jump tables); everything else is data. Where DS (ES, CS) is known (exe-segments.js), the data
  * the code uses gets labels: `mov dx, dat_0012_0034 - s_0012`. null if the header doesn't describe the file.
  */
-function disassembleExe(bytes, name, dataFile, library) {
+function disassembleExe(bytes, name, dataFile, library, similar) {
   const w = (o) => (bytes[o] ?? 0) | ((bytes[o + 1] ?? 0) << 8);
   const cblp = w(2), cp = w(4), nrel = w(6), hp = w(8), ss = w(0x0e), ip0 = w(0x14), cs0 = w(0x16), relOff = w(0x18);
   const H = hp * 16;
@@ -594,6 +611,11 @@ function disassembleExe(bytes, name, dataFile, library) {
     return typeof S === 'number' ? textFrom((i) => (S * 16 + dx + i < N ? at(S * 16 + dx + i) : undefined), stop) : null;
   }, libraryNames, isWatcom(bytes));
 
+  // routines: what is called, found by how it looks, or a library's
+  const calls = [...insns.values()].flatMap(({ d, sg }) => (!/^call/.test(d.text) ? [] : d.target !== undefined ? [sg * 16 + d.target] : d.far ? [d.far[0] * 16 + d.far[1]] : []));
+  const starts = [cs0 * 16 + ip0, ...calls, ...libraryNames.keys(), ...[...guessed].filter((p) => !jumpedTo.has(p))];
+  const same = alike(routineFeatures(starts, (p) => insns.get(p)?.d), labelOf, similar, libraryNames);
+
   const imgSegs = segList.filter((v) => v * 16 < N);
   let text = '', ok = false;
   for (let pass = 0; pass < 40; pass++) {
@@ -648,7 +670,7 @@ function disassembleExe(bytes, name, dataFile, library) {
     while (p < N) {
       if (regs.lines.has(p)) { if (lines[lines.length - 1] !== '') push(''); push(regs.lines.get(p)); }
       if (segs.has(p / 16) && p % 16 === 0) { push(''); push(`${segLabel(p / 16)}:`); placed.add(p / 16); }
-      if (labelOf.has(p)) { if (lines[lines.length - 1] !== '' && !/^s_/.test(lines[lines.length - 1])) push(''); if (libraryNames.has(p)) push(`; ${libraryNames.get(p)}: a routine of a compiler's library, recognised by its bytes`); for (const l of above(does.routines.get(p))) push(l); push(`${labelOf.get(p)}:${guessed.has(p) ? '  ; (nothing visible leads here: found by how it looks)' : ''}`); }
+      if (labelOf.has(p)) { if (lines[lines.length - 1] !== '' && !/^s_/.test(lines[lines.length - 1])) push(''); if (libraryNames.has(p)) push(`; ${libraryNames.get(p)}: a routine of a compiler's library, recognised by its bytes`); if (same.has(p)) push(`; ${same.get(p)}`); for (const l of above(does.routines.get(p))) push(l); push(`${labelOf.get(p)}:${guessed.has(p) ? '  ; (nothing visible leads here: found by how it looks)' : ''}`); }
       const ins = insns.get(p);
       if (ins && !asDb.has(p)) { push(described(lineOf(p, ins), does.lines.get(p)), H + p); p += ins.d.len; continue; }
       if (ins) {
