@@ -54,6 +54,8 @@ void Machine::dosInit() {
   curPsp = shellPsp;
   execDepth = 0; kidCount = 0; dosScan = 0; startPsp = 0;
   stdoutRedirected = false;
+  stdinFile = false;
+  allocStrategy = 0;
   lastReturn = 0;
 }
 
@@ -94,20 +96,24 @@ void Machine::splitBlock(uint32_t seg, uint32_t paras) {
   mem[a] = 'M'; wr16(a + 3, paras);
 }
 
-/** First fit. Returns the block's segment (after its MCB), or 0 with the error code (7 broken chain, 8 too little memory). */
+/** By the strategy of INT 21h/58h (first fit unless a program changes it). Returns the block's segment (after its MCB), or 0 with the error code (7 broken chain, 8 too little memory). */
 uint32_t Machine::memAlloc(uint32_t paras, uint32_t owner, uint32_t &largest, uint32_t &err) {
   largest = 0; err = 0;
   if (!mergeFree()) { err = 7; return 0; }
-  uint32_t found = 0;
+  const uint32_t strategy = allocStrategy & 0x0f; // 0 first fit, 1 best fit, 2 last fit
+  uint32_t found = 0, foundSize = 0;
   eachBlock([&](uint32_t seg) {
     const uint32_t a = seg << 4, size = rd16(a + 3);
     if (rd16(a + 1) != 0) return true;
     if (size > largest) largest = size;
-    if (size >= paras) { found = seg; return false; }
-    return true;
+    if (size >= paras && (!found || strategy > 1 || size < foundSize)) { found = seg; foundSize = size; }
+    return !(found && strategy == 0);
   });
   if (!found) { err = 8; return 0; }
-  splitBlock(found, paras);
+  if (strategy > 1 && foundSize > paras) { // last fit: the block's end, the rest before it stays free
+    splitBlock(found, foundSize - paras - 1);
+    found += foundSize - paras;
+  } else splitBlock(found, paras);
   wr16((found << 4) + 1, owner);
   return found + 1;
 }
@@ -413,6 +419,13 @@ bool Machine::int21Process(uint32_t ah, uint32_t al) {
       if (collecting) startPsp = np;
       return true;
     }
+    case 0x58: // the allocation strategy, and the link to upper memory blocks (there are none in the chain)
+      if (al == 0) cpu.setReg(0, 2, allocStrategy);
+      else if (al == 1) allocStrategy = uint16_t(r[3] & 0xffff);
+      else if (al == 2) cpu.setReg(0, 1, 0);
+      else if (al != 3 || (r[3] & 0xffff)) { fail(1); return true; }
+      cpu.setStackedFlags(CF, 0);
+      return true;
     case 0x52: cpu.s[ES] = uint16_t(shellPsp); cpu.setReg(3, 2, LOL_OFF); return true;
     case 0x48: {
       uint32_t largest, err;

@@ -116,6 +116,7 @@ EXPORT(pa_continue) void pa_continue() { M.exited = 0; M.stopReason[0] = 0; M.ex
 EXPORT(pa_dos_print) void pa_dos_print(uint32_t len) { M.dosPrint(loadBuf, len < sizeof loadBuf ? len : sizeof loadBuf); }
 EXPORT(pa_cls) void pa_cls() { M.dosCls(); }
 EXPORT(pa_stdout_redirect) void pa_stdout_redirect(int on) { M.stdoutRedirected = on != 0; }
+EXPORT(pa_stdin_redirect) void pa_stdin_redirect(int on) { M.stdinFile = on != 0; }
 /** Standard input's redirected bytes (-1: the keyboard) and how many of them were read. */
 EXPORT(pa_stdin_len) int pa_stdin_len() { return M.stdinRedirected ? int(M.stdinLen) : -1; }
 EXPORT(pa_stdin_pos) uint32_t pa_stdin_pos() { return M.stdinPos; }

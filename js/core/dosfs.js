@@ -16,6 +16,7 @@ const MAX_PROGRAM = 1 << 20; // as much of a program file as DOS could load
 const CHILD_END = 0x1000; // the core's event: a program started with EXEC ended
 const WAIT = 0x4000; // int21() returns it: nothing is done yet, call it again (Machine::HOST_WAIT)
 const STDOUT = 0x2000; // int21(): from the core, a character (the low byte) for standard output
+const STDIN = 0x2100, STDIN_READY = 0x2101; // int21(): from the core, the next byte of a redirected input; is there one?
 
 /** Is `data` an .exe (MZ, or ZM from very old linkers)? DOS decides by the signature, not by the name. */
 export const isExe = (data) => data.length >= 2 && ((data[0] === 0x4d && data[1] === 0x5a) || (data[0] === 0x5a && data[1] === 0x4d));
@@ -168,6 +169,7 @@ export class DosFs {
     for (const [k, v] of Object.entries(s.cwd)) if (this.drives[k]?.dirs.has(v)) this.cwd[k] = v;
     this.drive = this.drives[s.drive] ? s.drive : 'C';
     this.emsDevice = s.emsDevice;
+    // (where the standard handles point is part of the core's memory, which a state brings along)
   }
 
   /**
@@ -225,6 +227,26 @@ export class DosFs {
     return { letter, drive, path };
   }
 
+  /**
+   * A path with the drive, from the root, without . and .. ({ name: 'C:\\DIR\\NAME.EXT' }), or { error }. The file
+   * needn't exist, and the last part may be a pattern: * becomes ?s up to the end of the name or the extension.
+   */
+  trueName(name) {
+    const s = name.toUpperCase().replace(/\//g, '\\').trim();
+    const [, head, last] = /^((?:.*\\|[A-Z]:)?)(.*)$/s.exec(s);
+    if (!/[*?]/.test(last)) {
+      const p = this.resolve(s);
+      if (p.error) return { error: p.error };
+      return { name: p.device ? `${this.drive}:/${p.device}` : `${p.letter}:\\${p.path}` };
+    }
+    const dir = this.resolve(head || '.');
+    if (dir.error || dir.device) return { error: dir.error || ERR.PATH };
+    const [base, ext] = last.split('.');
+    const fill = (part, n) => part.replace(/\*.*$/, (m) => '?'.repeat(Math.max(0, n - part.length + m.length))).slice(0, n);
+    const file = fill(base, 8) + (ext ? `.${fill(ext, 3)}` : '');
+    return { name: `${dir.letter}:\\${dir.path ? `${dir.path}\\` : ''}${file}` };
+  }
+
   /* ------------------------------------------------------------ handles */
 
   allocHandle(entry) {
@@ -251,7 +273,7 @@ export class DosFs {
   /* ------------------------------------------------------------ INT 21h */
 
   /**
-   * Runs INT 21h function `ah` on machine `m` (with m.cpu.r, m.cpu.s, m.mem, m.setCarry). Returns 1 when done,
+   * Runs INT 21h function `ah` on machine `m` (with m.cpu.r, m.cpu.s, m.mem, m.setCarry, m.redirect). Returns 1 when done,
    * 0 for an unsupported function, 0x100 + device number when the core should do console/device I/O, WAIT when a drive
    * has to be read first. A call that waits has changed nothing: everything that can throw NotReady comes first in it.
    */
@@ -261,6 +283,7 @@ export class DosFs {
     try {
       this.machine = m;
       const r = this.call(ah, m);
+      this.syncStd(m);
       this.waiting = null;
       return r;
     } catch (e) {
@@ -271,7 +294,23 @@ export class DosFs {
       return 1;
     }
   }
+  /**
+   * Tells the core where the standard handles point: the console functions (01h–0Ch) follow a program that redirects
+   * them (46h, or closing one and opening a file in its place), as command interpreters do for >, < and pipes.
+   */
+  syncStd(m) {
+    const [i, o] = this.handles;
+    m.redirect(i?.dev !== 'CON', o?.dev !== 'CON');
+  }
+
   call(ah, m) {
+    if (ah === STDIN || ah === STDIN_READY) {
+      const e = this.handles[0], f = e && !e.dev ? e.drive.get(e.path) : null;
+      const byte = f && e.pos < f.size ? e.drive.read(f, e.pos, 1)[0] : -1; // (a closed input or NUL: at its end)
+      if (ah === STDIN_READY) return byte < 0 ? 0 : 1;
+      if (byte >= 0) e.pos++;
+      return byte;
+    }
     if (ah >= STDOUT) { // (from the core) a character for a redirected standard output
       const e = this.handles[1];
       if (!e || e.dev) return e?.dev === 'CON' ? 0 : 1;
@@ -308,6 +347,20 @@ export class DosFs {
         const total = 16000, used = Math.ceil(drive.usedBytes() / 4096);
         set16(0, 8); set16(3, Math.max(0, total - used)); set16(1, 512); set16(2, total);
         return 1;
+      }
+      case 0x37: { // the switch character (what starts an option: /)
+        if (al === 0) { r[2] = (r[2] & ~0xff) | 0x2f; r[0] &= ~0xff; }
+        else if (al === 1) r[0] &= ~0xff; // (it stays /)
+        else r[0] |= 0xff;
+        return 1;
+      }
+      case 0x60: { // the canonical name of the path at DS:SI, into ES:DI (128 bytes)
+        const full = this.trueName(str(DS, reg16(6)));
+        if (full.error) return fail(full.error);
+        const di = reg16(7), name = full.name.slice(0, 127);
+        for (let i = 0; i < name.length; i++) wr(ES, di + i, name.charCodeAt(i));
+        wr(ES, di + name.length, 0);
+        return ok();
       }
       case 0x39: case 0x3a: case 0x3b: { // mkdir, rmdir, chdir
         const p = this.resolve(str(DS, dx));

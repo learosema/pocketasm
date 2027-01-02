@@ -189,9 +189,12 @@ public:
   static constexpr uint32_t STDIN_CAP = 65536;
   uint8_t stdinBuf[STDIN_CAP];
   uint32_t stdinLen = 0, stdinPos = 0;
+  bool stdinFile = false; // standard input (handle 0) is a file the program redirected: dosfs.js reads it
+  uint16_t allocStrategy = 0; // INT 21h/58h: 0 first fit, 1 best fit, 2 last fit (the upper bits are for UMBs)
   bool stdinRedirected = false;
-  bool stdoutRedirected = false; // batch files: "program > file"
+  bool stdoutRedirected = false; // standard output (handle 1) isn't the console: dosfs.js takes the characters
   static constexpr int32_t EV_STDOUT = 0x2000; // host_dos(): a character for standard output (returns 0: to the screen)
+  static constexpr int32_t EV_STDIN = 0x2100, EV_STDIN_READY = 0x2101; // host_dos(): the next byte of a redirected input (or -1); is there one?
   static constexpr int32_t HOST_WAIT = 0x4000; // host_dos() returns it: the drive has to be read first, try the call again
   void stdoutChar(uint32_t c);
 
@@ -479,7 +482,8 @@ private:
   bool int1a(uint32_t ah);
   bool int21(uint32_t ah, uint32_t al);
   void dosChar(uint32_t c);
-  bool stdinGet(uint8_t &c) { if (stdinPos >= stdinLen) return false; c = stdinBuf[stdinPos++]; return true; }
+  bool stdinGet(uint8_t &c); // from the redirected input; false at its end
+  bool redirectedInput() const { return stdinFile || stdinRedirected; }
   int lineEdit(uint32_t max);
   bool deviceIo(uint32_t ah, int dev);
   bool bufferedInput();
